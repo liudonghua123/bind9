@@ -348,6 +348,22 @@ axfr_apply(void *arg) {
 		}
 	}
 
+	if (xfr->diff_running) {
+		/*
+		 * We're in an offloaded work thread, so running this
+		 * shouldn't impact query performance.
+		 */
+		result = dns_zone_checkzonemd(xfr->zone, xfr->db, xfr->ver);
+		if (result == DNS_R_BADZONE) {
+			goto cleanup;
+		} else if (result != ISC_R_SUCCESS &&
+			   dns_zone_gettype(xfr->zone) == dns_zone_mirror)
+		{
+			CHECK(dns_zone_verifydb(xfr->view, xfr->db, xfr->ver));
+		}
+	}
+	result = ISC_R_SUCCESS;
+
 cleanup:
 	dns_diff_clear(&xfr->diff);
 
@@ -365,10 +381,13 @@ axfr_apply_done(void *arg, isc_result_t result) {
 	}
 
 	if (result == ISC_R_SUCCESS) {
-		CHECK(dns_db_endload(xfr->db, &xfr->axfr));
-		if (dns_zone_gettype(xfr->zone) == dns_zone_mirror) {
-			CHECK(dns_zone_verifydb(xfr->view, xfr->db, NULL));
+		result = dns_zone_validatezonemd(xfr->zone, xfr->db, xfr->ver,
+						 NULL);
+		if (result != ISC_R_NOTFOUND) {
+			CHECK(result);
 		}
+
+		CHECK(dns_db_endload(xfr->db, &xfr->axfr));
 		CHECK(axfr_finalize(xfr));
 	} else {
 		(void)dns_db_endload(xfr->db, &xfr->axfr);
@@ -481,6 +500,7 @@ ixfr_journal_writediff(dns_ixfr_t *ixfr, dns_diff_t *diff) {
 		CHECK(dns_journal_writediff(ixfr->journal, diff));
 		CHECK(dns_journal_commit_nosync(ixfr->journal));
 	}
+
 cleanup:
 	return result;
 }
@@ -512,7 +532,16 @@ ixfr_apply_one(dns_xfrin_t *xfr, ixfr_apply_data_t *data) {
 	 */
 	dns_db_commitupdate(xfr->db, &callbacks);
 
-	if (dns_zone_gettype(xfr->zone) == dns_zone_mirror) {
+	/*
+	 * We're in an offloaded work thread, so running this
+	 * shouldn't impact query performance.
+	 */
+	result = dns_zone_checkzonemd(xfr->zone, xfr->db, xfr->ver);
+	if (result == DNS_R_BADZONE) {
+		goto cleanup;
+	} else if (result != ISC_R_SUCCESS &&
+		   dns_zone_gettype(xfr->zone) == dns_zone_mirror)
+	{
 		CHECK(dns_zone_verifydb(xfr->view, xfr->db, xfr->ver));
 	}
 
@@ -587,7 +616,12 @@ ixfr_apply_done(void *arg, isc_result_t result) {
 	if (atomic_load(&xfr->shuttingdown)) {
 		result = ISC_R_SHUTTINGDOWN;
 	}
+	CHECK(result);
 
+	result = dns_zone_validatezonemd(xfr->zone, xfr->db, xfr->ver, NULL);
+	if (result == ISC_R_NOTFOUND) {
+		result = ISC_R_SUCCESS;
+	}
 	CHECK(result);
 
 	/* Reschedule */

@@ -195,23 +195,27 @@ zone "nsec3-unknown.example" {
 	type primary;
 	nsec3-test-zone yes;
 	file "nsec3-unknown.example.db.signed";
+	check-zonemd ignore; # unsupported algorithm
 };
 
 zone "optout-unknown.example" {
 	type primary;
 	nsec3-test-zone yes;
 	file "optout-unknown.example.db.signed";
+	check-zonemd ignore; # unsupported algorithm
 };
 
 zone "dnskey-unknown.example" {
 	type primary;
 	file "dnskey-unknown.example.db.signed";
+	check-zonemd ignore; # unsupported algorithm
 };
 
 # Uses HMAC-SHA256 code point
 zone "dnskey-163-unknown.example" {
 	type primary;
 	file "dnskey-163-unknown.example.db.signed";
+	check-zonemd ignore; # unsupported algorithm
 };
 
 zone "digest-alg-unsupported.example" {
@@ -229,6 +233,7 @@ zone "ds-unsupported.example" {
 zone "dnskey-unsupported.example" {
 	type primary;
 	file "dnskey-unsupported.example.db.signed";
+	check-zonemd ignore; # unsupported algorithm
 };
 
 zone "dnskey-unsupported-2.example" {
@@ -240,6 +245,7 @@ zone "dnskey-nsec3-unknown.example" {
 	type primary;
 	nsec3-test-zone yes;
 	file "dnskey-nsec3-unknown.example.db.signed";
+	check-zonemd ignore; # unsupported algorithm
 };
 
 zone "multiple.example" {
@@ -393,11 +399,13 @@ zone "enabled.managed" {
 zone "unsupported.managed" {
 	type primary;
 	file "unsupported.managed.db.signed";
+	check-zonemd ignore; # unsupported algorithm
 };
 
 zone "revoked.managed" {
 	type primary;
 	file "revoked.managed.db.signed";
+	check-zonemd ignore; # validation will fail
 };
 
 zone "secure.trusted" {
@@ -418,11 +426,13 @@ zone "enabled.trusted" {
 zone "unsupported.trusted" {
 	type primary;
 	file "unsupported.trusted.db.signed";
+	check-zonemd ignore; # unsupported algorithm
 };
 
 zone "revoked.trusted" {
 	type primary;
 	file "revoked.trusted.db.signed";
+	check-zonemd ignore; # validation will fail
 };
 
 zone "too-many-iterations" {
@@ -469,6 +479,7 @@ zone "extradsoid.example" {
 zone "extradsunknownoid.example" {
 	type primary;
 	file "extradsunknownoid.example.db.signed";
+	check-zonemd ignore;
 };
 
 zone "extended-ds-unknown-oid.example" {

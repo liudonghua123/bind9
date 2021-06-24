@@ -21,7 +21,12 @@ pytestmark = DNSSEC_PY_MARK
 
 
 def bootstrap():
-    revoked_zone = Zone("truncated-revoked.selfsigned", NS2, signed=True)
+    revoked_zone = Zone(
+        "truncated-revoked.selfsigned",
+        NS2,
+        options=["check-zonemd ignore"],
+        signed=True,
+    )
     active_zone = Zone("truncated-active.selfsigned", NS2, signed=True)
 
     # just delegation, the trust anchors are added directly

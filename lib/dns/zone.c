@@ -95,6 +95,7 @@
 #include <dns/xfrin.h>
 #include <dns/zone.h>
 #include <dns/zonefetch.h>
+#include <dns/zonemd.h>
 #include <dns/zonemgr.h>
 #include <dns/zoneproperties.h>
 #include <dns/zoneverify.h>
@@ -4032,6 +4033,573 @@ cleanup:
 	return result;
 }
 
+static bool
+signed_by_dnskey(dns_zone_t *zone, dns_name_t *name, dns_rdataset_t *dnskeyset,
+		 dns_rdataset_t *rdataset, dns_rdataset_t *sigrdataset) {
+	bool answer = false;
+	bool ignoretime = (zone->type == dns_zone_primary);
+
+	/*
+	 * If rdataset is not associated there is nothing to verify.
+	 */
+	if (!dns_rdataset_isassociated(rdataset)) {
+		return false;
+	}
+
+	if (dns_rdataset_isassociated(dnskeyset) &&
+	    dns_rdataset_isassociated(sigrdataset))
+	{
+		DNS_RDATASET_FOREACH(dnskeyset) {
+			dns_rdata_t rdata = DNS_RDATA_INIT;
+			dns_rdata_dnskey_t dnskey;
+
+			dns_rdataset_current(dnskeyset, &rdata);
+
+			dns_rdata_tostruct(&rdata, &dnskey);
+			if (zone->view != NULL &&
+			    zone->view->resolver != NULL &&
+			    !dns_resolver_algorithm_supported(
+				    zone->view->resolver, name,
+				    dnskey.algorithm, dnskey.data,
+				    dnskey.datalen))
+			{
+				continue;
+			}
+
+			if (dns_dnssec_signs(&rdata, name, rdataset,
+					     sigrdataset, ignoretime,
+					     zone->mctx))
+			{
+				answer = true;
+				break;
+			}
+		}
+	}
+
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "signed_by_dnskey(%u) -> %s",
+		     rdataset->type, answer ? "true" : "false");
+	return answer;
+}
+
+static bool
+self_signed(dns_zone_t *zone, dns_name_t *name, dns_rdataset_t *dsset,
+	    dns_rdataset_t *dnskeyset, dns_rdataset_t *sigrdataset) {
+	isc_result_t result = ISC_R_NOTFOUND;
+	dns_rdataset_t *rdataset = dnskeyset;
+	bool answer = false;
+	bool ignoretime = (zone->type == dns_zone_primary);
+	dst_key_t *key = NULL;
+
+	if (!dns_rdataset_isassociated(dnskeyset) ||
+	    !dns_rdataset_isassociated(sigrdataset))
+	{
+		goto cleanup;
+	}
+
+	DNS_RDATASET_FOREACH(dnskeyset) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		dns_rdata_dnskey_t dnskey;
+
+		dns_rdataset_current(dnskeyset, &rdata);
+		dns_rdata_tostruct(&rdata, &dnskey);
+		if (zone->view != NULL && zone->view->resolver != NULL &&
+		    !dns_resolver_algorithm_supported(
+			    zone->view->resolver, name, dnskey.algorithm,
+			    dnskey.data, dnskey.datalen))
+		{
+			continue;
+		}
+
+		if (dns_dnssec_signs(&rdata, name, rdataset, sigrdataset,
+				     ignoretime, zone->mctx))
+		{
+			if (dsset == NULL) {
+				/*
+				 * There isn't a trust anchor to
+				 * check against so we are done.
+				 */
+				answer = true;
+				goto cleanup;
+			}
+
+			CHECK(dns_dnssec_keyfromrdata(name, &rdata, zone->mctx,
+						      &key));
+
+			DNS_RDATASET_FOREACH(dsset) {
+				dns_rdata_t dsrdata = DNS_RDATA_INIT;
+				dns_rdata_t newdsrdata = DNS_RDATA_INIT;
+				unsigned char buf[DNS_DS_BUFFERSIZE];
+				dns_rdata_ds_t ds;
+
+				dns_rdata_reset(&dsrdata);
+				dns_rdataset_current(dsset, &dsrdata);
+				(void)dns_rdata_tostruct(&dsrdata, &ds);
+
+				if (ds.key_tag != dst_key_id(key) ||
+				    ds.algorithm != dst_key_alg(key))
+				{
+					continue;
+				}
+
+				if (zone->view != NULL &&
+				    zone->view->resolver != NULL &&
+				    !dns_resolver_ds_digest_supported(
+					    zone->view->resolver, &zone->origin,
+					    ds.digest_type))
+				{
+					continue;
+				}
+
+				result = dns_ds_buildrdata(
+					name, &rdata, ds.digest_type, buf,
+					sizeof(buf), &newdsrdata);
+				if (result != ISC_R_SUCCESS) {
+					continue;
+				}
+
+				if (dns_rdata_compare(&dsrdata, &newdsrdata) ==
+				    0)
+				{
+					dst_key_free(&key);
+					answer = true;
+					goto cleanup;
+				}
+			}
+
+			dst_key_free(&key);
+		}
+	}
+
+cleanup:
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "self_signed(%u) -> %s",
+		     rdataset->type, answer ? "true" : "false");
+	return answer;
+}
+
+static bool
+haszonemdbit(dns_rdataset_t *set) {
+	isc_result_t result;
+	dns_rdata_t rdata = DNS_RDATA_INIT;
+
+	result = dns_rdataset_first(set);
+	if (result != ISC_R_SUCCESS) {
+		/* fail true */
+		return true;
+	}
+	dns_rdataset_current(set, &rdata);
+	if (set->type == dns_rdatatype_nsec) {
+		return dns_nsec_typepresent(&rdata, dns_rdatatype_zonemd);
+	} else {
+		return dns_nsec3_typepresent(&rdata, dns_rdatatype_zonemd);
+	}
+}
+
+static isc_result_t
+find_origin_nsec3(dns_zone_t *zone, dns_db_t *db, dns_dbnode_t *node,
+		  dns_dbversion_t *version, bool *nsec3paramflagsok,
+		  dns_rdataset_t *nsec3paramset,
+		  dns_rdataset_t *signsec3paramset, dns_fixedname_t *fnsec3name,
+		  dns_dbnode_t **nsec3node, dns_rdataset_t *nsec3set,
+		  dns_rdataset_t *signsec3set) {
+	unsigned char hash[NSEC3_MAX_HASH_LENGTH];
+	size_t hashlen = sizeof(hash);
+	dns_rdata_nsec3param_t nsec3param;
+	isc_result_t result;
+
+	result = dns_db_findrdataset(
+		db, node, version, dns_rdatatype_nsec3param, dns_rdatatype_none,
+		0, nsec3paramset, signsec3paramset);
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_db_findrdataset(%u) -> %s",
+		     dns_rdatatype_nsec3param, isc_result_totext(result));
+	CHECK(result);
+	result = dns_rdataset_first(nsec3paramset);
+	while (result == ISC_R_SUCCESS) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		dns_rdataset_current(nsec3paramset, &rdata);
+		CHECK(dns_rdata_tostruct(&rdata, &nsec3param));
+		if (nsec3param.flags == 0) {
+			*nsec3paramflagsok = true;
+			break;
+		}
+		result = dns_rdataset_next(nsec3paramset);
+	}
+	CHECK((result == ISC_R_NOMORE) ? ISC_R_NOTFOUND : result);
+	CHECK(dns_nsec3_hashname(fnsec3name, hash, &hashlen, &zone->origin,
+				 &zone->origin, nsec3param.hash,
+				 nsec3param.iterations, nsec3param.salt.base,
+				 nsec3param.salt.length));
+	CHECK(dns_db_findnsec3node(db, dns_fixedname_name(fnsec3name), false,
+				   nsec3node));
+	/* lookup NSEC3 record */
+	result = dns_db_findrdataset(db, *nsec3node, version,
+				     dns_rdatatype_nsec3, dns_rdatatype_none, 0,
+				     nsec3set, signsec3set);
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_db_findrdataset(%u) -> %s",
+		     dns_rdatatype_nsec3, isc_result_totext(result));
+cleanup:
+	return result;
+}
+
+isc_result_t
+dns_zone_validatezonemd(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *ver,
+			dns_rdataset_t *dsset) {
+	bool nsec3paramflagsok = false;
+	isc_result_t result;
+	dns_dbnode_t *node = NULL;
+	dns_dbnode_t *nsec3node = NULL;
+	dns_fixedname_t fnsec3name;
+	dns_name_t *nsec3name = dns_fixedname_initname(&fnsec3name);
+	dns_rdataset_t dnskeyset = DNS_RDATASET_INIT,
+		       sigdnskeyset = DNS_RDATASET_INIT;
+	dns_rdataset_t nsec3paramset = DNS_RDATASET_INIT,
+		       signsec3paramset = DNS_RDATASET_INIT;
+	dns_rdataset_t nsec3set = DNS_RDATASET_INIT,
+		       signsec3set = DNS_RDATASET_INIT;
+	dns_rdataset_t nsecset = DNS_RDATASET_INIT,
+		       signsecset = DNS_RDATASET_INIT;
+	dns_rdataset_t soaset = DNS_RDATASET_INIT,
+		       sigsoaset = DNS_RDATASET_INIT;
+	dns_rdataset_t zonemdset = DNS_RDATASET_INIT,
+		       sigzonemdset = DNS_RDATASET_INIT;
+
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(db != NULL);
+
+	dns_name_t *origin = &zone->origin;
+
+	if (!DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_CHECK)) {
+		return ISC_R_NOTFOUND;
+	}
+
+	/*
+	 * If the RRset isn't associated, treat it as NULL.
+	 */
+	if (dsset != NULL && !dns_rdataset_isassociated(dsset)) {
+		dsset = NULL;
+	}
+
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "in zone_validatezonemd");
+
+	CHECK(dns_db_getoriginnode(db, &node));
+
+	result = dns_db_findrdataset(db, node, ver, dns_rdatatype_soa,
+				     dns_rdatatype_none, 0, &soaset,
+				     &sigsoaset);
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_db_findrdataset(%u) -> %s",
+		     dns_rdatatype_soa, isc_result_totext(result));
+	CHECK((result == ISC_R_NOTFOUND) ? DNS_R_BADZONE : result);
+
+	result = dns_db_findrdataset(db, node, ver, dns_rdatatype_dnskey,
+				     dns_rdatatype_none, 0, &dnskeyset,
+				     &sigdnskeyset);
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_db_findrdataset(%u) -> %s",
+		     dns_rdatatype_dnskey, isc_result_totext(result));
+	if (result != ISC_R_NOTFOUND) {
+		CHECK(result);
+	}
+
+	result = dns_db_findrdataset(db, node, ver, dns_rdatatype_zonemd,
+				     dns_rdatatype_none, 0, &zonemdset,
+				     &sigzonemdset);
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_db_findrdataset(%u) -> %s",
+		     dns_rdatatype_zonemd, isc_result_totext(result));
+	if (result == ISC_R_NOTFOUND) {
+		if (DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_REQUIRED)) {
+			dns_zone_log(zone, ISC_LOG_ERROR,
+				     "ZONEMD required but not present");
+			CLEANUP(DNS_R_BADZONE);
+		}
+	} else {
+		CHECK(result);
+	}
+
+	/*
+	 * Look for proofs that the zone is fully signed (NSEC or NSEC3PARAM)
+	 * at apex and that ZONEMD does not exist (apex NSEC/NSEC3),
+	 */
+	result = dns_db_findrdataset(db, node, ver, dns_rdatatype_nsec,
+				     dns_rdatatype_none, 0, &nsecset,
+				     &signsecset);
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_db_findrdataset(%u) -> %s",
+		     dns_rdatatype_nsec, isc_result_totext(result));
+	if (result == ISC_R_NOTFOUND) {
+		result = find_origin_nsec3(zone, db, node, ver,
+					   &nsec3paramflagsok, &nsec3paramset,
+					   &signsec3paramset, &fnsec3name,
+					   &nsec3node, &nsec3set, &signsec3set);
+	}
+	if (result != ISC_R_NOTFOUND) {
+		CHECK(result);
+	}
+
+	/*
+	 * The zone is signed, check that zonemdset is
+	 * correctly signed, or that it doesn't exist and
+	 * that its nonexistence is not an error.
+	 *
+	 * For a zone to be deemed signed, DNSKEY and one of
+	 * NSEC or NSEC3PARAM (with 0 flags) need to exist.
+	 */
+	if (dns_rdataset_isassociated(&dnskeyset) &&
+	    (dns_rdataset_isassociated(&nsecset) ||
+	     (dns_rdataset_isassociated(&nsec3paramset) && nsec3paramflagsok)))
+	{
+		if (!self_signed(zone, origin, dsset, &dnskeyset,
+				 &sigdnskeyset))
+		{
+			dns_zone_log(zone, ISC_LOG_INFO,
+				     "ZONEMD: self validation failure DNSKEY");
+			CLEANUP(DNS_R_BADZONE);
+		}
+
+		if (!signed_by_dnskey(zone, origin, &dnskeyset, &soaset,
+				      &sigsoaset))
+		{
+			dns_zone_log(zone, ISC_LOG_INFO,
+				     "ZONEMD: self validation failure SOA");
+			CLEANUP(DNS_R_BADZONE);
+		}
+
+		if (!dns_rdataset_isassociated(&zonemdset)) {
+			if (DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_REQUIRED))
+			{
+				dns_zone_log(zone, ISC_LOG_INFO,
+					     "ZONEMD required but not present");
+				CLEANUP(DNS_R_BADZONE);
+			}
+
+			if (signed_by_dnskey(zone, origin, &dnskeyset, &nsecset,
+					     &signsecset) &&
+			    !haszonemdbit(&nsecset))
+			{
+				CLEANUP(ISC_R_NOTFOUND);
+			}
+
+			if (signed_by_dnskey(zone, nsec3name, &dnskeyset,
+					     &nsec3set, &signsec3set) &&
+			    signed_by_dnskey(zone, origin, &dnskeyset,
+					     &nsec3paramset,
+					     &signsec3paramset) &&
+			    !haszonemdbit(&nsec3set))
+			{
+				CLEANUP(ISC_R_NOTFOUND);
+			}
+
+			/*
+			 * A validly signed NSEC/NSEC3 indicated that
+			 * ZONEMD should be here, but it isn't.
+			 */
+			CLEANUP(DNS_R_BADZONE);
+		} else if (!signed_by_dnskey(zone, origin, &dnskeyset,
+					     &zonemdset, &sigzonemdset))
+		{
+			dns_zone_log(zone, ISC_LOG_INFO,
+				     "ZONEMD validation failed");
+			CLEANUP(DNS_R_BADZONE);
+		}
+	} else {
+		if (dns_rdataset_isassociated(&zonemdset)) {
+			if (DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_DNSSEC)) {
+				dns_zone_log(zone, ISC_LOG_INFO,
+					     "ZONEMD found but zone unsigned");
+				CLEANUP(DNS_R_BADZONE);
+			}
+
+			/* Unsigned ZONEMD is okay */
+		} else {
+			if (DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_REQUIRED))
+			{
+				dns_zone_log(zone, ISC_LOG_INFO,
+					     "ZONEMD required but not present");
+				CLEANUP(DNS_R_BADZONE);
+			}
+
+			CLEANUP(ISC_R_NOTFOUND);
+		}
+	}
+
+cleanup:
+	dns_rdataset_cleanup(&soaset);
+	dns_rdataset_cleanup(&sigsoaset);
+	dns_rdataset_cleanup(&nsecset);
+	dns_rdataset_cleanup(&signsecset);
+	dns_rdataset_cleanup(&nsec3set);
+	dns_rdataset_cleanup(&signsec3set);
+	dns_rdataset_cleanup(&dnskeyset);
+	dns_rdataset_cleanup(&sigdnskeyset);
+	dns_rdataset_cleanup(&zonemdset);
+	dns_rdataset_cleanup(&sigzonemdset);
+	dns_rdataset_cleanup(&nsec3paramset);
+	dns_rdataset_cleanup(&signsec3paramset);
+
+	if (node != NULL) {
+		dns_db_detachnode(&node);
+	}
+	if (nsec3node != NULL) {
+		dns_db_detachnode(&nsec3node);
+	}
+
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_zone_validatezonemd -> %s",
+		     isc_result_totext(result));
+	return result;
+}
+
+isc_result_t
+dns_zone_checkzonemd(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *ver) {
+	isc_result_t result;
+	dns_rdataset_t zonemdset = DNS_RDATASET_INIT;
+	dns_rdataset_t sigzonemdset = DNS_RDATASET_INIT;
+	dns_rdataset_t soaset = DNS_RDATASET_INIT;
+	dns_rdata_t soa = DNS_RDATA_INIT;
+	dns_dbnode_t *node = NULL;
+	dns_fixedname_t fn;
+	dns_name_t *fname = dns_fixedname_initname(&fn);
+	enum {
+		unknown = 0,
+		good = 1,
+		bad = 2,
+	} found[DNS_ZONEMD_DIGEST_MAX] = { unknown };
+	uint32_t serial;
+
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(db != NULL);
+
+	if (!DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_CHECK)) {
+		return ISC_R_NOTFOUND;
+	}
+
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "in zone_checkzonemd");
+
+	/*
+	 * Check the ZONEMD records.
+	 */
+	CHECK(dns_db_getoriginnode(db, &node));
+	result = dns_db_find(db, &zone->origin, ver, dns_rdatatype_zonemd, 0, 0,
+			     fname, &zonemdset, &sigzonemdset);
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_db_find(zonemd) -> %s",
+		     isc_result_totext(result));
+	if (result != ISC_R_SUCCESS) {
+		if (DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_REQUIRED)) {
+			dns_zone_log(zone, ISC_LOG_ERROR,
+				     "ZONEMD required but not present");
+			CLEANUP(DNS_R_BADZONE);
+		}
+		CLEANUP(ISC_R_NOTFOUND);
+	}
+
+	if (DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_DNSSEC) &&
+	    !dns_db_issecure(db))
+	{
+		dns_zone_log(zone, ISC_LOG_ERROR,
+			     "ZONEMD found but zone unsigned");
+		CLEANUP(DNS_R_BADZONE);
+	}
+
+	CHECK(dns_db_findrdataset(db, node, ver, dns_rdatatype_soa,
+				  dns_rdatatype_none, 0, &soaset, NULL));
+	CHECK(dns_rdataset_first(&soaset));
+	dns_rdataset_current(&soaset, &soa);
+	serial = dns_soa_getserial(&soa);
+
+	uint32_t max_digest = 0;
+	DNS_RDATASET_FOREACH(&zonemdset) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		dns_rdata_zonemd_t zonemd;
+		dns_rdata_t zmd = DNS_RDATA_INIT;
+		unsigned char buf[DNS_ZONEMD_BUFFERSIZE];
+
+		dns_rdataset_current(&zonemdset, &rdata);
+		(void)dns_rdata_tostruct(&rdata, &zonemd);
+
+		if (!dns_zonemd_supported(&rdata)) {
+			dns_zone_log(zone, ISC_LOG_INFO,
+				     "unsupported ZONEMD scheme/digest %d/%d",
+				     zonemd.scheme, zonemd.digest_type);
+			continue;
+		}
+
+		if (zonemd.digest_type > max_digest) {
+			max_digest = zonemd.digest_type;
+		}
+
+		if (serial != zonemd.serial) {
+			dns_zone_log(zone, ISC_LOG_DEBUG(3),
+				     "zonemd serial mismatch: soa=%u "
+				     "zonemd=%u",
+				     serial, zonemd.serial);
+			found[zonemd.digest_type] = bad;
+			continue;
+		}
+
+		if (found[zonemd.digest_type] != unknown) {
+			if (found[zonemd.digest_type] == good) {
+				dns_zone_log(zone, ISC_LOG_DEBUG(3),
+					     "zonemd duplicate: digest "
+					     "type=%u",
+					     zonemd.digest_type);
+				found[zonemd.digest_type] = bad;
+			}
+		} else {
+			CHECK(dns_zonemd_buildrdata(
+				&zmd, db, ver, zonemd.scheme,
+				zonemd.digest_type, zone->mctx, buf,
+				sizeof(buf)));
+			if (dns_rdata_compare(&zmd, &rdata) != 0) {
+				char tbuf[256];
+				isc_buffer_t b;
+				dns_zone_log(zone, ISC_LOG_DEBUG(3),
+					     "zonemd digest type=%u "
+					     "dns_rdata_compare != 0",
+					     zonemd.digest_type);
+				found[zonemd.digest_type] = bad;
+				if (!isc_log_wouldlog(ISC_LOG_DEBUG(99))) {
+					continue;
+				}
+				isc_buffer_init(&b, tbuf, sizeof(tbuf));
+				(void)dns_rdata_totext(&zmd, NULL, &b);
+				dns_zone_log(zone, ISC_LOG_DEBUG(99),
+					     "zonemd built: %.*s",
+					     (int)isc_buffer_usedlength(&b),
+					     tbuf);
+				isc_buffer_init(&b, tbuf, sizeof(tbuf));
+				(void)dns_rdata_totext(&rdata, NULL, &b);
+				dns_zone_log(zone, ISC_LOG_DEBUG(99),
+					     "zonemd found: %.*s",
+					     (int)isc_buffer_usedlength(&b),
+					     tbuf);
+			} else {
+				found[zonemd.digest_type] = good;
+			}
+		}
+	}
+
+	if (max_digest == 0) {
+		dns_zone_log(zone, ISC_LOG_INFO, "no supported ZONEMD found");
+		CLEANUP(ISC_R_NOTFOUND);
+	}
+
+	result = DNS_R_BADZONE;
+	for (size_t i = 0; i <= max_digest; i++) {
+		if (found[i] == good) {
+			result = ISC_R_SUCCESS;
+		}
+	}
+	if (result != ISC_R_SUCCESS) {
+		dns_zone_log(zone, ISC_LOG_ERROR, "ZONEMD does not match");
+	}
+
+cleanup:
+	dns_rdataset_cleanup(&soaset);
+	dns_rdataset_cleanup(&zonemdset);
+	dns_rdataset_cleanup(&sigzonemdset);
+	if (node != NULL) {
+		dns_db_detachnode(&node);
+	}
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_zone_checkzonemd -> %s",
+		     isc_result_totext(result));
+	return result;
+}
+
 /*
  * The zone is presumed to be locked.
  * If this is a inline_raw zone the secure version is also locked.
@@ -4050,6 +4618,7 @@ zone_postload(dns_zone_t *zone, dns_db_t *db, isc_time_t loadtime,
 	bool noprimary = false;
 	bool had_db = false;
 	bool is_dynamic = false;
+	dns_rdataset_t dsset = DNS_RDATASET_INIT;
 
 	INSIST(LOCKED_ZONE(zone));
 	if (dns__zone_inline_raw(zone)) {
@@ -4204,10 +4773,10 @@ zone_postload(dns_zone_t *zone, dns_db_t *db, isc_time_t loadtime,
 	 */
 
 	switch (zone->type) {
+	case dns_zone_mirror:
 	case dns_zone_dlz:
 	case dns_zone_primary:
 	case dns_zone_secondary:
-	case dns_zone_mirror:
 	case dns_zone_stub:
 	case dns_zone_redirect:
 		if (soacount != 1) {
@@ -4263,7 +4832,41 @@ zone_postload(dns_zone_t *zone, dns_db_t *db, isc_time_t loadtime,
 			CLEANUP(DNS_R_BADZONE);
 		}
 
-		if (zone->type == dns_zone_mirror) {
+		/*
+		 * Here, a result of ISC_R_NOTFOUND from the funtions
+		 * below mean ZONEMD is validly absent, or that we're
+		 * not checking for it.
+		 */
+		result = dns_zone_checkzonemd(zone, db, NULL);
+		if (result != ISC_R_NOTFOUND) {
+			CHECK(result);
+		}
+
+		/*
+		 * If the zone has a trust anchor, we'll use it to
+		 * check the ZONEMD. If not, we verify the zone is
+		 * self-consistent, but we don't fetch a parent DS RRset
+		 * to check the chain of trust. We do that in the xfrin
+		 * case, not when loading from disk.
+		 *
+		 * ISC_R_NOTFOUND means that ZONEMD is absent and
+		 * that's provably correct, or that we aren't checking
+		 * for it.
+		 */
+		if (zone->view != NULL) {
+			dns_view_trustanchor(zone->view, &zone->origin, &dsset);
+		}
+		result = dns_zone_validatezonemd(zone, db, NULL, &dsset);
+		dns_rdataset_cleanup(&dsset);
+		if (result != ISC_R_NOTFOUND) {
+			CHECK(result);
+		}
+
+		/*
+		 * Mirror zones must be verified unless ZONEMD is
+		 * both present and valid.
+		 */
+		if (result != ISC_R_SUCCESS && zone->type == dns_zone_mirror) {
 			CHECK(dns_zone_verifydb(zone->view, db, NULL));
 		}
 
@@ -14625,7 +15228,7 @@ inline_secure_bootstrap(dns_zone_t *zone) {
 	if (DNS_ZONE_FLAG(zone, DNS_ZONEFLG_EXITING) ||
 	    !dns__zone_inline_secure(zone))
 	{
-		CHECK(ISC_R_SHUTTINGDOWN);
+		CLEANUP(ISC_R_SHUTTINGDOWN);
 	}
 
 	ZONEDB_LOCK(&zone->raw->dblock, isc_rwlocktype_read);

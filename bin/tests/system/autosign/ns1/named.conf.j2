@@ -15,6 +15,7 @@ zone "." {
 	allow-transfer { any; };
 	allow-update { any; };
 	allow-query { any; };
+	check-zonemd ignore;
 };
 
 include "trusted.conf";
