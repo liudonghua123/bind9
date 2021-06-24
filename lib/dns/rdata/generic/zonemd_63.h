@@ -20,6 +20,9 @@
 #define DNS_ZONEMD_DIGEST_SHA384 (1)
 #define DNS_ZONEMD_DIGEST_SHA512 (2)
 
+/* Array size */
+#define DNS_ZONEMD_DIGEST_MAX (3)
+
 /*
  *  \brief per RFC 8976
  */

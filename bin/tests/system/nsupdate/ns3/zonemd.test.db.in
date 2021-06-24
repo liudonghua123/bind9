@@ -1,0 +1,4 @@
+$TTL 10
+@ IN SOA ns3 hostmaster 1 3600 900 2419200 3600
+  IN NS ns3
+ns3 IN A 10.53.0.3
