@@ -91,6 +91,7 @@
     X(CFG_CLAUSE_CHECK_SPF, "check-spf") \
     X(CFG_CLAUSE_CHECK_SRV_CNAME, "check-srv-cname") \
     X(CFG_CLAUSE_CHECK_SVCB, "check-svcb") \
+    X(CFG_CLAUSE_CHECK_ZONEMD, "check-zonemd") \
     X(CFG_CLAUSE_CHECKTYPE, "checktype") \
     X(CFG_CLAUSE_CHECK_WILDCARD, "check-wildcard") \
     X(CFG_CLAUSE_CIPHERS, "ciphers") \
@@ -459,6 +460,7 @@
     X(CFG_CLAUSE_REQUEST_ZONEVERSION, "request-zoneversion") \
     X(CFG_CLAUSE_REQUIRE_COOKIE, "require-cookie") \
     X(CFG_CLAUSE_REQUIRE_SERVER_COOKIE, "require-server-cookie") \
+    X(CFG_CLAUSE_REQUIRE_ZONEMD, "require-zonemd") \
     X(CFG_CLAUSE_RESERVED_SOCKETS, "reserved-sockets") \
     X(CFG_CLAUSE_RE_SIGN, "re-sign") \
     X(CFG_CLAUSE_RESOLVER_NONBACKOFF_TRIES, "resolver-nonbackoff-tries") \

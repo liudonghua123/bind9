@@ -20002,6 +20002,14 @@ zone_process_keydone(dns_zone_t *zone,
 		result = dns_update_signatures(&log, zone, db, oldver, newver,
 					       &diff,
 					       zone->sigvalidityinterval);
+		if (result == ISC_R_NOTFOUND) {
+			/* If signature update fails, update ZONEMD anyway */
+			isc_result_t tresult = dns_update_zonemd(db, newver,
+								 &diff);
+			if (tresult != ISC_R_NOTFOUND) {
+				CHECK(tresult);
+			}
+		}
 		if (!clear_pending) {
 			CHECK(result);
 		}
@@ -20315,6 +20323,16 @@ rss_post(dns_zone_t *zone, nsec3param_t *np) {
 					       zone->sigvalidityinterval);
 		if (result != ISC_R_NOTFOUND) {
 			CHECK(result);
+		} else {
+			/*
+			 * If dns_update_signatures() failed (e.g.,
+			 * because there are no zone keys) we still
+			 * try to update the ZONEMD.
+			 */
+			result = dns_update_zonemd(db, newver, &diff);
+			if (result != ISC_R_NOTFOUND) {
+				CHECK(result);
+			}
 		}
 		CHECK(zone_journal(zone, &diff, NULL, "setnsec3param"));
 		commit = true;
@@ -20731,6 +20749,15 @@ zone_process_setserial(dns_zone_t *zone,
 				       zone->sigvalidityinterval);
 	if (result != ISC_R_NOTFOUND) {
 		CHECK(result);
+	} else {
+		/*
+		 * If dns_update_signatures() failed (e.g., because there
+		 * are no zone keys) we still need to update the ZONEMD.
+		 */
+		result = dns_update_zonemd(db, newver, &diff);
+		if (result != ISC_R_NOTFOUND) {
+			CHECK(result);
+		}
 	}
 
 	/* Write changes to journal file. */

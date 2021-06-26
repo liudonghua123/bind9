@@ -61,6 +61,9 @@ options {
 	update-quota 200;
 	check-names primary warn;
 	check-names secondary ignore;
+	check-zonemd mirror fail;
+	check-zonemd secondary warn;
+	check-zonemd primary ignore;
 	max-cache-size 20000000000000;
 	max-query-count 100;
 	max-query-restarts 10;

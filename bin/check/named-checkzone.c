@@ -75,6 +75,7 @@ usage(int ret) {
 		"[-i (full|full-sibling|local|local-sibling|none)] "
 		"[-M (ignore|warn|fail)] [-R (ignore|fail)] "
 		"[-S (ignore|warn|fail)] [-W (ignore|warn)] "
+		"[-z (ignore|warn|fail|dnssec|require)] "
 		"%s zonename [ (filename|-) ]\n",
 		isc_commandline_progname,
 		progmode == progmode_check ? "[-o filename]" : "-o filename");
@@ -139,7 +140,7 @@ main(int argc, char **argv) {
 
 	while ((c = isc_commandline_parse(argc, argv,
 					  "c:df:hi:jJ:k:L:l:m:n:qr:s:t:o:vw:C:"
-					  "DF:M:PR:S:T:W:")) != EOF)
+					  "DF:M:PR:S:T:W:z:")) != EOF)
 	{
 		switch (c) {
 		case 'c':
@@ -418,6 +419,33 @@ main(int argc, char **argv) {
 				zone_options |= DNS_ZONEOPT_CHECKWILDCARD;
 			} else if (ARGCMP("ignore")) {
 				zone_options &= ~DNS_ZONEOPT_CHECKWILDCARD;
+			}
+			break;
+
+		case 'z':
+			if (ARGCMP("fail")) {
+				zone_options |= DNS_ZONEOPT_ZONEMD_CHECK;
+				zone_options |= DNS_ZONEOPT_ZONEMD_FATAL;
+			} else if (ARGCMP("warn")) {
+				zone_options |= DNS_ZONEOPT_ZONEMD_CHECK;
+				zone_options &= ~DNS_ZONEOPT_ZONEMD_FATAL;
+			} else if (ARGCMP("require")) {
+				zone_options |= DNS_ZONEOPT_ZONEMD_REQUIRED;
+				zone_options |= DNS_ZONEOPT_ZONEMD_CHECK;
+				zone_options |= DNS_ZONEOPT_ZONEMD_FATAL;
+			} else if (ARGCMP("dnssec")) {
+				zone_options |= DNS_ZONEOPT_ZONEMD_DNSSEC;
+				zone_options |= DNS_ZONEOPT_ZONEMD_CHECK;
+				zone_options |= DNS_ZONEOPT_ZONEMD_FATAL;
+			} else if (ARGCMP("ignore")) {
+				zone_options &= ~DNS_ZONEOPT_ZONEMD_CHECK;
+				zone_options &= ~DNS_ZONEOPT_ZONEMD_FATAL;
+				zone_options &= ~DNS_ZONEOPT_ZONEMD_REQUIRED;
+				zone_options &= ~DNS_ZONEOPT_ZONEMD_DNSSEC;
+			} else {
+				fprintf(stderr, "invalid argument to -z: %s\n",
+					isc_commandline_argument);
+				exit(EXIT_FAILURE);
 			}
 			break;
 

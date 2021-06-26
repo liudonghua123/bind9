@@ -59,6 +59,14 @@ dns_update_zonemd(dns_db_t *db, dns_dbversion_t *version, dns_diff_t *diff);
 /*%<
  * Update the apex ZONEMD RRset's records to reflect changes in
  * zone content.
+ *
+ * Any existing ZONEMD records with scheme SIMPLE are deleted;
+ * those with a supported hash algorithm are replaced with newly
+ * generated ZONEMD records reflecting the current zone contents.
+ *
+ * Returns:
+ *\li	ISC_R_SUCCESS
+ *\li	ISC_R_NOTFOUND	No ZONEMD records found or remaining
  */
 
 isc_result_t

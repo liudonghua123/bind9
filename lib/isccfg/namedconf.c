@@ -841,6 +841,49 @@ static cfg_type_t cfg_type_checknames = { "checknames",	   cfg_parse_tuple,
 					  cfg_print_tuple, cfg_doc_tuple,
 					  &cfg_rep_tuple,  checknames_fields };
 
+/*
+ * check-zonemd:
+ * (primary|secondary|mirror) (fail|warn|ignore|fail-dnssec|warn-dnssec)
+ */
+static const char *zonemdtype_enums[] = { "primary", "secondary", "mirror",
+					  NULL };
+static const char *zonemdmode_enums[] = { "fail",	 "warn",
+					  "ignore",	 "fail-dnssec",
+					  "warn-dnssec", NULL };
+static cfg_type_t cfg_type_zonemdmode = {
+	"zonemdmode", cfg_parse_enum,  cfg_print_ustring,
+	cfg_doc_enum, &cfg_rep_string, &zonemdmode_enums
+};
+
+static cfg_type_t cfg_type_zonemdtype = {
+	"zonemdtype", cfg_parse_enum,  cfg_print_ustring,
+	cfg_doc_enum, &cfg_rep_string, &zonemdtype_enums
+};
+
+static cfg_tuplefielddef_t checkzonemd_fields[] = {
+	{ "type", &cfg_type_zonemdtype, 0 },
+	{ "mode", &cfg_type_zonemdmode, 0 },
+	{ NULL, NULL, 0 }
+};
+
+static cfg_type_t cfg_type_checkzonemd = {
+	"checkzonemd", cfg_parse_tuple, cfg_print_tuple,
+	cfg_doc_tuple, &cfg_rep_tuple,	checkzonemd_fields
+};
+
+/*
+ * require-zonemd
+ */
+static cfg_tuplefielddef_t reqzonemd_fields[] = {
+	{ "type", &cfg_type_zonemdtype, 0 },
+	{ "mode", &cfg_type_boolean, 0 },
+	{ NULL, NULL, 0 }
+};
+
+static cfg_type_t cfg_type_reqzonemd = { "reqzonemd",	  cfg_parse_tuple,
+					 cfg_print_tuple, cfg_doc_tuple,
+					 &cfg_rep_tuple,  reqzonemd_fields };
+
 static cfg_type_t cfg_type_bracketed_netaddrlist = { "bracketed_netaddrlist",
 						     cfg_parse_bracketed_list,
 						     cfg_print_bracketed_list,
@@ -2307,12 +2350,13 @@ prefetch_merge(const cfg_obj_t *config ISC_ATTR_UNUSED, cfg_obj_t *effectiveobj,
 }
 
 static void
-checknames_merge(const cfg_obj_t *config ISC_ATTR_UNUSED,
-		 cfg_obj_t *effectiveobj, const cfg_obj_t *defaultobj) {
+checkoption_merge(const cfg_obj_t *config ISC_ATTR_UNUSED,
+		  cfg_obj_t *effectiveobj, const cfg_obj_t *defaultobj) {
 	/*
-	 * Applies only to the top-level option `check-names` statement.
-	 * The view and zone-level versions aren't merged into the defaults
-	 * the way global options are.
+	 * Applies to the top-level option `check-names`, `check-zonemd`
+	 * and `require-zonemd` statements. The view and zone-level
+	 * versions aren't merged into the defaults the way global
+	 * options are.
 	 */
 	REQUIRE(cfg_obj_islist(effectiveobj));
 	REQUIRE(cfg_obj_islist(defaultobj));
@@ -2369,8 +2413,10 @@ static cfg_clausedef_t view_clauses[] = {
 	{ CFG_CLAUSE_CACHE_FILE, NULL, CFG_CLAUSEFLAG_ANCIENT, NULL },
 	{ CFG_CLAUSE_CATALOG_ZONES, &cfg_type_catz, 0, NULL },
 	{ CFG_CLAUSE_CHECK_NAMES, &cfg_type_checknames, CFG_CLAUSEFLAG_MULTI,
-	  checknames_merge },
+	  checkoption_merge },
 	{ CFG_CLAUSE_CHECK_NS, &cfg_type_checkmode, 0, NULL },
+	{ CFG_CLAUSE_CHECK_ZONEMD, &cfg_type_checkzonemd, CFG_CLAUSEFLAG_MULTI,
+	  checkoption_merge },
 	{ CFG_CLAUSE_CLEANING_INTERVAL, NULL, CFG_CLAUSEFLAG_ANCIENT, NULL },
 	{ CFG_CLAUSE_CLIENTS_PER_QUERY, &cfg_type_uint32, 0, NULL },
 	{ CFG_CLAUSE_DENY_ANSWER_ADDRESSES, &cfg_type_denyaddresses, 0, NULL },
@@ -2473,6 +2519,8 @@ static cfg_clausedef_t view_clauses[] = {
 	{ CFG_CLAUSE_REQUEST_SIT, NULL, CFG_CLAUSEFLAG_ANCIENT, NULL },
 	{ CFG_CLAUSE_REQUEST_ZONEVERSION, &cfg_type_boolean, 0, NULL },
 	{ CFG_CLAUSE_REQUIRE_SERVER_COOKIE, &cfg_type_boolean, 0, NULL },
+	{ CFG_CLAUSE_REQUIRE_ZONEMD, &cfg_type_reqzonemd, CFG_CLAUSEFLAG_MULTI,
+	  checkoption_merge },
 	{ CFG_CLAUSE_RESOLVER_NONBACKOFF_TRIES, NULL, CFG_CLAUSEFLAG_ANCIENT,
 	  NULL },
 	{ CFG_CLAUSE_RESOLVER_QUERY_TIMEOUT, &cfg_type_uint32, 0, NULL },
@@ -2818,6 +2866,8 @@ static cfg_clausedef_t zone_only_clauses[] = {
 	  CFG_ZONE_PRIMARY | CFG_ZONE_SECONDARY | CFG_ZONE_MIRROR |
 		  CFG_ZONE_HINT | CFG_ZONE_STUB,
 	  NULL },
+	{ CFG_CLAUSE_CHECK_ZONEMD, &cfg_type_zonemdmode,
+	  CFG_ZONE_PRIMARY | CFG_ZONE_SECONDARY | CFG_ZONE_MIRROR, NULL },
 	{ CFG_CLAUSE_CHECKDS, &cfg_type_checkdstype,
 	  CFG_ZONE_PRIMARY | CFG_ZONE_SECONDARY, NULL },
 	{ CFG_CLAUSE_DATABASE, &cfg_type_astring,
@@ -2861,6 +2911,8 @@ static cfg_clausedef_t zone_only_clauses[] = {
 		  CFG_ZONE_REDIRECT,
 	  NULL },
 	{ CFG_CLAUSE_PUBKEY, NULL, CFG_CLAUSEFLAG_ANCIENT, NULL },
+	{ CFG_CLAUSE_REQUIRE_ZONEMD, &cfg_type_boolean,
+	  CFG_ZONE_PRIMARY | CFG_ZONE_SECONDARY | CFG_ZONE_MIRROR, NULL },
 	{ CFG_CLAUSE_SERVER_ADDRESSES, &cfg_type_bracketed_netaddrlist,
 	  CFG_ZONE_STATICSTUB, NULL },
 	{ CFG_CLAUSE_SERVER_NAMES, &cfg_type_namelist, CFG_ZONE_STATICSTUB,

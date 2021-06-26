@@ -124,6 +124,9 @@ options {\n\
 	check-names primary fail;\n\
 	check-names response ignore;\n\
 	check-names secondary warn;\n\
+	check-zonemd primary warn-dnssec;\n\
+	check-zonemd secondary fail-dnssec;\n\
+	check-zonemd mirror fail-dnssec;\n\
 	check-ns warn;\n\
 	check-spf warn;\n\
 	check-svcb yes;\n\
@@ -171,6 +174,9 @@ options {\n\
 	request-ixfr true;\n\
 	request-ixfr-max-diffs 0;\n\
 	require-server-cookie no;\n\
+	require-zonemd primary no;\n\
+	require-zonemd secondary no;\n\
+	require-zonemd mirror no;\n\
 	root-key-sentinel yes;\n\
 	servfail-ttl 1;\n\
 	stale-answer-client-timeout off;\n\
@@ -238,6 +244,8 @@ view \"_bind\" chaos {\n\
 	recursion no;\n\
 	notify no;\n\
 	allow-new-zones no;\n\
+	check-zonemd primary ignore;\n\
+	require-zonemd primary no;\n\
 	max-cache-size 2M;\n\
 	provide-zoneversion no;\n\
 \n\

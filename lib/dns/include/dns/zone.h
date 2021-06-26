@@ -118,15 +118,20 @@ typedef enum {
 	DNS_ZONEOPT_LOGREPORTS = 1 << 22,    /* Log error-reporting queries */
 	DNS_ZONEOPT_DNSKEYKSKONLY = 1 << 23, /*%< dnssec-dnskey-kskonly */
 	DNS_ZONEOPT_CHECKDUPRR = 1 << 24,    /*%< check-dup-records */
-	DNS_ZONEOPT_CHECKDUPRRFAIL = 1 << 25, /*%< fatal check-dup-records
-					       * failures */
-	DNS_ZONEOPT_CHECKSPF = 1 << 26,	      /*%< check SPF records */
-	DNS_ZONEOPT_CHECKTTL = 1 << 27,	      /*%< check max-zone-ttl */
-	DNS_ZONEOPT_AUTOEMPTY = 1 << 28,      /*%< automatic empty zone */
-	DNS_ZONEOPT_CHECKSVCB = 1 << 29,      /*%< check SVBC records */
-	DNS_ZONEOPT_ZONEVERSION = 1U << 30,   /*%< enable zoneversion */
-	DNS_ZONEOPT_FULLSIGN = 1ULL << 31,    /*%< fully sign zone */
-	DNS_ZONEOPT_FORCEKEYMGR = 1ULL << 32, /*%< force keymgr step */
+	DNS_ZONEOPT_CHECKDUPRRFAIL = 1 << 25,	  /*%< fatal check-dup-records
+						   * failures */
+	DNS_ZONEOPT_CHECKSPF = 1 << 26,		  /*%< check SPF records */
+	DNS_ZONEOPT_CHECKTTL = 1 << 27,		  /*%< check max-zone-ttl */
+	DNS_ZONEOPT_AUTOEMPTY = 1 << 28,	  /*%< automatic empty zone */
+	DNS_ZONEOPT_CHECKSVCB = 1 << 29,	  /*%< check SVBC records */
+	DNS_ZONEOPT_ZONEVERSION = 1U << 30,	  /*%< enable zoneversion */
+	DNS_ZONEOPT_FULLSIGN = 1ULL << 31,	  /*%< fully sign zone */
+	DNS_ZONEOPT_FORCEKEYMGR = 1ULL << 32,	  /*%< force keymgr step */
+	DNS_ZONEOPT_ZONEMD_CHECK = 1ULL << 33,	  /*%< check-zonemd warn */
+	DNS_ZONEOPT_ZONEMD_FATAL = 1ULL << 34,	  /*%< check-zonemd fail */
+	DNS_ZONEOPT_ZONEMD_DNSSEC = 1ULL << 35,	  /*%< zonemd DNSSEC only */
+	DNS_ZONEOPT_ZONEMD_REQUIRED = 1ULL << 36, /*%< zonemd required */
+
 	DNS_ZONEOPT___MAX = UINT64_MAX, /* trick to make the ENUM 64-bit wide */
 } dns_zoneopt_t;
 

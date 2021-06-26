@@ -1265,12 +1265,12 @@ cleanup_node:
 }
 
 /*%
- * Update RRSIG, NSEC and NSEC3 records affected by an update.  The original
- * update, including the SOA serial update but excluding the RRSIG & NSEC
- * changes, is in "diff" and has already been applied to "newver" of "db".
- * The database version prior to the update is "oldver".
+ * Update RRSIG, NSEC, NSEC3 and ZONEMD records affected by an update.  The
+ * original update, including the SOA serial update but excluding the
+ * RRSIG/NSEC/ZONEMD changes, is in "diff" and has already been applied to
+ * "newver" of "db". The database version prior to the update is "oldver".
  *
- * The necessary RRSIG, NSEC and NSEC3 changes will be applied to "newver"
+ * The necessary RRSIG/NSEC/NSEC3/ZONEMD changes will be applied to "newver"
  * and added (as a minimal diff) to "diff".
  *
  * The RRSIGs generated will be valid for 'sigvalidityinterval' seconds.
@@ -1359,6 +1359,7 @@ dns_update_zonemd(dns_db_t *db, dns_dbversion_t *version, dns_diff_t *diff) {
 	bool found[DNS_ZONEMD_DIGEST_MAX] = { 0 };
 	dns_dbnode_t *node = NULL;
 	dns_rdataset_t rdataset;
+	bool zonemd_present = false;
 	isc_result_t result;
 
 	dns_rdataset_init(&rdataset);
@@ -1377,7 +1378,8 @@ dns_update_zonemd(dns_db_t *db, dns_dbversion_t *version, dns_diff_t *diff) {
 
 		dns_rdataset_current(&rdataset, &rdata);
 		CHECK(dns_rdata_tostruct(&rdata, &zonemd));
-		if (zonemd.scheme == DNS_ZONEMD_SCHEME_SIMPLE) {
+		switch (zonemd.scheme) {
+		case DNS_ZONEMD_SCHEME_SIMPLE:
 			/*
 			 * Delete all ZONEMD simple records.  We will
 			 * regenerate those with digest types we support.
@@ -1403,12 +1405,21 @@ dns_update_zonemd(dns_db_t *db, dns_dbversion_t *version, dns_diff_t *diff) {
 						    dns_db_origin(db),
 						    rdataset.ttl, &rdata));
 				found[zonemd.digest_type] = true;
+				zonemd_present = true;
 			}
+			break;
+		default:
+			/* Unknown schemes are left in place */
+			zonemd_present = true;
+			break;
 		}
 		result = dns_rdataset_next(&rdataset);
 	}
 	if (result == ISC_R_NOMORE) {
 		result = ISC_R_SUCCESS;
+	}
+	if (!zonemd_present) {
+		result = ISC_R_NOTFOUND;
 	}
 
 cleanup:
@@ -2067,7 +2078,13 @@ next_state:
 		 */
 		update_log(log, zone, ISC_LOG_DEBUG(3), "Update apex ZONEMD?");
 
-		CHECK(dns_update_zonemd(db, newver, &state->work));
+		bool zm = true;
+		result = dns_update_zonemd(db, newver, &state->work);
+		if (result == ISC_R_NOTFOUND) {
+			zm = false;
+		} else {
+			CHECK(result);
+		}
 		if (ISC_LIST_EMPTY(state->work.tuples)) {
 			update_log(log, zone, ISC_LOG_DEBUG(3),
 				   "No apex ZONEMD changes");
@@ -2080,10 +2097,13 @@ next_state:
 		CHECK(delete_if(true_p, db, newver, dns_db_origin(db),
 				dns_rdatatype_rrsig, dns_rdatatype_zonemd, NULL,
 				&state->sig_diff));
-		CHECK(add_sigs(log, zone, db, newver, dns_db_origin(db),
-			       dns_rdatatype_zonemd, &state->sig_diff,
-			       state->zone_keys, state->nkeys, state->now,
-			       state->inception, state->soaexpire));
+		if (zm) {
+			CHECK(add_sigs(log, zone, db, newver, dns_db_origin(db),
+				       dns_rdatatype_zonemd, &state->sig_diff,
+				       state->zone_keys, state->nkeys,
+				       state->now, state->inception,
+				       state->soaexpire));
+		}
 
 		/* Record our changes for the journal. */
 		ISC_LIST_FOREACH(state->work.tuples, t, link) {

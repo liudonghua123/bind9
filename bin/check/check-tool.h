@@ -24,6 +24,7 @@
 #include <dns/masterdump.h>
 #include <dns/types.h>
 #include <dns/zone.h>
+#include <dns/zonemd.h>
 
 isc_result_t
 setup_logging(FILE *errout);

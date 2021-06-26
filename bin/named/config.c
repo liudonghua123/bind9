@@ -128,30 +128,27 @@ named_config_findopt(const cfg_obj_t *opts1, const cfg_obj_t *opts2,
 }
 
 isc_result_t
-named_checknames_get(const cfg_obj_t **maps, const char *const names[],
-		     const cfg_obj_t **obj) {
-	const cfg_obj_t *checknames = NULL;
+named_checkoption_get(const cfg_obj_t **maps, enum cfg_clause name,
+		      const char *const names[], const cfg_obj_t **obj) {
+	const cfg_obj_t *zonemd = NULL;
 	const cfg_obj_t *type = NULL;
 	const cfg_obj_t *value = NULL;
-	int i;
 
 	REQUIRE(maps != NULL);
 	REQUIRE(names != NULL);
 	REQUIRE(obj != NULL && *obj == NULL);
 
-	for (i = 0; maps[i] != NULL; i++) {
-		checknames = NULL;
-		if (cfg_map_get(maps[i], CFG_CLAUSE_CHECK_NAMES, &checknames) ==
-		    ISC_R_SUCCESS)
-		{
+	for (size_t i = 0; maps[i] != NULL; i++) {
+		zonemd = NULL;
+		if (cfg_map_get(maps[i], name, &zonemd) == ISC_R_SUCCESS) {
 			/*
 			 * Zone map entry is not a list.
 			 */
-			if (checknames != NULL && !cfg_obj_islist(checknames)) {
-				*obj = checknames;
+			if (zonemd != NULL && !cfg_obj_islist(zonemd)) {
+				*obj = zonemd;
 				return ISC_R_SUCCESS;
 			}
-			CFG_LIST_FOREACH(checknames, element) {
+			CFG_LIST_FOREACH(zonemd, element) {
 				value = cfg_listelt_value(element);
 				type = cfg_tuple_get(value, "type");
 
