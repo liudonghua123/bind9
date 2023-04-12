@@ -433,27 +433,6 @@ journal_write(dns_journal_t *j, void *mem, size_t nbytes) {
 	return ISC_R_SUCCESS;
 }
 
-static isc_result_t
-journal_fsync(dns_journal_t *j) {
-	isc_result_t result;
-
-	result = isc_stdio_flush(j->fp);
-	if (result != ISC_R_SUCCESS) {
-		isc_log_write(DNS_LOGCATEGORY_GENERAL, DNS_LOGMODULE_JOURNAL,
-			      ISC_LOG_ERROR, "%s: flush: %s", j->filename,
-			      isc_result_totext(result));
-		return ISC_R_UNEXPECTED;
-	}
-	result = isc_stdio_sync(j->fp);
-	if (result != ISC_R_SUCCESS) {
-		isc_log_write(DNS_LOGCATEGORY_GENERAL, DNS_LOGMODULE_JOURNAL,
-			      ISC_LOG_ERROR, "%s: fsync: %s", j->filename,
-			      isc_result_totext(result));
-		return ISC_R_UNEXPECTED;
-	}
-	return ISC_R_SUCCESS;
-}
-
 /*
  * Read/write a transaction header at the current file position.
  */
@@ -1248,11 +1227,11 @@ dns_journal_commit(dns_journal_t *j) {
 	 * Just write out a updated header.
 	 */
 	if (j->state == JOURNAL_STATE_INLINE) {
-		CHECK(journal_fsync(j));
+		CHECK(isc_stdio_sync(j->fp));
 		journal_header_encode(&j->header, &rawheader);
 		CHECK(journal_seek(j, 0));
 		CHECK(journal_write(j, &rawheader, sizeof(rawheader)));
-		CHECK(journal_fsync(j));
+		CHECK(isc_stdio_sync_range(j->fp, 0, sizeof(rawheader)));
 		j->state = JOURNAL_STATE_WRITE;
 		return ISC_R_SUCCESS;
 	}
@@ -1321,11 +1300,6 @@ dns_journal_commit(dns_journal_t *j) {
 	}
 #endif /* ifdef notyet */
 
-	/*
-	 * Commit the transaction data to stable storage.
-	 */
-	CHECK(journal_fsync(j));
-
 	if (j->state == JOURNAL_STATE_TRANSACTION) {
 		off_t offset;
 		offset = (j->x.pos[1].offset - j->x.pos[0].offset) -
@@ -1341,6 +1315,11 @@ dns_journal_commit(dns_journal_t *j) {
 	}
 
 	/*
+	 * Commit the transaction data to stable storage.
+	 */
+	CHECK(isc_stdio_sync(j->fp));
+
+	/*
 	 * Update the journal header.
 	 */
 	if (JOURNAL_EMPTY(&j->header)) {
@@ -1350,6 +1329,7 @@ dns_journal_commit(dns_journal_t *j) {
 	journal_header_encode(&j->header, &rawheader);
 	CHECK(journal_seek(j, 0));
 	CHECK(journal_write(j, &rawheader, sizeof(rawheader)));
+	CHECK(isc_stdio_sync_range(j->fp, 0, sizeof(rawheader)));
 
 	/*
 	 * Update the index.
@@ -1365,7 +1345,6 @@ dns_journal_commit(dns_journal_t *j) {
 	/*
 	 * Commit the header to stable storage.
 	 */
-	CHECK(journal_fsync(j));
 
 	/*
 	 * We no longer have a transaction open.
@@ -2703,7 +2682,7 @@ dns_journal_compact(isc_mem_t *mctx, char *filename, uint32_t serial,
 		POST(indexend);
 	}
 
-	CHECK(journal_fsync(j2));
+	CHECK(isc_stdio_sync(j2->fp));
 
 	/*
 	 * Close both journals before trying to rename files.
@@ -2759,6 +2738,8 @@ index_to_disk(dns_journal_t *j) {
 
 		CHECK(journal_seek(j, sizeof(journal_rawheader_t)));
 		CHECK(journal_write(j, j->rawindex, rawbytes));
+		CHECK(isc_stdio_sync_range(j->fp, sizeof(journal_rawheader_t),
+					   rawbytes));
 	}
 cleanup:
 	return result;
