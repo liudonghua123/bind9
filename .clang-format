@@ -74,3 +74,5 @@ PenaltyBreakString: 80
 PenaltyExcessCharacter: 100
 Standard: Cpp11
 ContinuationIndentWidth: 8
+ForEachMacros: [ 'ISC_LIST_FOREACH', 'ISC_LIST_FOREACH_SAFE' ]
+SpaceBeforeParens: ControlStatementsExceptControlMacros
