@@ -229,6 +229,10 @@
     X(CFG_CLAUSE_GREASE_EDNS_NEGOTIATION, "grease-edns-negotiation") \
     X(CFG_CLAUSE_GREASE_NSID, "grease-nsid") \
     X(CFG_CLAUSE_GREASE_RATE, "grease-rate") \
+    X(CFG_CLAUSE_GREASE_RESPONSE_DNS_FLAGS, "grease-response-dns-flags") \
+    X(CFG_CLAUSE_GREASE_RESPONSE_EDNS_FLAGS, "grease-response-edns-flags") \
+    X(CFG_CLAUSE_GREASE_RESPONSE_EDNS_OPTION, "grease-response-edns-option") \
+    X(CFG_CLAUSE_GREASE_RESPONSE_EDNS_VERSION, "grease-response-edns-version") \
     X(CFG_CLAUSE_GREASE_UNTIL, "grease-until") \
     X(CFG_CLAUSE_GROUP, "group") \
     X(CFG_CLAUSE_HAS_OLD_CLIENTS, "has-old-clients") \
