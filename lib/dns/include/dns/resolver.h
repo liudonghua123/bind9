@@ -147,6 +147,11 @@ enum {
 	 */
 	DNS_FETCHOPT_PRIMING = 1 << 20,
 
+	/*
+	 * Don't GREASE this fetch.
+	 */
+	DNS_FETCHOPT_NOGREASE = 1 << 21,
+
 	/*% EDNS version bits: */
 	DNS_FETCHOPT_EDNSVERSIONSET = 1 << 23,
 	DNS_FETCHOPT_EDNSVERSIONSHIFT = 24,
