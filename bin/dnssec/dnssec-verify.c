@@ -59,6 +59,8 @@
 #include <dns/rdatatype.h>
 #include <dns/soa.h>
 #include <dns/time.h>
+#include <dns/zone.h>
+#include <dns/zoneproperties.h>
 #include <dns/zoneverify.h>
 
 #include <dst/dst.h>
@@ -131,6 +133,38 @@ loadzone(char *file, const char *origin, bool origin_is_file,
 	}
 }
 
+static isc_result_t
+check_zonemd(const char *file, const char *jfile, const dns_name_t *origin,
+	     dns_rdataclass_t rdclass, bool required) {
+	dns_zone_t *zone = NULL;
+	dns_zoneopt_t options = DNS_ZONEOPT_ZONEMD_CHECK |
+				DNS_ZONEOPT_ZONEMD_FATAL |
+				DNS_ZONEOPT_ZONEMD_DNSSEC;
+	isc_result_t result;
+
+	if (required) {
+		options |= DNS_ZONEOPT_ZONEMD_REQUIRED;
+	}
+
+	dns_zone_create(&zone, isc_g_mctx, 0);
+	dns_zone_settype(zone, dns_zone_primary);
+	dns_zone_setoption(zone, options, true);
+	dns_zone_setorigin(zone, origin);
+	dns_zone_setclass(zone, rdclass);
+
+	const char *dbtype[] = { ZONEDB_DEFAULT };
+	dns_zone_setdbtype(zone, 1, (const char *const *)dbtype);
+
+	dns_zone_setfile(zone, file, NULL, inputformat,
+			 &dns_master_style_default);
+	dns_zone_setjournal(zone, jfile);
+
+	result = dns_zone_load(zone, false);
+	dns_zone_detach(&zone);
+
+	return result;
+}
+
 ISC_NORETURN static void
 usage(int ret);
 
@@ -152,10 +186,13 @@ usage(int ret) {
 	fprintf(stderr, "\t\tzone origin (name of zonefile)\n");
 	fprintf(stderr, "\t-I format:\n");
 	fprintf(stderr, "\t\tfile format of input zonefile (text)\n");
+	fprintf(stderr, "\t-J file:\n");
+	fprintf(stderr, "\t\tjournal file\n");
 	fprintf(stderr, "\t-c class (IN)\n");
 	fprintf(stderr, "\t-x:\tDNSKEY record signed with KSKs only, "
 			"not ZSKs\n");
 	fprintf(stderr, "\t-z:\tAll records signed with KSKs\n");
+	fprintf(stderr, "\t-Z:\tCheck ZONEMD\n");
 	exit(ret);
 }
 
@@ -165,14 +202,15 @@ main(int argc, char *argv[]) {
 	char *file = NULL;
 	char *inputformatstr = NULL;
 	isc_result_t result;
-	char *classname = NULL;
-	dns_rdataclass_t rdclass;
+	dns_rdataclass_t rdclass = dns_rdataclass_in;
+	bool zonemd = false, require_zonemd = false;
+	dns_dbnode_t *node = NULL;
 	int ch;
 	bool origin_is_file = false;
 
 	isc_commandline_init(argc, argv);
 
-#define CMDLINE_FLAGS "c:E:hJ:m:o:I:qv:Vxz"
+#define CMDLINE_FLAGS "c:E:hJ:m:o:I:qv:VxzZ"
 
 	/*
 	 * Process memory debugging argument first.
@@ -204,7 +242,7 @@ main(int argc, char *argv[]) {
 	while ((ch = isc_commandline_parse(argc, argv, CMDLINE_FLAGS)) != -1) {
 		switch (ch) {
 		case 'c':
-			classname = isc_commandline_argument;
+			rdclass = strtoclass(isc_commandline_argument);
 			break;
 
 		case 'E':
@@ -246,6 +284,10 @@ main(int argc, char *argv[]) {
 			ignore_kskflag = true;
 			break;
 
+		case 'Z':
+			require_zonemd = true;
+			break;
+
 		case '?':
 			if (isc_commandline_option != '?') {
 				fprintf(stderr, "%s: invalid argument -%c\n",
@@ -270,8 +312,6 @@ main(int argc, char *argv[]) {
 			exit(EXIT_FAILURE);
 		}
 	}
-
-	rdclass = strtoclass(classname);
 
 	setup_logging();
 
@@ -317,9 +357,29 @@ main(int argc, char *argv[]) {
 	result = dns_db_newversion(gdb, &gversion);
 	check_result(result, "dns_db_newversion()");
 
+	dns_rdataset_t zmset = DNS_RDATASET_INIT;
+	result = dns_db_getoriginnode(gdb, &node);
+	check_result(result, "dns_db_getoriginnode()");
+	result = dns_db_findrdataset(gdb, node, gversion, dns_rdatatype_zonemd,
+				     0, 0, &zmset, NULL);
+	if (result == ISC_R_SUCCESS) {
+		zonemd = true;
+		dns_rdataset_disassociate(&zmset);
+	}
+	dns_db_detachnode(&node);
+
 	result = dns_zoneverify_dnssec(NULL, gdb, gversion, gorigin, NULL,
 				       isc_g_mctx, ignore_kskflag,
 				       keyset_kskonly, report);
+
+	if (zonemd && result == ISC_R_SUCCESS) {
+		result = check_zonemd(file, journal, gorigin, rdclass,
+				      require_zonemd);
+		report("ZONEMD verification: %s", isc_result_totext(result));
+	} else if (!zonemd && require_zonemd) {
+		/* note: gcov doesn't show fatal as covered */
+		fatal("Valid ZONEMD required but not present");
+	}
 
 	dns_db_closeversion(gdb, &gversion, false);
 	dns_db_detach(&gdb);

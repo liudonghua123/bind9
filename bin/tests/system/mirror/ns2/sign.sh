@@ -59,14 +59,20 @@ for variant in addzone axfr ixfr load reconfig untrusted; do
 
   cat $infile $keyname1.key $keyname2.key >$zonefile
 
+  # for some variants, add a ZONEMD record
+  case "$variant" in
+    axfr | ixfr | load | reconfig) zopt="-Z-" ;;
+    *) zopt="" ;;
+  esac
+
   # Prepare a properly signed version of the zone ("*.original.signed").
-  $SIGNER -P -o $zone $zonefile >/dev/null
+  $SIGNER $zopt -P -o $zone $zonefile >/dev/null
   cp $zonefile.signed $zonefile.original.signed
   # Prepare a version of the zone with a bogus SOA RRSIG ("*.bad.signed").
   sed "s/${ORIGINAL_SERIAL}/${UPDATED_SERIAL_BAD}/;" $zonefile.signed >$zonefile.bad.signed
   # Prepare another properly signed version of the zone ("*.good.signed").
   sed "s/${ORIGINAL_SERIAL}/${UPDATED_SERIAL_GOOD}/;" $zonefile >$zonefile.good
-  $SIGNER -P -o $zone $zonefile.good >/dev/null
+  $SIGNER -P $zopt -o $zone $zonefile.good >/dev/null
   rm -f $zonefile.good
 
   # Except for the "verify-untrusted" zone, declare the KSK used for
