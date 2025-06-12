@@ -175,6 +175,68 @@ for db in zones/bad*.db; do
       $CHECKZONE -i local example $db >test.out.$n 2>&1 || v=$?
       grep "DELEG: invalid target name 'ns.sub.example'" test.out.$n >/dev/null || ret=1
       ;;
+    zones/bad-zonemd-hash.db)
+      $CHECKZONE example $db >test.out.$n 2>&1 || v=$?
+      grep "ZONEMD does not match" test.out.$n >/dev/null && ret=1
+      $CHECKZONE -z ignore example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD does not match" test.out.$n >/dev/null && ret=1
+      $CHECKZONE -z warn example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD does not match" test.out.$n >/dev/null || ret=1
+      $CHECKZONE -z fail example $db >test.out.$n 2>&1 || v=$?
+      grep "ZONEMD does not match" test.out.$n >/dev/null || ret=1
+      ;;
+    zones/bad-zonemd-missing.db)
+      $CHECKZONE example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD missing, but NSEC/NSEC3" test.out.$n >/dev/null && ret=1
+      $CHECKZONE -z ignore example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD missing, but NSEC/NSEC3" test.out.$n >/dev/null && ret=1
+      $CHECKZONE -z warn example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD missing, but NSEC/NSEC3" test.out.$n >/dev/null || ret=1
+      $CHECKZONE -z fail example $db >test.out.$n 2>&1 || v=$?
+      grep "ZONEMD missing, but NSEC/NSEC3" test.out.$n >/dev/null || ret=1
+      ;;
+    zones/bad-zonemd-soa.db)
+      $CHECKZONE example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD: self validation failure SOA" test.out.$n >/dev/null && ret=1
+      $CHECKZONE -z ignore example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD: self validation failure SOA" test.out.$n >/dev/null && ret=1
+      $CHECKZONE -z warn example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD: self validation failure SOA" test.out.$n >/dev/null || ret=1
+      $CHECKZONE -z fail example $db >test.out.$n 2>&1 || v=$?
+      grep "ZONEMD does not match" test.out.$n >/dev/null || ret=1
+      grep "ZONEMD: self validation failure SOA" test.out.$n >/dev/null && ret=1
+      ;;
+    zones/bad-zonemd-dnskey.db)
+      $CHECKZONE example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD: self validation failure DNSKEY" test.out.$n >/dev/null && ret=1
+      $CHECKZONE -z ignore example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD: self validation failure DNSKEY" test.out.$n >/dev/null && ret=1
+      $CHECKZONE -z warn example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD: self validation failure DNSKEY" test.out.$n >/dev/null || ret=1
+      $CHECKZONE -z fail example $db >test.out.$n 2>&1 || v=$?
+      grep "ZONEMD does not match" test.out.$n >/dev/null || ret=1
+      grep "ZONEMD: self validation failure DNSKEY" test.out.$n >/dev/null && ret=1
+      ;;
+    zones/bad-zonemd-sig.db)
+      $CHECKZONE example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD validation failed" test.out.$n >/dev/null && ret=1
+      $CHECKZONE -z ignore example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD validation failed" test.out.$n >/dev/null && ret=1
+      $CHECKZONE -z warn example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD validation failed" test.out.$n >/dev/null || ret=1
+      $CHECKZONE -z fail example $db >test.out.$n 2>&1 || v=$?
+      grep "ZONEMD validation failed" test.out.$n >/dev/null || ret=1
+      ;;
+    zones/bad-zonemd-sha384.db | zones/bad-zonemd-sha512.db | zones/bad-zonemd-sha384-sha512.db)
+      $CHECKZONE example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD does not match" test.out.$n >/dev/null && ret=1
+      $CHECKZONE -z ignore example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD does not match" test.out.$n >/dev/null && ret=1
+      $CHECKZONE -z warn example $db >test.out.$n 2>&1 || ret=1
+      grep "ZONEMD does not match" test.out.$n >/dev/null || ret=1
+      $CHECKZONE -z fail example $db >test.out.$n 2>&1 || v=$?
+      grep "ZONEMD does not match" test.out.$n >/dev/null || ret=1
+      ;;
     *)
       ret=1
       echo "add case entry for $db"
@@ -466,6 +528,14 @@ echo_i "Checking DELEG in a non-IN zone ($n)"
 ret=0
 $CHECKZONE example zones/deleg.db >test.out.$n || ret=1
 $CHECKZONE -c chaos example zones/deleg.db >test.out.$n && ret=1
+n=$((n + 1))
+if [ $ret != 0 ]; then echo_i "failed"; fi
+status=$((status + ret))
+
+echo_i "Checking for unsupported ZONEMD warning ($n)"
+ret=0
+$CHECKZONE -z fail example zones/warn-zonemd-scheme.db >test.out.$n || ret=1
+grep "unsupported ZONEMD scheme/digest" test.out.$n >/dev/null || ret=1
 n=$((n + 1))
 if [ $ret != 0 ]; then echo_i "failed"; fi
 status=$((status + ret))

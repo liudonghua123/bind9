@@ -1,0 +1,57 @@
+; File written on Fri Oct 30 21:43:29 2026
+; dnssec-signzone version 9.21.28-dev
+example.		300	IN SOA	ns1.example. hostmaster.example. (
+					1          ; serial
+					2000       ; refresh (33 minutes 20 seconds)
+					2000       ; retry (33 minutes 20 seconds)
+					1814400    ; expire (3 weeks)
+					3600       ; minimum (1 hour)
+					)
+			300	RRSIG	SOA 13 1 300 (
+					20261130034329 20261031034329 29079 example.
+					gjI73iICPOW65j0E6Y6SmS17PaIZUDBDXLq2
+					UOR7UcQsc301EfgJJloLXeHY1Tpx07Btmp5p
+					olr2d0uYMywBBA== )
+			300	NS	ns1.example.
+			300	RRSIG	NS 13 1 300 (
+					20261130034329 20261031034329 29079 example.
+					kYzoQdTygjBbKD1C+WIlMRdDD+lPM5FdSVy+
+					OrExmWQm2NWiYMITZdbeeT7qNbYWM7xZ0a1v
+					0xq/B1sAT1H/Rw== )
+			300	NSEC	ns1.example. NS SOA RRSIG NSEC DNSKEY ZONEMD
+			300	RRSIG	NSEC 13 1 300 (
+					20261130034329 20261031034329 29079 example.
+					ob/+djuE/3R1TA7ZJk7A1eMbW2c4HVK6k/KW
+					yM0uaeNCLno0uQledQDgpgytRnwnLPsT/gPY
+					/q3V9AfwpIdv1Q== )
+			300	DNSKEY	257 3 13 (
+					aP6dUkwrfb/RK8Y2D86BX35/NeSY0DE/2Blh
+					F5mTQm8F9zV+MvOS4HUAGi8pBeO2VaH0UEwS
+					rcpgq4DeiLuVzA==
+					) ; KSK; alg = ECDSAP256SHA256 ; key id = 29079
+			300	RRSIG	DNSKEY 13 1 300 (
+					20261130034329 20261031034329 29079 example.
+					3RuNqvY3DwKkrawhzxiKYDGla/Omt3FdSGyM
+					Glnc71Rw1AThIFzBUPz+a6hzSej69JdOcqA/
+					4UbSHelZoRzTNA== )
+			300	ZONEMD	1 3 4 (
+					C4ADBB192E601120FB64C0DE56D380BA3E3D
+					3B70843F93C98E029BF837CA3E6778ED97F1
+					066744F3CF5E31CB6231B7BD )
+			300	RRSIG	ZONEMD 13 1 300 (
+					20261130034329 20261031034329 29079 example.
+					XTrQn0Qx6jzU15TzsZnRl24ZXbE4kQ/XD9pZ
+					OvLTzKwjqcrF+tyMZUo/9jZ/X/LhvRlYTL1L
+					UcLe0cMm1Yk89w== )
+ns1.example.		300	IN A	10.53.0.1
+			300	RRSIG	A 13 2 300 (
+					20261130034329 20261031034329 29079 example.
+					tThMW/ASzoF+R5CegObLkTxvH84C5gi4tMNT
+					XHFNdoIe4589yuLTHLTz7rsRQXAY21ePRXBy
+					NoMupWmrWc8Htw== )
+			300	NSEC	example. A RRSIG NSEC
+			300	RRSIG	NSEC 13 2 300 (
+					20261130034329 20261031034329 29079 example.
+					sgQ7XA2/SPo2BaNUw8VAozL8nMjz2JO0hNAL
+					phTxLHjJcEBpKE4IoiNVJZOI/oCbxVU5VkVv
+					9+aRlfLXYzlvbQ== )
