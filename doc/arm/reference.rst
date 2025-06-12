@@ -6709,6 +6709,30 @@ max-zone-ttl
     zone is updated to the time when the new version is served by all of
     the parent zone's name servers. The default is ``PT1H`` (1 hour).
 
+.. namedconf:statement:: zonemd
+   :tags: dnssec
+   :short: Specifies whether a ZONEMD record should be published in an inline-signing zone.
+
+    This option controls whether to publish ZONEMD records in the
+    signed version of a zone.
+
+    If the option is not set, preexisting ZONEMD records at the zone apex
+    are left in place and updated as needed, so long as the scheme and
+    digest algorithm are supported. Records with a supported scheme and
+    unsupported digest algorithm are removed. Records with an unsupported
+    scheme are ignored.
+
+    If set to ``no``, any existing ZONEMD records are removed, and no
+    new ones are added.
+
+    If set to ``simple sha384`` or ``simple sha512``, a ZONEMD is
+    published at the zone apex, using the SIMPLE scheme and either the
+    SHA384 or SHA512 digest type. The option can be used twice if both
+    digest types are desired. If only one digest type is specified, then
+    any existing ZONEMD record using the other digest type is removed.
+
+    ``zonemd yes`` is a synonym for ``zonemd simple sha384``.
+
 Automated KSK Rollovers
 ^^^^^^^^^^^^^^^^^^^^^^^
 

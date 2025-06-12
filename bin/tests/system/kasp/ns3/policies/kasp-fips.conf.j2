@@ -8,6 +8,12 @@ dnssec-policy "unlimited" {
 
 dnssec-policy "default-dynamic" {
 	inline-signing no;
+	zonemd no;
+};
+
+dnssec-policy "zonemd-dynamic" {
+	inline-signing no;
+	zonemd yes;
 };
 
 dnssec-policy "adt" {
@@ -157,4 +163,46 @@ dnssec-policy "cds-cdnskey-alt" {
 
 	cdnskey yes;
 	cds-digest-types { "sha-384"; };
+};
+
+dnssec-policy "zonemd-1" {
+	dnskey-ttl 305;
+	zonemd yes;
+
+	keys {
+		ksk key-store "ksk" lifetime unlimited algorithm @DEFAULT_ALGORITHM@;
+		zsk key-store "zsk" lifetime unlimited algorithm @DEFAULT_ALGORITHM@;
+	};
+};
+
+dnssec-policy "zonemd-2" {
+	dnskey-ttl 305;
+	zonemd simple sha384;
+	zonemd simple sha512;
+	zonemd simple sha384;	// keep, duplicate
+
+	keys {
+		ksk key-store "ksk" lifetime unlimited algorithm @DEFAULT_ALGORITHM@;
+		zsk key-store "zsk" lifetime unlimited algorithm @DEFAULT_ALGORITHM@;
+	};
+};
+
+dnssec-policy "zonemd-512" {
+	dnskey-ttl 305;
+	zonemd simple sha512;
+
+	keys {
+		ksk key-store "ksk" lifetime unlimited algorithm @DEFAULT_ALGORITHM@;
+		zsk key-store "zsk" lifetime unlimited algorithm @DEFAULT_ALGORITHM@;
+	};
+};
+
+dnssec-policy "zonemd-0" {
+	dnskey-ttl 305;
+	zonemd no;
+
+	keys {
+		ksk key-store "ksk" lifetime unlimited algorithm @DEFAULT_ALGORITHM@;
+		zsk key-store "zsk" lifetime unlimited algorithm @DEFAULT_ALGORITHM@;
+	};
 };

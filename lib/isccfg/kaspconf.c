@@ -29,6 +29,7 @@
 #include <dns/keyvalues.h>
 #include <dns/nsec3.h>
 #include <dns/ttl.h>
+#include <dns/zonemd.h>
 
 #include <dst/dst.h>
 
@@ -574,6 +575,87 @@ add_digest(dns_kasp_t *kasp, const cfg_obj_t *digest, bool log_errors) {
 	return result;
 }
 
+static isc_result_t
+handle_zonemd(dns_kasp_t *kasp, const cfg_obj_t *zonemd, bool log_errors) {
+	isc_result_t result = ISC_R_SUCCESS;
+	enum { NONE = 0, YES = 1, NO = 2 } flags = NONE;
+
+	CFG_LIST_FOREACH(zonemd, element) {
+		const cfg_obj_t *obj = cfg_listelt_value(element);
+		const cfg_obj_t *sobj = cfg_tuple_get(obj, "scheme");
+		const cfg_obj_t *dobj = cfg_tuple_get(obj, "digest");
+
+		/* zonemd can only be a boolean or "simple" */
+		if (cfg_obj_isboolean(sobj)) {
+			if (!cfg_obj_isvoid(dobj)) {
+				if (log_errors) {
+					kaspcfg_log(
+						dobj, ISC_LOG_ERROR,
+						"dnssec-policy: zonemd yes/no "
+						"and digest invalid");
+				}
+				return ISC_R_FAILURE;
+			}
+			if (cfg_obj_asboolean(sobj)) {
+				if ((flags & NO) != 0) {
+					if (log_errors) {
+						kaspcfg_log(obj, ISC_LOG_ERROR,
+							    "dnssec-policy: "
+							    "zonemd policy "
+							    "conflict");
+					}
+					return ISC_R_FAILURE;
+				}
+				flags |= YES;
+				dns_kasp_setzonemd(
+					kasp, DNS_ZONEMD_SCHEME_SIMPLE,
+					DNS_ZONEMD_DIGEST_SHA384, false);
+			} else {
+				if ((flags & YES) != 0) {
+					if (log_errors) {
+						kaspcfg_log(obj, ISC_LOG_ERROR,
+							    "dnssec-policy: "
+							    "zonemd policy "
+							    "conflict");
+					}
+					return ISC_R_FAILURE;
+				}
+				flags |= NO;
+				dns_kasp_setzonemd(kasp, 0, 0, true);
+			}
+			continue;
+		}
+
+		if ((flags & NO) != 0) {
+			if (log_errors) {
+				kaspcfg_log(obj, ISC_LOG_ERROR,
+					    "dnssec-policy: "
+					    "zonemd policy conflict");
+			}
+			return ISC_R_FAILURE;
+		}
+		flags |= YES;
+
+		if (cfg_obj_isvoid(dobj) ||
+		    strcasecmp(cfg_obj_asstring(dobj), "sha384") == 0)
+		{
+			dns_kasp_setzonemd(kasp, DNS_ZONEMD_SCHEME_SIMPLE,
+					   DNS_ZONEMD_DIGEST_SHA384, false);
+		} else if (strcasecmp(cfg_obj_asstring(dobj), "sha512") == 0) {
+			dns_kasp_setzonemd(kasp, DNS_ZONEMD_SCHEME_SIMPLE,
+					   DNS_ZONEMD_DIGEST_SHA512, false);
+		} else {
+			UNREACHABLE();
+		}
+	}
+
+	if (flags == NONE) {
+		dns_kasp_setzonemd(kasp, 0, 0, false);
+	}
+
+	return result;
+}
+
 isc_result_t
 cfg_kasp_fromconfig(const cfg_obj_t *config, dns_kasp_t *default_kasp,
 		    unsigned int options, isc_mem_t *mctx,
@@ -587,6 +669,7 @@ cfg_kasp_fromconfig(const cfg_obj_t *config, dns_kasp_t *default_kasp,
 	const cfg_obj_t *inlinesigning = NULL;
 	const cfg_obj_t *cds = NULL;
 	const cfg_obj_t *obj = NULL;
+	const cfg_obj_t *zonemd = NULL;
 	const char *kaspname = NULL;
 	dns_kasp_t *kasp = NULL;
 	size_t i = 0;
@@ -736,6 +819,11 @@ cfg_kasp_fromconfig(const cfg_obj_t *config, dns_kasp_t *default_kasp,
 				       CFG_CLAUSE_PARENT_PROPAGATION_DELAY,
 				       DNS_KASP_PARENT_PROPDELAY);
 	dns_kasp_setparentpropagationdelay(kasp, parentpropdelay);
+
+	(void)confget(maps, CFG_CLAUSE_ZONEMD, &zonemd);
+	if (zonemd != NULL) {
+		CHECK(handle_zonemd(kasp, zonemd, log_errors));
+	}
 
 	/* Configuration: Keys */
 	obj = NULL;

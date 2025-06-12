@@ -623,6 +623,7 @@
     X(CFG_CLAUSE_ZONE_DIRECTORY, "zone-directory") \
     X(CFG_CLAUSE_ZONE_LIST, "zone list") \
     X(CFG_CLAUSE_ZONE_NAME, "zone name") \
+    X(CFG_CLAUSE_ZONEMD, "zonemd") \
     X(CFG_CLAUSE_ZONEOPTS, "zoneopts") \
     X(CFG_CLAUSE_ZONE_PROPAGATION_DELAY, "zone-propagation-delay") \
     X(CFG_CLAUSE_ZONESTAT, "zonestat") \

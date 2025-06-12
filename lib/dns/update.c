@@ -1358,20 +1358,19 @@ isc_result_t
 dns_update_zonemd(dns_db_t *db, dns_dbversion_t *version, dns_diff_t *diff) {
 	bool found[DNS_ZONEMD_DIGEST_MAX] = { 0 };
 	dns_dbnode_t *node = NULL;
-	dns_rdataset_t rdataset;
+	dns_rdataset_t rdataset = DNS_RDATASET_INIT;
 	bool zonemd_present = false;
 	isc_result_t result;
 
-	dns_rdataset_init(&rdataset);
-	CHECK(dns_db_findnode(db, dns_db_origin(db), false, &node));
+	CHECK(dns_db_getoriginnode(db, &node));
 	result = dns_db_findrdataset(db, node, version, dns_rdatatype_zonemd, 0,
 				     (isc_stdtime_t)0, &rdataset, NULL);
 	if (result == ISC_R_NOTFOUND) {
 		CLEANUP(ISC_R_SUCCESS);
 	}
 	CHECK(result);
-	result = dns_rdataset_first(&rdataset);
-	while (result == ISC_R_SUCCESS) {
+
+	DNS_RDATASET_FOREACH(&rdataset) {
 		dns_rdata_t rdata = DNS_RDATA_INIT;
 		dns_rdata_zonemd_t zonemd;
 		unsigned char buf[DNS_ZONEMD_BUFFERSIZE];
@@ -1413,10 +1412,6 @@ dns_update_zonemd(dns_db_t *db, dns_dbversion_t *version, dns_diff_t *diff) {
 			zonemd_present = true;
 			break;
 		}
-		result = dns_rdataset_next(&rdataset);
-	}
-	if (result == ISC_R_NOMORE) {
-		result = ISC_R_SUCCESS;
 	}
 	if (!zonemd_present) {
 		result = ISC_R_NOTFOUND;
