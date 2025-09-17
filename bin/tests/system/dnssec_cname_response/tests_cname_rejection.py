@@ -15,7 +15,6 @@ import base64
 import time
 
 from cryptography.hazmat.primitives.asymmetric import ec
-from dns.rdtypes.dnskeybase import Flag
 
 import dns.dnssec
 import dns.rdataclass
@@ -38,7 +37,7 @@ def _sign_zone(db_in, signed_out, origin):
     ksk_dnskey = dns.dnssec.make_dnskey(
         public_key=ksk_private_key.public_key(),
         algorithm=dns.dnssec.Algorithm.ECDSAP384SHA384,
-        flags=Flag.ZONE | Flag.SEP,
+        flags=259,  # Flag.ZONE | Flag.SEP | Flag.ADT
     )
 
     zone = dns.zone.from_file(db_in, origin=origin)
