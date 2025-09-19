@@ -289,6 +289,8 @@ typedef struct qpz_match {
 	bool has_sigresign;
 	bool active;
 	bool wild;
+	/* DELEG-only boundary for a client without DE, owning its proof. */
+	bool deleg_only;
 } qpz_match_t;
 
 #define QPZ_MATCH_INIT \
@@ -1798,6 +1800,7 @@ qpzone_findrdataset(dns_db_t *db, dns_dbnode_t *dbnode,
 static bool
 delegating_type(qpzonedb_t *qpdb, qpznode_t *node, dns_typepair_t typepair) {
 	return typepair == DNS_TYPEPAIR(dns_rdatatype_dname) ||
+	       typepair == DNS_TYPEPAIR(dns_rdatatype_deleg) ||
 	       (typepair == DNS_TYPEPAIR(dns_rdatatype_ns) &&
 		(node != qpdb->origin || IS_STUB(qpdb)));
 }
@@ -2915,33 +2918,35 @@ qpz_match_coalesce(qpz_match_t *primary, qpz_match_t *fallback) {
 }
 
 static qpz_match_t
-exact_or_zonecut(qpz_match_t *answer, qpz_match_t *zonecut,
-		 dns_rdatatype_t type, bool glueok) {
-	qpz_match_t selected;
-	bool exact_wins_zonecut = answer->result == ISC_R_SUCCESS && glueok;
-
-	if (exact_wins_zonecut) {
-		if (qpz_match_found(zonecut)) {
-			answer->result = DNS_R_GLUE;
-			if (zonecut->node == answer->node &&
-			    type == dns_rdatatype_any)
-			{
-				answer->result = DNS_R_ZONECUT;
-			}
-		}
-		selected = qpz_match_coalesce(answer, zonecut);
-	} else {
-		selected = qpz_match_coalesce(zonecut, answer);
-	}
-	return selected;
-}
-
-static qpz_match_t
 qpz_match_move(qpz_match_t *match) {
 	qpz_match_t selected = *match;
 
 	*match = QPZ_MATCH_INIT;
 	return selected;
+}
+
+static qpz_match_t
+exact_or_zonecut(qpz_match_t *answer, qpz_match_t *zonecut,
+		 dns_rdatatype_t type, bool glueok, bool de, bool exact) {
+	/* Parent-side answers are authoritative only at the cut itself. */
+	if (exact && (dns_rdatatype_atparent_deleg(type, de) ||
+		      (type == dns_rdatatype_deleg && zonecut->deleg_only)))
+	{
+		qpz_match_release(zonecut);
+		return qpz_match_move(answer);
+	}
+
+	if (answer->result == ISC_R_SUCCESS && glueok) {
+		if (qpz_match_found(zonecut)) {
+			answer->result = DNS_R_GLUE;
+			if (exact && type == dns_rdatatype_any) {
+				answer->result = DNS_R_ZONECUT;
+			}
+		}
+		return qpz_match_coalesce(answer, zonecut);
+	}
+
+	return qpz_match_coalesce(zonecut, answer);
 }
 
 static bool
@@ -3454,74 +3459,106 @@ again:
 
 static qpz_match_t
 qpznode_find_zonecut(qpznode_t *node, qpz_version_t *version,
-		     dns_rdatatype_t type, bool exact) {
+		     dns_rdatatype_t type, bool de, bool exact) {
 	qpz_match_t match = QPZ_MATCH_INIT;
-	dns_vecheader_t *dname_header = NULL, *sigdname_header = NULL;
-	dns_vecheader_t *ns_header = NULL;
-	dns_vecheader_t *found = NULL;
-	bool delegating = node->delegating;
-	bool maybe_zonecut = false;
+	dns_vecheader_t *dname = NULL, *sigdname = NULL;
+	dns_vecheader_t *deleg = NULL, *sigdeleg = NULL;
+	dns_vecheader_t *ns = NULL;
+	dns_vecheader_t *nsec = NULL, *signsec = NULL;
+	dns_vecheader_t *found = NULL, *foundsig = NULL;
+	bool stub = IS_STUB(version->qpdb);
+	bool maybe_zonecut = node != version->qpdb->origin || stub;
+	bool need_nsec = !de && version->secure == QPZ_SECURITY_NSEC;
 
-	if (!delegating) {
+	if (!node->delegating ||
+	    (exact && (!maybe_zonecut ||
+		       (!stub && dns_rdatatype_atparent_deleg(type, de)))))
+	{
 		return match;
 	}
 
-	if (exact) {
-		maybe_zonecut = (node != version->qpdb->origin &&
-				 !dns_rdatatype_atparent(type)) ||
-				IS_STUB(version->qpdb);
-		if (!maybe_zonecut) {
-			return match;
-		}
-	} else {
-		maybe_zonecut = node != version->qpdb->origin ||
-				IS_STUB(version->qpdb);
-	}
-
-	/*
-	 * Look for an NS or DNAME rdataset active in our version.
-	 */
+	/* Collect delegation candidates and their negative proof under lock. */
 	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
+		dns_vecheader_t **headerp = NULL;
+
 		if (maybe_zonecut &&
 		    top->typepair == DNS_TYPEPAIR(dns_rdatatype_ns))
 		{
-			ns_header = first_existing_header(top, version->serial);
+			headerp = &ns;
+		} else if (maybe_zonecut &&
+			   top->typepair == DNS_TYPEPAIR(dns_rdatatype_deleg))
+		{
+			headerp = &deleg;
+		} else if (maybe_zonecut &&
+			   top->typepair ==
+				   DNS_SIGTYPEPAIR(dns_rdatatype_deleg))
+		{
+			headerp = &sigdeleg;
 		} else if (!exact &&
 			   top->typepair == DNS_TYPEPAIR(dns_rdatatype_dname))
 		{
-			dname_header = first_existing_header(top, version->serial);
+			headerp = &dname;
 		} else if (!exact &&
 			   top->typepair ==
 				   DNS_SIGTYPEPAIR(dns_rdatatype_dname))
 		{
-			sigdname_header = first_existing_header(top,
-							 version->serial);
+			headerp = &sigdname;
+		} else if (maybe_zonecut && need_nsec &&
+			   top->typepair == DNS_TYPEPAIR(dns_rdatatype_nsec))
+		{
+			headerp = &nsec;
+		} else if (maybe_zonecut && need_nsec &&
+			   top->typepair == DNS_SIGTYPEPAIR(dns_rdatatype_nsec))
+		{
+			headerp = &signsec;
+		}
+		if (headerp != NULL) {
+			*headerp = first_existing_header(top, version->serial);
 		}
 	}
 
-	/*
-	 * Did we find anything?
-	 */
-	dns_vecheader_t *foundsig = NULL;
-	if (!IS_STUB(version->qpdb) && ns_header != NULL) {
-		/*
-		 * Note that NS has precedence over DNAME if both exist
-		 * in a zone.  Otherwise DNAME take precedence over NS.
-		 */
-		found = ns_header;
-	} else if (dname_header != NULL) {
-		found = dname_header;
-		foundsig = sigdname_header;
-	} else if (ns_header != NULL) {
-		found = ns_header;
+	/* DNAME wins in stub zones; delegations win in normal zones. */
+	if (stub && dname != NULL) {
+		found = dname;
+		foundsig = sigdname;
+	} else if (de && deleg != NULL) {
+		found = deleg;
+		foundsig = sigdeleg;
+	} else if (ns != NULL) {
+		found = ns;
+	} else if (deleg != NULL) {
+		found = deleg;
+		foundsig = sigdeleg;
+	} else if (dname != NULL) {
+		found = dname;
+		foundsig = sigdname;
 	}
 
-	if (found != NULL) {
-		isc_result_t result = found == dname_header ? DNS_R_DNAME
-							    : DNS_R_DELEGATION;
-		match = qpz_match_bind(result, node, found, foundsig);
+	if (found == NULL) {
+		return match;
 	}
-	return match;
+	if (found == deleg && !de) {
+		/*
+		 * Keep the boundary even though no referral can be returned.
+		 * NSEC3 proofs are obtained separately by the query layer.
+		 */
+		if (need_nsec && (nsec == NULL || signsec == NULL)) {
+			match.node = node;
+			match.active = true;
+			match.result = DNS_R_BADDB;
+		} else {
+			match = qpz_match_bind(DNS_R_NXRRSET, node, nsec,
+					       signsec);
+			if (!exact) {
+				match.result = DNS_R_NXDOMAIN;
+			}
+		}
+		match.deleg_only = true;
+		return match;
+	}
+
+	isc_result_t result = found == dname ? DNS_R_DNAME : DNS_R_DELEGATION;
+	return qpz_match_bind(result, node, found, foundsig);
 }
 
 static void
@@ -3555,7 +3592,7 @@ qpznode_find_answer(qpznode_t *node, qpz_version_t *version,
 	dns_vecheader_t *nsecheader = NULL, *nsecsig = NULL;
 	dns_typepair_t answersigpair = DNS_SIGTYPEPAIR(type);
 	bool cname_ok = type != dns_rdatatype_cname &&
-			type != dns_rdatatype_nsec;
+			type != dns_rdatatype_nsec && type != dns_rdatatype_key;
 
 	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
 		if (top->typepair == type || type == dns_rdatatype_any) {
@@ -3736,6 +3773,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 			options);
 
 	bool glueok = (options & DNS_DBFIND_GLUEOK) != 0;
+	bool de = (options & DNS_DBFIND_DELEGOK) != 0;
 	bool is_secure_zone = search.version->secure != QPZ_SECURITY_INSECURE;
 	bool zone_uses_nsec = search.version->secure == QPZ_SECURITY_NSEC;
 	if ((options & DNS_DBFIND_FORCENSEC3) != 0) {
@@ -3765,7 +3803,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 
 	/*
 	 * Check the QP chain to see if there's a node above us with a
-	 * active DNAME or NS rdatasets.
+	 * active DNAME, NS or DELEG rdatasets.
 	 *
 	 * We're only interested in nodes above QNAME, so if the result
 	 * was success, then we skip the last item in the chain.
@@ -3782,7 +3820,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		nlock = qpzone_get_lock(n);
 		NODE_RDLOCK(nlock, &nlocktype);
 		candidate_zonecut = qpznode_find_zonecut(
-			n, search.version, type, false);
+			n, search.version, type, de, false);
 		NODE_UNLOCK(nlock, &nlocktype);
 
 		if (qpz_match_found(&candidate_zonecut)) {
@@ -3808,12 +3846,13 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 					exact_match.result == ISC_R_SUCCESS;
 		if (no_ancestor_zonecut && !exact_nsec_found) {
 			zonecut_match = qpznode_find_zonecut(
-				node, search.version, type, true);
+				node, search.version, type, de, true);
 		}
 		NODE_UNLOCK(nlock, &nlocktype);
 
 		selected_match = exact_or_zonecut(&exact_match, &zonecut_match,
-						  type, glueok);
+						  type, glueok, de,
+						  no_ancestor_zonecut);
 	} else {
 		selected_match = qpz_match_move(&zonecut_match);
 	}
@@ -3847,21 +3886,11 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		result = find_wildcard(&search, &node, name, nspace);
 		if (result == ISC_R_SUCCESS) {
 			qpz_match_t wild_match;
-			qpz_match_t wild_zonecut = QPZ_MATCH_INIT;
 
 			nlock = qpzone_get_lock(node);
 			NODE_RDLOCK(nlock, &nlocktype);
 			wild_match = qpznode_find_answer(node, search.version,
-							   type, nsec3);
-			bool wild_nsec_found = dns_rdatatype_isnsec(type) &&
-					       wild_match.result ==
-						       ISC_R_SUCCESS;
-			if (!wild_nsec_found) {
-				wild_zonecut = qpznode_find_zonecut(
-					node, search.version, type, true);
-			}
-			wild_match = exact_or_zonecut(
-				&wild_match, &wild_zonecut, type, glueok);
+							 type, nsec3);
 			if (!zone_uses_nsec && !qpz_match_found(&wild_match)) {
 				wild_match = qpz_match_bind(DNS_R_NXRRSET, node,
 							    NULL, NULL);
@@ -4894,7 +4923,7 @@ qpzone_addrdataset_inner(qpzonedb_t *qpdb, qpznode_t *node,
 	}
 
 	/*
-	 * If we're adding a delegation type (e.g. NS or DNAME),
+	 * If we're adding a delegation type (e.g. NS, DNAME or DELEG),
 	 * then we need to set the callback bit on the node.
 	 */
 	if (result == ISC_R_SUCCESS &&

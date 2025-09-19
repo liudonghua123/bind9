@@ -597,7 +597,8 @@ ISC_RUN_TEST_IMPL(wildcard_foundname) {
 	assert_null(db);
 }
 
-ISC_RUN_TEST_IMPL(wildcard_delegation_foundname) {
+ISC_RUN_TEST_IMPL(wildcard_no_delegation) {
+	/* Delegation records at wildcard nodes do not produce referrals. */
 	const struct {
 		dns_rdatatype_t type;
 		unsigned int options;
@@ -605,22 +606,22 @@ ISC_RUN_TEST_IMPL(wildcard_delegation_foundname) {
 	} cases[] = {
 		{ .type = dns_rdatatype_a,
 		  .options = 0,
-		  .expected = DNS_R_DELEGATION },
+		  .expected = DNS_R_NXRRSET },
 		{ .type = dns_rdatatype_a,
 		  .options = DNS_DBFIND_GLUEOK,
-		  .expected = DNS_R_DELEGATION },
+		  .expected = DNS_R_NXRRSET },
 		{ .type = dns_rdatatype_ns,
 		  .options = 0,
-		  .expected = DNS_R_DELEGATION },
+		  .expected = ISC_R_SUCCESS },
 		{ .type = dns_rdatatype_ns,
 		  .options = DNS_DBFIND_GLUEOK,
-		  .expected = DNS_R_GLUE },
+		  .expected = ISC_R_SUCCESS },
 		{ .type = dns_rdatatype_any,
 		  .options = 0,
-		  .expected = DNS_R_DELEGATION },
+		  .expected = ISC_R_SUCCESS },
 		{ .type = dns_rdatatype_any,
 		  .options = DNS_DBFIND_GLUEOK,
-		  .expected = DNS_R_ZONECUT },
+		  .expected = ISC_R_SUCCESS },
 	};
 	isc_result_t result;
 	dns_db_t *db = NULL;
@@ -665,7 +666,7 @@ ISC_RUN_TEST_IMPL(wildcard_delegation_foundname) {
 		assert_int_equal(result, cases[i].expected);
 		assert_true(dns_name_equal(found, wild));
 		assert_true(found->attributes.wildcard);
-		if (result == DNS_R_ZONECUT) {
+		if (cases[i].type != dns_rdatatype_ns) {
 			assert_false(dns_rdataset_isassociated(&rdataset));
 		} else {
 			assert_true(dns_rdataset_isassociated(&rdataset));
@@ -765,6 +766,178 @@ add_record(dns_db_t *db, const char *owner, dns_rdatatype_t rdtype,
 					  dns_rdataclass_in, 300, rdata.data,
 					  rdata.length, DNS_DIFFOP_ADD);
 		assert_int_equal(result, ISC_R_SUCCESS);
+	}
+}
+
+/* Exercise DELEG boundary selection independently of zone signing policy. */
+ISC_RUN_TEST_IMPL(deleg_boundary) {
+	const struct {
+		const char *name;
+		dns_rdatatype_t type;
+		unsigned int options;
+		isc_result_t result;
+		bool referral;
+	} cases[] = {
+		{ "cut.example.org.", dns_rdatatype_a, 0, DNS_R_NXRRSET, true },
+		{ "data.cut.example.org.", dns_rdatatype_a, 0, DNS_R_NXDOMAIN,
+		  true },
+		{ "absent.cut.example.org.", dns_rdatatype_a, 0, DNS_R_NXDOMAIN,
+		  true },
+		{ "cut.example.org.", dns_rdatatype_any, 0, DNS_R_NXRRSET,
+		  true },
+		{ "cut.example.org.", dns_rdatatype_deleg, 0, ISC_R_SUCCESS,
+		  false },
+		{ "data.cut.example.org.", dns_rdatatype_deleg, 0,
+		  DNS_R_NXDOMAIN, true },
+		{ "cut.example.org.", dns_rdatatype_ds, 0, ISC_R_SUCCESS,
+		  false },
+		{ "data.cut.example.org.", dns_rdatatype_ds, 0, DNS_R_NXDOMAIN,
+		  true },
+		{ "cut.example.org.", dns_rdatatype_key, 0, DNS_R_NXRRSET,
+		  true },
+		{ "cut.example.org.", dns_rdatatype_a, DNS_DBFIND_GLUEOK,
+		  DNS_R_GLUE, false },
+		{ "data.cut.example.org.", dns_rdatatype_a, DNS_DBFIND_GLUEOK,
+		  DNS_R_GLUE, false },
+		{ "cut.example.org.", dns_rdatatype_any, DNS_DBFIND_GLUEOK,
+		  DNS_R_ZONECUT, false },
+		{ "cut.example.org.", dns_rdatatype_mx, DNS_DBFIND_GLUEOK,
+		  DNS_R_NXRRSET, true },
+		{ "absent.cut.example.org.", dns_rdatatype_a, DNS_DBFIND_GLUEOK,
+		  DNS_R_NXDOMAIN, true },
+	};
+	const qpz_security_t security[] = {
+		QPZ_SECURITY_INSECURE,
+		QPZ_SECURITY_NSEC,
+		QPZ_SECURITY_NSEC3,
+	};
+
+	for (size_t sec = 0; sec < ARRAY_SIZE(security); sec++) {
+		for (size_t ns = 0; ns < 2; ns++) {
+			dns_db_t *db = NULL;
+			dns_dbversion_t *version = NULL;
+			dns_fixedname_t fcut;
+			isc_result_t result = dns__qpzone_create(
+				isc_g_mctx, &example_org_name, dns_dbtype_zone,
+				dns_rdataclass_in, 0, NULL, NULL, &db);
+			assert_int_equal(result, ISC_R_SUCCESS);
+			dns_test_namefromstring("cut.example.org.", &fcut);
+			add_record(db, "cut.example.org.", dns_rdatatype_deleg,
+				   "server-ipv4=192.0.2.53");
+			add_record(
+				db, "cut.example.org.", dns_rdatatype_rrsig,
+				"DELEG 8 3 300 20300101000000 20200101000000 "
+				"12345 example.org. AQID");
+			if (ns != 0) {
+				add_record(db, "cut.example.org.",
+					   dns_rdatatype_ns, "ns.example.net.");
+			}
+			add_record(db, "cut.example.org.", dns_rdatatype_a,
+				   "192.0.2.1");
+			add_record(db, "data.cut.example.org.", dns_rdatatype_a,
+				   "192.0.2.2");
+			add_record(db, "*.cut.example.org.", dns_rdatatype_a,
+				   "192.0.2.3");
+			add_record(db, "cut.example.org.", dns_rdatatype_ds,
+				   "12345 8 1 "
+				   "0123456789012345678901234567890123456789");
+			if (security[sec] == QPZ_SECURITY_NSEC) {
+				add_record(
+					db, "cut.example.org.",
+					dns_rdatatype_nsec,
+					"z.example.org. DELEG DS NSEC RRSIG");
+				add_record(db, "cut.example.org.",
+					   dns_rdatatype_rrsig,
+					   "NSEC 8 3 300 20300101000000 "
+					   "20200101000000 "
+					   "12345 example.org. AQID");
+			}
+			dns_db_currentversion(db, &version);
+			/* Only the lookup's security state is relevant here. */
+			((qpz_version_t *)version)->secure = security[sec];
+			for (size_t de = 0; de < 2; de++) {
+				for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+					dns_fixedname_t fqname, ffound;
+					dns_rdataset_t answer, signature;
+					dns_rdataset_init(&answer);
+					dns_rdataset_init(&signature);
+					dns_test_namefromstring(cases[i].name,
+								&fqname);
+					dns_name_t *found =
+						dns_fixedname_initname(&ffound);
+					unsigned int options =
+						cases[i].options |
+						(de != 0 ? DNS_DBFIND_DELEGOK
+							 : 0);
+					isc_result_t expected = cases[i].result;
+					if ((cases[i].referral &&
+					     (de != 0 || ns != 0)) ||
+					    (cases[i].type ==
+						     dns_rdatatype_deleg &&
+					     cases[i].result == ISC_R_SUCCESS &&
+					     de == 0 && ns != 0))
+					{
+						expected = DNS_R_DELEGATION;
+					}
+					result = dns_db_find(
+						db, dns_fixedname_name(&fqname),
+						version, cases[i].type, options,
+						0, found, &answer, &signature);
+					assert_int_equal(result, expected);
+					assert_false(
+						found->attributes.wildcard);
+					bool negative =
+						result == DNS_R_NXRRSET ||
+						result == DNS_R_NXDOMAIN;
+					if (negative ||
+					    result == DNS_R_DELEGATION)
+					{
+						assert_true(dns_name_equal(
+							found, &fcut));
+					}
+					if (negative) {
+						bool proof = security[sec] ==
+							     QPZ_SECURITY_NSEC;
+						assert_int_equal(
+							dns_rdataset_isassociated(
+								&answer),
+							proof);
+						assert_int_equal(
+							dns_rdataset_isassociated(
+								&signature),
+							proof);
+						if (proof) {
+							assert_int_equal(
+								answer.type,
+								dns_rdatatype_nsec);
+							assert_int_equal(
+								signature.covers,
+								dns_rdatatype_nsec);
+						}
+					} else if (result == DNS_R_DELEGATION) {
+						assert_int_equal(
+							answer.type,
+							de != 0 ? dns_rdatatype_deleg
+								: dns_rdatatype_ns);
+						assert_int_equal(
+							dns_rdataset_isassociated(
+								&signature),
+							de != 0);
+					} else if (result == DNS_R_ZONECUT) {
+						assert_false(
+							dns_rdataset_isassociated(
+								&answer));
+					} else {
+						assert_int_equal(answer.type,
+								 cases[i].type);
+					}
+					dns_rdataset_cleanup(&answer);
+					dns_rdataset_cleanup(&signature);
+				}
+			}
+			dns_db_closeversion(db, &version, false);
+			dns_db_detach(&db);
+		}
 	}
 }
 
@@ -1076,8 +1249,9 @@ ISC_TEST_ENTRY(resign_sooner_values)
 ISC_TEST_ENTRY(unscheduled_resign)
 ISC_TEST_ENTRY(diffop_add_sub)
 ISC_TEST_ENTRY(wildcard_foundname)
-ISC_TEST_ENTRY(wildcard_delegation_foundname)
+ISC_TEST_ENTRY(wildcard_no_delegation)
 ISC_TEST_ENTRY(match_header_lifetime)
+ISC_TEST_ENTRY(deleg_boundary)
 ISC_TEST_ENTRY(nodes_outside_zone)
 ISC_TEST_ENTRY(diffop_addresign)
 ISC_TEST_LIST_END
