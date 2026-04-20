@@ -79,5 +79,30 @@ zone "verify-untrusted" {
 	file "verify-untrusted.db.mirror";
 };
 
+{% set zonemd_mode = zonemd_mode | default("ignore") %}
+zone "zonemd-unsigned" {
+	type mirror;
+	primaries { 10.53.0.2; };
+	check-zonemd @zonemd_mode@;
+};
+
+zone "zonemd-badhash" {
+	type mirror;
+	primaries { 10.53.0.2; };
+	check-zonemd @zonemd_mode@;
+};
+
+zone "zonemd-badsig" {
+	type mirror;
+	primaries { 10.53.0.2; };
+	check-zonemd @zonemd_mode@;
+};
+
+zone "zonemd-nochain" {
+	type mirror;
+	primaries { 10.53.0.2; };
+	check-zonemd @zonemd_mode@;
+};
+
 include "../ns1/trusted.conf";
 include "../ns2/trusted-mirror.conf";

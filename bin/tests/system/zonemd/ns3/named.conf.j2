@@ -1,0 +1,101 @@
+{% include "_common/controls.conf.j2" %}
+
+options {
+	{% include_indented "_common/options.conf.j2" %}
+	require-zonemd secondary yes;
+	disable-ds-digests ds-disabled.tld. { "SHA256"; "SHA-256"; };
+	disable-algorithms alg-disabled.tld. { "ECDSAP256SHA256"; };
+};
+
+zone "mirror.tld" {
+	type mirror;
+	primaries { 10.53.0.2 port @PORT@; };
+	masterfile-format text;
+	file "mirror.tld.db";
+};
+
+zone "unsup.tld" {
+	type mirror;
+	primaries { 10.53.0.2 port @PORT@; };
+	masterfile-format text;
+	file "unsup.tld.db";
+};
+
+zone "nozm.tld" {
+	type secondary;
+	primaries { 10.53.0.2 port @PORT@; };
+	masterfile-format text;
+	file "nozm.tld.db";
+	require-zonemd false;
+};
+
+zone "insec-mirror.tld" {
+	type mirror;
+	primaries { 10.53.0.2 port @PORT@; };
+	masterfile-format text;
+	file "insec-mirror.tld.db";
+};
+
+zone "insec-sec.tld" {
+	type secondary;
+	primaries { 10.53.0.2 port @PORT@; };
+	masterfile-format text;
+	file "insec-sec.tld.db";
+	check-zonemd warn-dnssec;
+};
+
+zone "warn-mirror.tld" {
+	type mirror;
+	primaries { 10.53.0.2 port @PORT@; };
+	masterfile-format text;
+	file "warn-mirror.tld.db";
+	check-zonemd warn-dnssec;
+};
+
+zone "unsigned.tld" {
+	type mirror;
+	primaries { 10.53.0.2 port @PORT@; };
+	masterfile-format text;
+	file "unsigned.tld.db";
+};
+
+# an inline-signing secondary should not balk at an
+# unsigned (but otherwise valid) ZONEMD in the input
+zone "unsign-sec.tld" {
+	type secondary;
+	primaries { 10.53.0.2 port @PORT@; };
+	file "unsign-sec.tld.db";
+	masterfile-format text;
+	dnssec-policy default;
+};
+
+zone "ds-disabled.tld" {
+	type mirror;
+	primaries { 10.53.0.2 port @PORT@; };
+	masterfile-format text;
+	file "ds-disabled.tld.db";
+};
+
+zone "alg-disabled.tld" {
+	type mirror;
+	primaries { 10.53.0.2 port @PORT@; };
+	masterfile-format text;
+	file "alg-disabled.tld.db";
+};
+
+zone "nsec3.tld" {
+	type mirror;
+	primaries { 10.53.0.2 port @PORT@; };
+	masterfile-format text;
+	file "nsec3.tld.db";
+};
+
+zone "fakemirror.alt" {
+	type mirror;
+	primaries { 10.53.0.2 port @PORT@; };
+	masterfile-format text;
+	file "fakemirror.alt.db";
+};
+
+{% include "_common/root.hint.conf" %}
+{% include "_common/trusted.conf.j2" %}
