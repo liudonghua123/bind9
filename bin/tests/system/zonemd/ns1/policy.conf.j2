@@ -1,0 +1,41 @@
+{% set zonemd_dnssec = zonemd_dnssec | default(True) %}
+dnssec-policy nsec {
+{% if zonemd_dnssec %}
+	zonemd yes;
+{% else %}
+	zonemd no;
+{% endif %}
+};
+
+dnssec-policy nsec-inline {
+{% if zonemd_dnssec %}
+	zonemd yes;
+{% else %}
+	zonemd no;
+{% endif %}
+	inline-signing yes;
+};
+
+dnssec-policy nsec3 {
+{% if zonemd_dnssec %}
+	zonemd yes;
+{% else %}
+	zonemd no;
+{% endif %}
+	nsec3param;
+};
+
+dnssec-policy nsec3-inline {
+{% if zonemd_dnssec %}
+	zonemd yes;
+{% else %}
+	zonemd no;
+{% endif %}
+	nsec3param;
+	inline-signing yes;
+};
+
+dnssec-policy nozm {
+	zonemd no;
+	inline-signing yes;
+};

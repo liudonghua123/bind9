@@ -511,6 +511,7 @@ class Zone:
         self.subdir = subdir
         self.type = zone_type
         self.options: list[str] = list(options or [])
+        self.insec = False
         self._configured = False
 
         prefix = f"{subdir}/" if subdir else ""
@@ -567,6 +568,9 @@ class Zone:
         Write dsset-* files for each signed delegation into self.directory.
         """
         for zone in self.delegations:
+            if zone.insec:
+                debug(f"{zone.name}: delegation configured insecure")
+                continue
             ksks = [k for k in zone.keys if k.is_ksk()]
             has_file = any(isinstance(k, FileZoneKey) for k in ksks)
             has_python = any(isinstance(k, PythonZoneKey) for k in ksks)
@@ -578,6 +582,8 @@ class Zone:
                 )
             if ksks:
                 for key in ksks:
+                    if zone.insec:
+                        return
                     key.write_dsset(self.directory)
             else:
                 debug(f"{zone.name}: delegation is insecure (no KSK)")
@@ -628,6 +634,10 @@ class Zone:
             f" -f {self.filepath_signed} {self.filepath_unsigned}",
             cwd=self.directory,
         )
+        if self.insec:
+            dsset = self.directory / f"dsset-{self.name}."
+            if dsset.exists():
+                dsset.unlink()
 
     def configure(
         self,
@@ -636,6 +646,7 @@ class Zone:
         csk: bool = False,
         adt: bool = False,
         nsec3: Nsec3Params | None = None,
+        insec: bool = False,
     ) -> None:
         """
         Perform full zone setup: copy DS sets, generate keys, render, sign.
@@ -660,6 +671,7 @@ class Zone:
             self.signed or not nsec3
         ), f"{self.name}: refusing NSEC3 parameters for an unsigned zone"
         self._configured = True
+        self.insec = insec
         self.copy_dssets()
         if self.signed:
             self.add_keys(ksk=True, zsk=not csk, adt=adt)

@@ -1,0 +1,7 @@
+{% include '_common/zones/soa.partial.db.j2' %}
+{% include '_common/zones/ns.partial.db.j2' %}
+{% include '_common/zones/delegations.partial.db.j2' %}
+{% raw %}
+@ NS ns2
+ns2 IN A 10.53.0.3
+{% endraw %}

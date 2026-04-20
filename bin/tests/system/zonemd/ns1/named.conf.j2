@@ -1,0 +1,63 @@
+{% include "_common/controls.conf.j2" %}
+
+options {
+	{% include_indented "_common/options.conf.j2" %}
+	allow-transfer { any; };
+	dnssec-validation no;
+	recursion no;
+};
+
+include "policy.conf";
+
+{% include "_common/zones.conf.j2" %}
+
+{% set zonemd_dnssec = zonemd_dnssec | default(True) %}
+zone "unsigned" {
+	type primary;
+	file "unsigned.db";
+	also-notify { 10.53.0.2 port @PORT@; };
+{% if not zonemd_dnssec %}
+	check-zonemd warn-dnssec;
+{% else %}
+	check-zonemd fail-dnssec;
+{% endif %}
+};
+
+zone "nozm" {
+	type primary;
+	file "nozm.db.signed";
+	check-zonemd fail-dnssec;
+};
+
+zone "broken-axfr" {
+	type primary;
+	file "broken-axfr.db";
+	also-notify { 10.53.0.2 port @PORT@; };
+	check-zonemd warn;
+};
+
+zone "broken-ixfr" {
+	type primary;
+	file "broken-ixfr.db";
+	ixfr-from-differences yes;
+	also-notify { 10.53.0.2 port @PORT@; };
+};
+
+zone "no-valid-nsec3param" {
+	type primary;
+	file "no-valid-nsec3param.db.signed";
+};
+
+zone "ixfr2" {
+	type primary;
+	file "ixfr2.db.signed";
+	ixfr-from-differences yes;
+	also-notify { 10.53.0.2 port @PORT@; };
+};
+
+zone "ixfr3" {
+	type primary;
+	file "ixfr3.db.signed";
+	ixfr-from-differences yes;
+	also-notify { 10.53.0.2 port @PORT@; };
+};

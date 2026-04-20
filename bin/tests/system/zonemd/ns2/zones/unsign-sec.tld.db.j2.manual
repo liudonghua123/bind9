@@ -1,0 +1,8 @@
+{% include '_common/zones/soa.partial.db.j2' %}
+{% include '_common/zones/ns.partial.db.j2' %}
+{% include '_common/zones/delegations.partial.db.j2' %}
+{% raw %}
+@ NS ns2
+@ IN ZONEMD 1 1 1 681d15fe677e1ffef2d92febc232fff724bb9a03d5845c8e7480be5abebbd2bb4040ca9618e94d18800301c78c272e34
+ns2 IN A 10.53.0.2
+{% endraw %}

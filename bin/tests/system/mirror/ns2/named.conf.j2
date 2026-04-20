@@ -68,3 +68,27 @@ zone "verify-untrusted" {
 	type primary;
 	file "verify-untrusted.db.signed";
 };
+
+zone "zonemd-unsigned" {
+	type primary;
+	file "zonemd-unsigned.db.in";
+	also-notify { 10.53.0.3; };
+};
+
+zone "zonemd-badhash" {
+	type primary;
+	file "zonemd-badhash.db.signed";
+	also-notify { 10.53.0.3; };
+};
+
+zone "zonemd-badsig" {
+	type primary;
+	file "zonemd-badsig.db.signed";
+	also-notify { 10.53.0.3; };
+};
+
+zone "zonemd-nochain" {
+	type primary;
+	file "zonemd-nochain.db.signed";
+	also-notify { 10.53.0.3; };
+};

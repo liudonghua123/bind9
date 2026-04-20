@@ -82,4 +82,31 @@ for variant in addzone axfr ixfr nozonemd-ixfr load reconfig untrusted; do
   fi
 done
 
+for variant in badhash badsig nochain; do
+  zone=zonemd-$variant
+  infile=zonemd-unsigned.db.in
+  zonefile=zonemd-$variant.db
+
+  keyname1=$($KEYGEN -a ${DEFAULT_ALGORITHM} -f KSK $zone 2>/dev/null)
+  keyname2=$($KEYGEN -a ${DEFAULT_ALGORITHM} $zone 2>/dev/null)
+  cat $infile $keyname1.key $keyname2.key >$zonefile
+
+  case $variant in
+    badhash)
+      $SIGNER -P -Uignore_zonemd -o $zone $zonefile >/dev/null 2>&1
+      ;;
+    badsig)
+      wrongkey=$($KEYGEN -a ${DEFAULT_ALGORITHM} -f KSK $zone 2>/dev/null)
+      $SIGNER -P -z -Z- -o $zone $zonefile $wrongkey.key >/dev/null 2>&1
+      ;;
+    nochain)
+      $SIGNER -P -z -Z- -o $zone $zonefile >/dev/null 2>&1
+      ;;
+  esac
+
+  if [ $variant != "nochain" ]; then
+    keys_to_trust="$keys_to_trust $keyname1"
+  fi
+done
+
 keyfile_to_static_ds $keys_to_trust >trusted-mirror.conf
