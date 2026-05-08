@@ -4352,19 +4352,21 @@ static isc_result_t
 do_one_tuple(dns_difftuple_t **tuple, dns_db_t *db, dns_dbversion_t *ver,
 	     dns_diff_t *diff) {
 	dns_diff_t temp_diff;
+	dns_difftuple_t *temp_tuple = *tuple;
 	isc_result_t result;
 
 	/*
 	 * Create a singleton diff.
 	 */
 	dns_diff_init(diff->mctx, &temp_diff);
-	ISC_LIST_APPEND(temp_diff.tuples, *tuple, link);
+	dns_diff_append(&temp_diff, tuple);
 
 	/*
 	 * Apply it to the database.
 	 */
 	result = dns_diff_apply(&temp_diff, db, ver);
-	ISC_LIST_UNLINK(temp_diff.tuples, *tuple, link);
+	dns_diff_unlink(&temp_diff, temp_tuple);
+	*tuple = temp_tuple;
 	if (result != ISC_R_SUCCESS) {
 		dns_difftuple_free(tuple);
 		return (result);
@@ -8390,7 +8392,7 @@ static void
 move_matching_tuples(dns_difftuple_t *cur, dns_diff_t *src, dns_diff_t *dst) {
 	do {
 		dns_difftuple_t *next = find_next_matching_tuple(cur);
-		ISC_LIST_UNLINK(src->tuples, cur, link);
+		dns_diff_unlink(src, cur);
 		dns_diff_appendminimal(dst, &cur);
 		cur = next;
 	} while (cur != NULL);
@@ -16428,7 +16430,7 @@ sync_secure_db(dns_zone_t *seczone, dns_zone_t *raw, dns_db_t *secdb,
 		    tuple->rdata.type == dns_rdatatype_nsec3 ||
 		    tuple->rdata.type == dns_rdatatype_nsec3param)
 		{
-			ISC_LIST_UNLINK(diff->tuples, tuple, link);
+			dns_diff_unlink(diff, tuple);
 			dns_difftuple_free(&tuple);
 			continue;
 		}
@@ -16463,9 +16465,9 @@ sync_secure_db(dns_zone_t *seczone, dns_zone_t *raw, dns_db_t *secdb,
 		    dns_name_equal(&oldsoa.origin, &newsoa.origin) &&
 		    dns_name_equal(&oldsoa.contact, &newsoa.contact))
 		{
-			ISC_LIST_UNLINK(diff->tuples, oldtuple, link);
+			dns_diff_unlink(diff, oldtuple);
 			dns_difftuple_free(&oldtuple);
-			ISC_LIST_UNLINK(diff->tuples, newtuple, link);
+			dns_diff_unlink(diff, newtuple);
 			dns_difftuple_free(&newtuple);
 		}
 	}
@@ -16479,12 +16481,12 @@ sync_secure_db(dns_zone_t *seczone, dns_zone_t *raw, dns_db_t *secdb,
 	 * saving the new SOA record.
 	 */
 	if (oldtuple != NULL) {
-		ISC_LIST_UNLINK(diff->tuples, oldtuple, link);
+		dns_diff_unlink(diff, oldtuple);
 		dns_difftuple_free(&oldtuple);
 	}
 
 	if (newtuple != NULL) {
-		ISC_LIST_UNLINK(diff->tuples, newtuple, link);
+		dns_diff_unlink(diff, newtuple);
 		*soatuple = newtuple;
 	}
 
