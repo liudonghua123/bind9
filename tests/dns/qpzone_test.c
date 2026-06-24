@@ -269,6 +269,9 @@ apply_dns_update(dns_db_t *db, dns_dbversion_t *version, const dns_name_t *name,
 	dns_rdatalist_init(&rdatalist);
 	rdatalist.ttl = ttl;
 	rdatalist.type = rdtype;
+	if (rdtype == dns_rdatatype_rrsig) {
+		rdatalist.covers = dns_rdata_covers(&rdata);
+	}
 	rdatalist.rdclass = rdclass;
 	ISC_LIST_APPEND(rdatalist.rdata, &rdata, link);
 
@@ -734,6 +737,115 @@ add_record(dns_db_t *db, const char *owner, dns_rdatatype_t rdtype,
 }
 
 /*
+ * Lookup outputs must own headers independently of the node.  Exercise NULL
+ * outputs and ANY, then unlink both headers while matches still refer to them.
+ */
+ISC_RUN_TEST_IMPL(match_header_lifetime) {
+	dns_db_t *db = NULL;
+	dns_dbversion_t *version = NULL;
+	dns_qpread_t qpr = { 0 };
+	qpznode_t *node = NULL;
+	qpz_match_t matches[4];
+	dns_fixedname_t ffound;
+	dns_name_t *found = dns_fixedname_initname(&ffound);
+	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
+	isc_result_t result;
+
+	result = dns__qpzone_create(isc_g_mctx, &example_org_name,
+				    dns_dbtype_zone, dns_rdataclass_in, 0, NULL,
+				    NULL, &db);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	add_record(db, "example.org.", dns_rdatatype_a, "192.0.2.1");
+	add_record(db, "example.org.", dns_rdatatype_rrsig,
+		   "A 8 2 300 20300101000000 20200101000000 12345 "
+		   "example.org. AQID");
+	dns_db_currentversion(db, &version);
+	qpzonedb_t *qpdb = (qpzonedb_t *)db;
+	dns_qpmulti_query(qpdb->tree, &qpr);
+	result = dns_qp_lookup(&qpr, &example_org_name, DNS_DBNAMESPACE_NORMAL,
+			       NULL, NULL, (void **)&node, NULL);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	unsigned int erefs = isc_refcount_current(&node->erefs);
+
+	/* A and ANY lookups with every combination of optional outputs. */
+	for (unsigned int any = 0; any < 2; any++) {
+		for (unsigned int outputs = 0; outputs < 4; outputs++) {
+			dns_rdataset_t answer, signature;
+			dns_rdataset_init(&answer);
+			dns_rdataset_init(&signature);
+			result = dns_db_find(
+				db, &example_org_name, version,
+				any ? dns_rdatatype_any : dns_rdatatype_a, 0, 0,
+				found, (outputs & 1) != 0 ? &answer : NULL,
+				(outputs & 2) != 0 ? &signature : NULL);
+			assert_int_equal(result, ISC_R_SUCCESS);
+			assert_true(dns_name_equal(found, &example_org_name));
+			assert_int_equal(dns_rdataset_isassociated(&answer),
+					 !any && (outputs & 1) != 0);
+			assert_int_equal(dns_rdataset_isassociated(&signature),
+					 !any && (outputs & 2) != 0);
+			dns_rdataset_cleanup(&answer);
+			dns_rdataset_cleanup(&signature);
+		}
+	}
+
+	isc_rwlock_t *nlock = qpzone_get_lock(node);
+	NODE_RDLOCK(nlock, &nlocktype);
+	for (unsigned int i = 0; i < 4; i++) {
+		matches[i] = qpznode_find_rrset(node, (qpz_version_t *)version,
+						DNS_TYPEPAIR(dns_rdatatype_a),
+						true);
+		assert_int_equal(matches[i].result, ISC_R_SUCCESS);
+	}
+	NODE_UNLOCK(nlock, &nlocktype);
+	assert_int_equal(isc_refcount_current(&node->erefs), erefs);
+	dns_vecheader_t *header = matches[0].header;
+	dns_vecheader_t *sigheader = matches[0].sigheader;
+	assert_int_equal(isc_refcount_current(&header->references), 5);
+	assert_int_equal(isc_refcount_current(&sigheader->references), 5);
+
+	/* Simulate cleanup after selection and before finalization. */
+	NODE_WRLOCK(nlock, &nlocktype);
+	DNS_VECHEADER_SETATTR(header, DNS_VECHEADERATTR_IGNORE);
+	DNS_VECHEADER_SETATTR(sigheader, DNS_VECHEADERATTR_IGNORE);
+	clean_zone_node(qpdb->heap, node, ((qpz_version_t *)version)->serial);
+	assert_true(ISC_SLIST_EMPTY(node->next_type));
+	assert_int_equal(isc_refcount_current(&header->references), 4);
+	assert_int_equal(isc_refcount_current(&sigheader->references), 4);
+
+	for (unsigned int i = 0; i < 4; i++) {
+		dns_rdataset_t answer, signature;
+		dns_rdataset_init(&answer);
+		dns_rdataset_init(&signature);
+		bindrdataset_move(qpdb, &matches[i].header,
+				  (i & 1) != 0 ? &answer : NULL);
+		bindrdataset_move(qpdb, &matches[i].sigheader,
+				  (i & 2) != 0 ? &signature : NULL);
+		assert_int_equal(matches[i].header == NULL, (i & 1) != 0);
+		assert_int_equal(matches[i].sigheader == NULL, (i & 2) != 0);
+		assert_int_equal(isc_refcount_current(&header->references),
+				 4 - i);
+		assert_int_equal(isc_refcount_current(&sigheader->references),
+				 4 - i);
+		qpz_match_release(&matches[i]);
+		if ((i & 1) != 0) {
+			assert_int_equal(dns_rdataset_first(&answer),
+					 ISC_R_SUCCESS);
+		}
+		if ((i & 2) != 0) {
+			assert_int_equal(dns_rdataset_first(&signature),
+					 ISC_R_SUCCESS);
+		}
+		dns_rdataset_cleanup(&answer);
+		dns_rdataset_cleanup(&signature);
+	}
+	NODE_UNLOCK(nlock, &nlocktype);
+	dns_qpread_destroy(qpdb->tree, &qpr);
+	dns_db_closeversion(db, &version, false);
+	dns_db_detach(&db);
+}
+
+/*
  * Create 'name' in the database's tree the way findnodeintree() does,
  * except for its origin check, so the test can reproduce a database that
  * was populated before out-of-zone data was rejected (for example a
@@ -910,6 +1022,7 @@ ISC_TEST_ENTRY(unscheduled_resign)
 ISC_TEST_ENTRY(diffop_add_sub)
 ISC_TEST_ENTRY(wildcard_foundname)
 ISC_TEST_ENTRY(wildcard_delegation_foundname)
+ISC_TEST_ENTRY(match_header_lifetime)
 ISC_TEST_ENTRY(nodes_outside_zone)
 ISC_TEST_ENTRY(diffop_addresign)
 ISC_TEST_LIST_END
