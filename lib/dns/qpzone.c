@@ -282,6 +282,21 @@ typedef struct {
 	dns_fixedname_t zonecut_name;
 } qpz_search_t;
 
+typedef struct qpz_match {
+	/* Borrowed until dns_qpread_destroy(); headers are owned references. */
+	qpznode_t *node;
+	dns_vecheader_t *header;
+	dns_vecheader_t *sigheader;
+	isc_result_t result;
+	bool glue;
+	bool exact_zonecut;
+	bool active;
+	bool wild;
+} qpz_match_t;
+
+#define QPZ_MATCH_INIT \
+	(qpz_match_t) { .result = ISC_R_NOTFOUND }
+
 /*%
  * Load Context
  */
@@ -2782,6 +2797,110 @@ matchparams(dns_vecheader_t *header, qpz_version_t *version) {
 	}
 
 	return false;
+}
+
+static void
+qpz_match_release(qpz_match_t *match) {
+	if (match->header != NULL) {
+		dns_vecheader_detach(&match->header);
+	}
+	if (match->sigheader != NULL) {
+		dns_vecheader_detach(&match->sigheader);
+	}
+	*match = QPZ_MATCH_INIT;
+}
+
+static bool
+qpz_match_found(const qpz_match_t *match) {
+	return match->node != NULL;
+}
+
+static qpz_match_t
+qpz_match_bind(isc_result_t result, qpznode_t *node, dns_vecheader_t *header,
+	       dns_vecheader_t *sigheader) {
+	qpz_match_t match = QPZ_MATCH_INIT;
+
+	INSIST(node != NULL);
+	INSIST(header != NULL || result == DNS_R_NXRRSET);
+	INSIST(result == ISC_R_SUCCESS || result == DNS_R_CNAME ||
+	       result == DNS_R_DNAME || result == DNS_R_DELEGATION ||
+	       result == DNS_R_NXRRSET);
+
+	/* The caller holds the node lock while acquiring header references. */
+	match.node = node;
+	match.result = result;
+	if (header != NULL) {
+		dns_vecheader_attach(header, &match.header);
+	}
+	if (sigheader != NULL) {
+		dns_vecheader_attach(sigheader, &match.sigheader);
+	}
+	match.active = true;
+
+	return match;
+}
+
+static qpz_match_t
+qpznode_find_rrset(qpznode_t *node, qpz_version_t *version,
+		   dns_typepair_t typepair, bool require_sig) {
+	qpz_match_t match = QPZ_MATCH_INIT;
+	dns_vecheader_t *found = NULL, *foundsig = NULL;
+	dns_typepair_t sigpair = DNS_SIGTYPEPAIR(DNS_TYPEPAIR_TYPE(typepair));
+
+	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
+		dns_vecheader_t *header = first_existing_header(
+			top, version->serial);
+		if (header == NULL) {
+			continue;
+		}
+
+		match.active = true;
+		if (top->typepair == typepair) {
+			found = header;
+		} else if (top->typepair == sigpair) {
+			foundsig = header;
+		}
+		if (found != NULL && foundsig != NULL) {
+			break;
+		}
+	}
+
+	if (found != NULL && (foundsig != NULL || !require_sig)) {
+		return qpz_match_bind(ISC_R_SUCCESS, node, found,
+				      foundsig);
+	}
+
+	if (found != NULL || foundsig != NULL) {
+		match.result = DNS_R_BADDB;
+	}
+
+	return match;
+}
+
+static qpz_match_t
+qpz_match_coalesce(qpz_match_t *primary, qpz_match_t *fallback) {
+	qpz_match_t selected = QPZ_MATCH_INIT;
+
+	/* Move the primary match out if present; release the fallback. */
+	if (qpz_match_found(primary)) {
+		selected = *primary;
+		*primary = QPZ_MATCH_INIT;
+		qpz_match_release(fallback);
+		return selected;
+	}
+
+	selected = *fallback;
+	*primary = QPZ_MATCH_INIT;
+	*fallback = QPZ_MATCH_INIT;
+	return selected;
+}
+
+static qpz_match_t
+qpz_match_move(qpz_match_t *match) {
+	qpz_match_t selected = *match;
+
+	*match = QPZ_MATCH_INIT;
+	return selected;
 }
 
 static isc_result_t
