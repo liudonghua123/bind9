@@ -3709,11 +3709,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	bool wild = false;
 	bool nsec3 = false;
 	qpz_match_t selected_match = QPZ_MATCH_INIT;
-	qpz_match_t exact_match = QPZ_MATCH_INIT;
 	qpz_match_t zonecut_match = QPZ_MATCH_INIT;
-	qpz_match_t wild_match = QPZ_MATCH_INIT;
-	qpz_match_t nsec_match = QPZ_MATCH_INIT;
-	qpz_match_t nxrrset_match = QPZ_MATCH_INIT;
 	bool active;
 	isc_rwlock_t *nlock = NULL;
 	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
@@ -3777,7 +3773,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	}
 	for (unsigned int i = search.chain_base; i < clen; i++) {
 		qpznode_t *n = NULL;
-		qpz_match_t candidate_zonecut = QPZ_MATCH_INIT;
+		qpz_match_t candidate_zonecut;
 
 		dns_qpchain_node(&search.chain, i, (void **)&n, NULL);
 		nlock = qpzone_get_lock(n);
@@ -3798,6 +3794,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	bool no_ancestor_zonecut = !qpz_match_found(&zonecut_match);
 
 	if (lookup_result == ISC_R_SUCCESS && (no_ancestor_zonecut || glueok)) {
+		qpz_match_t exact_match;
 		nlock = qpzone_get_lock(node);
 		NODE_RDLOCK(nlock, &nlocktype);
 		exact_match = qpznode_find_answer(node, search.version, type,
@@ -3809,24 +3806,27 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 				node, search.version, type, true);
 		}
 		NODE_UNLOCK(nlock, &nlocktype);
-	}
 
-	bool exact_wins_zonecut = exact_match.result == ISC_R_SUCCESS && glueok;
+		bool exact_wins_zonecut = exact_match.result == ISC_R_SUCCESS &&
+					  glueok;
 
-	if (exact_wins_zonecut) {
-		if (qpz_match_found(&zonecut_match)) {
-			exact_match.result = DNS_R_GLUE;
-			if (zonecut_match.node == exact_match.node &&
-			    type == dns_rdatatype_any)
-			{
-				exact_match.result = DNS_R_ZONECUT;
+		if (exact_wins_zonecut) {
+			if (qpz_match_found(&zonecut_match)) {
+				exact_match.result = DNS_R_GLUE;
+				if (zonecut_match.node == exact_match.node &&
+				    type == dns_rdatatype_any)
+				{
+					exact_match.result = DNS_R_ZONECUT;
+				}
 			}
+			selected_match = qpz_match_coalesce(&exact_match,
+							    &zonecut_match);
+		} else {
+			selected_match = qpz_match_coalesce(&zonecut_match,
+							    &exact_match);
 		}
-		selected_match = qpz_match_coalesce(&exact_match,
-						    &zonecut_match);
 	} else {
-		selected_match = qpz_match_coalesce(&zonecut_match,
-						    &exact_match);
+		selected_match = qpz_match_move(&zonecut_match);
 	}
 	if (qpz_match_found(&selected_match)) {
 		CLEANUP(bind_results(qpdb, &selected_match, type, foundname,
@@ -3844,17 +3844,16 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		 */
 		result = find_wildcard(&search, &node, name, nspace);
 		if (result == ISC_R_SUCCESS) {
+			qpz_match_t wild_match;
 			nlock = qpzone_get_lock(node);
 			NODE_RDLOCK(nlock, &nlocktype);
 			wild_match = qpznode_find_answer(node, search.version,
 							 type, nsec3);
-			nxrrset_match = qpz_match_bind(DNS_R_NXRRSET, node, NULL, NULL);
-			NODE_UNLOCK(nlock, &nlocktype);
-
-			if (!zone_uses_nsec) {
-				wild_match = qpz_match_coalesce(&wild_match,
-								&nxrrset_match);
+			if (!zone_uses_nsec && !qpz_match_found(&wild_match)) {
+				wild_match = qpz_match_bind(DNS_R_NXRRSET, node,
+							    NULL, NULL);
 			}
+			NODE_UNLOCK(nlock, &nlocktype);
 
 			if (!wild_match.active) {
 				wild = true;
@@ -3894,11 +3893,10 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 						: DNS_R_NXDOMAIN;
 
 	if (nsec3_lookup || zone_uses_nsec) {
-		nsec_match =
-			nsec3_lookup
-				? qpz_search_closest_nsec3(
-					  &search, is_secure_zone)
-				: qpz_search_closest_nsec(&search);
+		qpz_match_t nsec_match =
+			nsec3_lookup ? qpz_search_closest_nsec3(&search,
+								is_secure_zone)
+				     : qpz_search_closest_nsec(&search);
 
 		if (nsec_match.result == ISC_R_SUCCESS) {
 			INSIST(qpz_match_found(&nsec_match));
@@ -3920,11 +3918,7 @@ cleanup:
 	 * If we found a zonecut but aren't going to use it, we have to
 	 * let go of it.
 	 */
-	qpz_match_release(&exact_match);
-	qpz_match_release(&wild_match);
-	qpz_match_release(&nsec_match);
 	qpz_match_release(&zonecut_match);
-	qpz_match_release(&nxrrset_match);
 	qpz_match_release(&selected_match);
 
 	if (close_version) {
