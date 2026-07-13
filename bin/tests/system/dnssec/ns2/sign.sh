@@ -151,6 +151,13 @@ cat "$infile" "$keyname1.key" "$keyname2.key" >"$zonefile"
 zonefiletmp=$(mktemp "$zonefile.XXXXXX") || exit 1
 "$CHECKZONE" -D -q -i local "$zone" "$zonefile.signed" \
   | awk '
+tolower($1) == "multiple-rrsig.example." && $4 == "RRSIG" && $5 == "A" {
+	print;
+	$13 = "AAAA" substr($13, 5);
+	print;
+	next;
+}
+
 tolower($1) == "bad-cname.example." && $4 == "RRSIG" && $5 == "CNAME" {
 	for (i = 1; i <= NF; i++ ) {
 		if (i <= 13) {

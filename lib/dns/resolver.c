@@ -707,7 +707,7 @@ negcache(dns_message_t *message, fetchctx_t *fctx, const dns_name_t *name,
 	 isc_stdtime_t now, bool optout, bool secure, dns_rdataset_t *added,
 	 dns_dbnode_t **nodep);
 static void
-validated(void *arg);
+validated(void *arg, isc_result_t result);
 static void
 add_bad(fetchctx_t *fctx, dns_message_t *rmessage, dns_adbaddrinfo_t *addrinfo,
 	isc_result_t reason, badnstype_t badtype);
@@ -5784,8 +5784,7 @@ fctx_cacheauthority(fetchctx_t *fctx, dns_message_t *message,
  * The validator has finished.
  */
 static void
-validated(void *arg) {
-	isc_result_t result = ISC_R_SUCCESS;
+validated(void *arg, isc_result_t result) {
 	dns_validator_t *val = (dns_validator_t *)arg;
 	dns_valarg_t *valarg = val->arg;
 	dns_validator_t *nextval = NULL;
@@ -5798,7 +5797,7 @@ validated(void *arg) {
 	isc_stdtime_t now;
 	bool done = false;
 	bool negative = (val->rdataset == NULL);
-	bool chaining = (val->result == ISC_R_SUCCESS) && !negative &&
+	bool chaining = (result == ISC_R_SUCCESS) && !negative &&
 			CHAINING(val->rdataset);
 
 	fctx = valarg->fctx;
@@ -5818,7 +5817,7 @@ validated(void *arg) {
 
 	LOCK(&fctx->lock);
 
-	fctx->vresult = val->result;
+	fctx->vresult = result;
 
 	ISC_LIST_UNLINK(fctx->validators, val, link);
 
@@ -5829,11 +5828,10 @@ validated(void *arg) {
 	now = isc_stdtime_now();
 
 	/* Validation failed. */
-	if (val->result != ISC_R_SUCCESS) {
+	if (result != ISC_R_SUCCESS) {
 		FCTXTRACE("validation failed");
 		inc_stats(res, dns_resstatscounter_valfail);
 		fctx->valfail++;
-		result = fctx->vresult = val->result;
 		switch (result) {
 		case DNS_R_BROKENCHAIN:
 		case ISC_R_CANCELED:

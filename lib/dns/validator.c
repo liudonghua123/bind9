@@ -81,8 +81,6 @@ enum valattr {
 	VALATTR_MAXVALIDATIONS = 1 << 5,     /*%< Max validations quota */
 	VALATTR_MAXVALIDATIONFAILS = 1 << 6, /*%< Max validation fails
 						quota */
-	VALATTR_OFFLOADED = 1 << 7, /*%< The ownership has been passed to
-				       offloaded thread */
 
 	/*!
 	 * NSEC proofs to be looked for.
@@ -113,7 +111,6 @@ enum valattr {
 
 #define CANCELING(v) atomic_load(&(v)->canceling)
 #define CANCELED(v)  (((v)->attributes & VALATTR_CANCELED) != 0)
-#define OFFLOADED(v) (((v)->attributes & VALATTR_OFFLOADED) != 0)
 #define COMPLETE(v)  (((v)->attributes & VALATTR_COMPLETE) != 0)
 
 #define NEGATIVE(r) (((r)->attributes.negative))
@@ -136,19 +133,29 @@ destroy_validator(dns_validator_t *val);
 static isc_result_t
 select_signing_key(dns_validator_t *val, dns_rdataset_t *rdataset);
 
-static void
-resume_answer(void *arg);
-static void
-validate_async_done(dns_validator_t *val, isc_result_t result);
-static isc_result_t
-validate_async_run(dns_validator_t *val, isc_job_cb cb);
-static isc_result_t
-validate_work_enqueue(dns_validator_t *val, isc_work_cb cb);
+/*
+ * How validate_answer() enters its signature loop: at the first RRSIG, at
+ * the current RRSIG with a fetched/validated keyset at hand, or advancing
+ * past the current RRSIG after its verification finished.
+ */
+typedef enum validate_answer_mode {
+	VALIDATE_ANSWER_START,
+	VALIDATE_ANSWER_RESUME,
+	VALIDATE_ANSWER_NEXT,
+} validate_answer_mode_t;
 
+static isc_result_t
+validate_answer(dns_validator_t *val, validate_answer_mode_t mode);
+static isc_result_t
+validate_result(dns_validator_t *val, isc_result_t result);
+static isc_result_t
+validate_work_enqueue(dns_validator_t *val, isc_work_cb cb,
+		      isc_work_done_cb done_cb);
 static void
-validate_dnskey(void *arg);
-static void
-validate_dnskey_dsset_done(dns_validator_t *val, isc_result_t result);
+validate_work_done(void *arg, isc_result_t result);
+
+static isc_result_t
+validate_dnskey(dns_validator_t *val);
 
 static isc_result_t
 validate_nx(dns_validator_t *val, bool resume);
@@ -174,14 +181,13 @@ validator_logcreate(dns_validator_t *val, dns_name_t *name,
 static isc_result_t
 create_fetch(dns_validator_t *val, dns_name_t *name, dns_rdatatype_t type,
 	     const dns_name_t *domain, dns_delegset_t *delegset,
-	     isc_job_cb callback, const char *caller);
+	     isc_job_cb callback);
 
 static isc_result_t
-create_ds_fetch(dns_validator_t *val, dns_linkedname_t *name,
-		isc_job_cb callback, const char *caller);
+create_ds_fetch(dns_validator_t *val, dns_linkedname_t *dsname);
 
 static isc_result_t
-view_find(dns_validator_t *val, dns_name_t *name, dns_rdatatype_t type);
+view_find(dns_validator_t *val, const dns_name_t *name, dns_rdatatype_t type);
 
 /*%
  * Ensure the validator's rdatasets are marked as expired.
@@ -243,21 +249,40 @@ marksecure(dns_validator_t *val, const char *where) {
 }
 
 /*
- * Validator 'val' is finished; send the completion event to the loop
- * that called dns_validator_create(), with result `result`.
+ * Finish validator 'val' if we are not waiting for another callback.  Invoke
+ * its completion callback with `result` once.
  */
 static void
-validator_done(dns_validator_t *val, isc_result_t result) {
-	if (COMPLETE(val)) {
-		return;
+validator_done(void *arg, isc_result_t result) {
+	dns_validator_t *val = arg;
+
+	if (result != DNS_R_WAIT && !COMPLETE(val)) {
+		val->attributes |= VALATTR_COMPLETE;
+
+		if (result == ISC_R_QUOTA) {
+			/*
+			 * Log the reason on the validator that actually hit
+			 * the quota (it set the attribute); a parent that
+			 * merely inherits the quota result from a
+			 * sub-validation stays quiet.
+			 */
+			if (MAXVALIDATIONS(val)) {
+				validator_log(val, ISC_LOG_DEBUG(3),
+					      "maximum number of validations "
+					      "exceeded");
+			} else if (MAXVALIDATIONFAILS(val)) {
+				validator_log(val, ISC_LOG_DEBUG(3),
+					      "maximum number of validation "
+					      "failures exceeded");
+			}
+		}
+
+		if (val->cb_edectx != NULL) {
+			dns_ede_copy(val->cb_edectx, &val->edectx);
+		}
+
+		val->cb(val, result);
 	}
-
-	val->attributes |= VALATTR_COMPLETE;
-	val->result = result;
-
-	dns_ede_copy(val->cb_edectx, &val->edectx);
-
-	isc_async_run(val->loop, val->cb, val);
 }
 
 static bool
@@ -582,72 +607,43 @@ checksigner:
 	return found;
 }
 
-static void
-resume_answer_with_key_done(void *arg);
-
 static bool
 over_max_fails(dns_validator_t *val);
 
 static void
 consume_validation_fail(dns_validator_t *val);
 
-static void
-validate_answer_finish(void *arg);
-
-static void
-validator_cancel_finish(dns_validator_t *validator);
-
 static isc_result_t
-resume_answer_with_key(void *arg) {
-	dns_validator_t *val = arg;
+select_answer_signing_key(dns_validator_t *val) {
 	dns_rdataset_t *rdataset = &val->frdataset;
+	isc_result_t result = ISC_R_UNSET;
 
 	if (CANCELED(val) || CANCELING(val)) {
-		val->result = ISC_R_CANCELED;
-		return validate_async_run(val, resume_answer_with_key_done);
+		return ISC_R_CANCELED;
 	}
 
-	isc_result_t result = select_signing_key(val, rdataset);
+	result = select_signing_key(val, rdataset);
 	if (result == ISC_R_SUCCESS) {
 		val->keyset = &val->frdataset;
 	} else if (result != ISC_R_NOTFOUND) {
-		val->result = result;
 		if (over_max_fails(val)) {
 			INSIST(val->key == NULL);
-			val->result = ISC_R_QUOTA;
+			result = ISC_R_QUOTA;
 		}
 		consume_validation_fail(val);
 	}
 
-	return validate_async_run(val, resume_answer_with_key_done);
-}
-
-static void
-resume_answer_with_key_done(void *arg) {
-	dns_validator_t *val = arg;
-
-	val->attributes &= ~VALATTR_OFFLOADED;
-	if (CANCELING(val)) {
-		validator_cancel_finish(val);
-		val->result = ISC_R_CANCELED;
-	}
-
-	switch (val->result) {
-	case ISC_R_CANCELED:	 /* Validation was canceled */
-	case ISC_R_SHUTTINGDOWN: /* Server shutting down */
-	case ISC_R_QUOTA:	 /* Validation fails quota reached */
-		validate_answer_finish(val);
-		return;
-	default:
-		resume_answer(val);
-		break;
-	}
+	return result;
 }
 
 /*%
  * We have been asked to look for a key.
  * If found, resume the validation process.
  * If not found, fail the validation process.
+ *
+ * Runs on the loop: the classification below only consults the view and
+ * decides how to continue; any signature verification it leads to is
+ * offloaded from validate_answer().
  */
 static void
 fetch_callback_dnskey(void *arg) {
@@ -656,13 +652,6 @@ fetch_callback_dnskey(void *arg) {
 	dns_rdataset_t *rdataset = &val->frdataset;
 	isc_result_t eresult = resp->result;
 	isc_result_t result;
-	bool trustchain;
-
-	/*
-	 * Set 'trustchain' to true if we're walking a chain of
-	 * trust; false if we're attempting to prove insecurity.
-	 */
-	trustchain = ((val->attributes & VALATTR_INSECURITY) == 0);
 
 	/* Free resources which are not of interest. */
 	if (resp->node != NULL) {
@@ -671,20 +660,37 @@ fetch_callback_dnskey(void *arg) {
 	if (resp->cache != NULL) {
 		dns_db_detach(&resp->cache);
 	}
+	dns_resolver_freefresp(&resp);
+
 	dns_rdataset_cleanup(&val->fsigrdataset);
 
-	validator_log(val, ISC_LOG_DEBUG(3), "in fetch_callback_dnskey");
+	dns_resolver_destroyfetch(&val->fetch.handle);
 
-	dns_resolver_destroyfetch(&val->fetch);
+	validator_log(val, ISC_LOG_DEBUG(3), "in fetch_callback_dnskey");
 
 	if (CANCELED(val) || CANCELING(val)) {
 		CLEANUP(ISC_R_CANCELED);
 	}
 
-	if (trustchain) {
-		switch (eresult) {
-		case ISC_R_SUCCESS:
-		case DNS_R_NCACHENXRRSET:
+	switch (eresult) {
+	case ISC_R_CANCELED:
+	case ISC_R_SHUTTINGDOWN:
+	case ISC_R_QUOTA:
+		/* Abort, abort, abort */
+		result = eresult;
+		break;
+	case ISC_R_SUCCESS:
+		if ((val->attributes & VALATTR_INSECURITY) != 0) {
+			/*
+			 * We have a DS (val->dsrdataset) and
+			 * DNSKEY (val->fdataset).
+			 */
+			result = proveunsecure(val, false, true, true);
+			break;
+		}
+		FALLTHROUGH;
+	case DNS_R_NCACHENXRRSET:
+		if ((val->attributes & VALATTR_INSECURITY) == 0) {
 			/*
 			 * We have an answer to our DNSKEY query.  Either the
 			 * DNSKEY RRset or a NODATA response.
@@ -694,65 +700,38 @@ fetch_callback_dnskey(void *arg) {
 					      ? "keyset"
 					      : "NCACHENXRRSET",
 				      dns_trust_totext(rdataset->trust));
-			/*
-			 * Only extract the dst key if the keyset exists and is
-			 * secure.
-			 */
-			if (eresult == ISC_R_SUCCESS &&
-			    rdataset->trust >= dns_trust_secure)
-			{
-				result = validate_work_enqueue(
-					val, resume_answer_with_key);
-			} else {
-				result = validate_async_run(val, resume_answer);
-			}
-			break;
-		case ISC_R_CANCELED:
-		case ISC_R_SHUTTINGDOWN:
-		case ISC_R_QUOTA:
-			/* Abort, abort, abort */
-			result = eresult;
-			break;
-		default:
-			validator_log(val, ISC_LOG_DEBUG(3),
-				      "fetch_callback_dnskey: got %s",
-				      isc_result_totext(eresult));
-			result = DNS_R_BROKENCHAIN;
+
+			result = validate_answer(val, VALIDATE_ANSWER_RESUME);
 			break;
 		}
-	} else {
-		switch (eresult) {
-		case ISC_R_SUCCESS:
-			/*
-			 * We have a DS (val->dsrdataset) and
-			 * DNSKEY (val->fdataset).
-			 */
-			result = proveunsecure(val, false, true, true);
-			break;
-		case ISC_R_CANCELED:
-		case ISC_R_SHUTTINGDOWN:
-		case ISC_R_QUOTA:
-			/* Abort, abort, abort */
-			result = eresult;
-			break;
-		default:
-			validator_log(val, ISC_LOG_DEBUG(3),
-				      "fetch_callback_dnskey: got %s",
-				      isc_result_totext(eresult));
-			result = DNS_R_BROKENCHAIN;
-			break;
-		}
+		FALLTHROUGH;
+	default:
+		validator_log(val, ISC_LOG_DEBUG(3),
+			      "fetch_callback_dnskey: got %s",
+			      isc_result_totext(eresult));
+		result = DNS_R_BROKENCHAIN;
+		break;
 	}
 
 cleanup:
-	dns_resolver_freefresp(&resp);
-	validate_async_done(val, result);
-	dns_validator_detach(&val);
+	result = validate_result(val, result);
+	validator_done(val, result);
+	dns_validator_detach(&val); /* create_fetch */
+}
+
+static isc_result_t
+create_dnskey_fetch(dns_validator_t *val, dns_name_t *name) {
+	return create_fetch(val, name, dns_rdatatype_dnskey, NULL, NULL,
+			    fetch_callback_dnskey);
 }
 
 /*%
  * We have been asked to look for a DS. This may be part of
  * walking a trust chain, or an insecurity proof.
+ *
+ * Runs on the loop: the classification below only consults the view and
+ * decides how to continue; any signature verification it leads to is
+ * offloaded from validate_dnskey() or validate_answer().
  */
 static void
 fetch_callback_ds(void *arg) {
@@ -761,13 +740,23 @@ fetch_callback_ds(void *arg) {
 	dns_rdataset_t *rdataset = &val->frdataset;
 	isc_result_t eresult = resp->result;
 	isc_result_t result;
-	bool trustchain;
+	dns_fixedname_t ffound;
+	dns_name_t *foundname = NULL;
 
 	/*
 	 * Set 'trustchain' to true if we're walking a chain of
 	 * trust; false if we're attempting to prove insecurity.
 	 */
-	trustchain = ((val->attributes & VALATTR_INSECURITY) == 0);
+	bool trustchain = ((val->attributes & VALATTR_INSECURITY) == 0);
+
+	if (eresult == DNS_R_NXRRSET || eresult == DNS_R_NCACHENXRRSET) {
+		/*
+		 * Only these results consult the found name (in the
+		 * is_insecure_referral() branch below).
+		 */
+		foundname = dns_fixedname_initname(&ffound);
+		dns_name_copy(resp->foundname, foundname);
+	}
 
 	/* Free resources which are not of interest. */
 	if (resp->node != NULL) {
@@ -776,11 +765,13 @@ fetch_callback_ds(void *arg) {
 	if (resp->cache != NULL) {
 		dns_db_detach(&resp->cache);
 	}
+	dns_resolver_freefresp(&resp);
+
 	dns_rdataset_cleanup(&val->fsigrdataset);
 
-	validator_log(val, ISC_LOG_DEBUG(3), "in fetch_callback_ds");
+	dns_resolver_destroyfetch(&val->fetch.handle);
 
-	dns_resolver_destroyfetch(&val->fetch);
+	validator_log(val, ISC_LOG_DEBUG(3), "in fetch_callback_ds");
 
 	if (CANCELED(val) || CANCELING(val)) {
 		CLEANUP(ISC_R_CANCELED);
@@ -798,7 +789,8 @@ fetch_callback_ds(void *arg) {
 				      "dsset with trust %s",
 				      dns_trust_totext(rdataset->trust));
 			val->dsset = &val->frdataset;
-			result = validate_async_run(val, validate_dnskey);
+
+			result = validate_dnskey(val);
 			break;
 		case DNS_R_CNAME:
 		case DNS_R_NXRRSET:
@@ -850,7 +842,7 @@ fetch_callback_ds(void *arg) {
 		case DNS_R_NXRRSET:
 		case DNS_R_NCACHENXRRSET: {
 			bool crossed = false;
-			if (is_insecure_referral(val, resp->foundname,
+			if (is_insecure_referral(val, foundname,
 						 &val->frdataset, eresult,
 						 "fetch_callback_ds", &crossed))
 			{
@@ -897,9 +889,78 @@ fetch_callback_ds(void *arg) {
 	}
 
 cleanup:
-	dns_resolver_freefresp(&resp);
-	validate_async_done(val, result);
-	dns_validator_detach(&val);
+	result = validate_result(val, result);
+	validator_done(val, result);
+	dns_validator_detach(&val); /* create_fetch */
+}
+
+/*%
+ * Common completion for the DNSKEY/DS/CNAME subvalidations, running on the
+ * loop: merge the quota attributes, release the subvalidator, and run the
+ * continuation 'continue_cb' with the subvalidation result.  Terminal
+ * results (canceled, shutting down, quota, broken chain) complete the
+ * parent directly and never reach 'continue_cb'.
+ */
+static void
+subvalidator_callback(void *arg, isc_result_t result,
+		      isc_result_t (*continue_cb)(dns_validator_t *val,
+						  isc_result_t result),
+		      const char *caller) {
+	dns_validator_t *subvalidator = (dns_validator_t *)arg;
+	dns_validator_t *val = MOVE_OWNERSHIP(subvalidator->parent);
+
+	val->subvalidator.handle = NULL;
+
+	if (CANCELED(val) || CANCELING(val)) {
+		result = ISC_R_CANCELED;
+	}
+
+	validator_log(val, ISC_LOG_DEBUG(3), "in %s", caller);
+	if (result != ISC_R_SUCCESS) {
+		validator_log(val, ISC_LOG_DEBUG(3), "%s: got %s", caller,
+			      isc_result_totext(result));
+	}
+
+	switch (result) {
+	case ISC_R_SUCCESS:
+		break;
+	case ISC_R_CANCELED:	 /* Validation was canceled */
+	case ISC_R_SHUTTINGDOWN: /* Server shutting down */
+	case ISC_R_QUOTA:	 /* Validation fails quota reached */
+		val->attributes |= subvalidator->attributes &
+				   (VALATTR_MAXVALIDATIONS |
+				    VALATTR_MAXVALIDATIONFAILS);
+		FALLTHROUGH;
+	case DNS_R_BROKENCHAIN:
+		dns_validator_shutdown(subvalidator);
+		dns_validator_detach(&subvalidator);
+		goto cleanup;
+	default:
+		expire_rdatasets(val);
+	}
+
+	dns_validator_shutdown(subvalidator);
+	dns_validator_detach(&subvalidator);
+
+	result = continue_cb(val, result);
+
+cleanup:
+	validator_done(val, result);
+	dns_validator_detach(&val); /* create_validator */
+}
+
+static isc_result_t
+validator_callback_dnskey_continue(dns_validator_t *val, isc_result_t result) {
+	if (result == ISC_R_SUCCESS) {
+		validator_log(val, ISC_LOG_DEBUG(3), "keyset with trust %s",
+			      dns_trust_totext(val->frdataset.trust));
+		result = validate_answer(val, VALIDATE_ANSWER_RESUME);
+	} else {
+		result = create_dnskey_fetch(val,
+					     dns_name(&val->siginfo->signer));
+	}
+
+	return validate_result(val, result);
 }
 
 /*%
@@ -908,92 +969,14 @@ cleanup:
  * Resumes the stalled validation process.
  */
 static void
-validator_callback_dnskey(void *arg) {
-	dns_validator_t *subvalidator = (dns_validator_t *)arg;
-	dns_validator_t *val = subvalidator->parent;
-	isc_result_t result = subvalidator->result;
-
-	val->subvalidator = NULL;
-
-	if (CANCELED(val) || CANCELING(val)) {
-		CLEANUP(ISC_R_CANCELED);
-	}
-
-	validator_log(val, ISC_LOG_DEBUG(3), "in validator_callback_dnskey");
-	if (result != ISC_R_SUCCESS) {
-		validator_log(val, ISC_LOG_DEBUG(3),
-			      "validator_callback_dnskey: got %s",
-			      isc_result_totext(result));
-	}
-
-	switch (result) {
-	case ISC_R_SUCCESS:
-		validator_log(val, ISC_LOG_DEBUG(3), "keyset with trust %s",
-			      dns_trust_totext(val->frdataset.trust));
-		/*
-		 * Only extract the dst key if the keyset is secure.
-		 */
-		if (val->frdataset.trust >= dns_trust_secure) {
-			result = validate_work_enqueue(val,
-						       resume_answer_with_key);
-		} else {
-			result = validate_async_run(val, resume_answer);
-		}
-		break;
-	case ISC_R_CANCELED:	 /* Validation was canceled */
-	case ISC_R_SHUTTINGDOWN: /* Server shutting down */
-	case ISC_R_QUOTA:	 /* Validation fails quota reached */
-		val->attributes |= subvalidator->attributes &
-				   (VALATTR_MAXVALIDATIONS |
-				    VALATTR_MAXVALIDATIONFAILS);
-		break;
-	case DNS_R_BROKENCHAIN:
-		break;
-	default:
-		expire_rdatasets(val);
-		result = create_fetch(val, dns_name(&val->siginfo->signer),
-				      dns_rdatatype_dnskey, NULL, NULL,
-				      fetch_callback_dnskey,
-				      "validator_callback_dnskey");
-		if (result == ISC_R_SUCCESS) {
-			result = DNS_R_WAIT;
-		}
-		break;
-	}
-
-cleanup:
-	dns_validator_detach(&subvalidator->parent);
-	dns_validator_shutdown(subvalidator);
-	dns_validator_detach(&subvalidator);
-	validate_async_done(val, result);
+validator_callback_dnskey(void *arg, isc_result_t result) {
+	subvalidator_callback(arg, result, validator_callback_dnskey_continue,
+			      __func__);
 }
 
-/*%
- * Callback when the DS record has been validated.
- *
- * Resumes validation of the zone key or the unsecure zone proof.
- */
-static void
-validator_callback_ds(void *arg) {
-	dns_validator_t *subvalidator = (dns_validator_t *)arg;
-	dns_validator_t *val = subvalidator->parent;
-	isc_result_t result = subvalidator->result;
-
-	val->subvalidator = NULL;
-
-	if (CANCELED(val) || CANCELING(val)) {
-		CLEANUP(ISC_R_CANCELED);
-	}
-
-	validator_log(val, ISC_LOG_DEBUG(3), "in validator_callback_ds");
-	if (result != ISC_R_SUCCESS) {
-		validator_log(val, ISC_LOG_DEBUG(3),
-			      "validator_callback_ds: got %s",
-			      isc_result_totext(result));
-	}
-
-	switch (result) {
-	case ISC_R_SUCCESS: {
+static isc_result_t
+validator_callback_ds_continue(dns_validator_t *val, isc_result_t result) {
+	if (result == ISC_R_SUCCESS) {
 		bool have_dsset = !NEGATIVE(&val->frdataset) &&
 				  val->frdataset.type == dns_rdatatype_ds;
 		dns_name_t *name = dns_name(&val->fname);
@@ -1025,39 +1008,30 @@ validator_callback_ds(void *arg) {
 				 * Stop instead of descending further.
 				 */
 				result = DNS_R_NOTINSECURE;
+			} else if (have_dsset) {
+				result = proveunsecure(val, true, false, true);
 			} else {
-				result = proveunsecure(val, have_dsset, false,
-						       true);
+				result = proveunsecure(val, false, false, true);
 			}
 		} else {
-			result = validate_async_run(val, validate_dnskey);
+			result = validate_dnskey(val);
 		}
-		break;
-	}
-	case ISC_R_CANCELED:	 /* Validation was canceled */
-	case ISC_R_SHUTTINGDOWN: /* Server shutting down */
-	case ISC_R_QUOTA:	 /* Validation fails quota reached */
-		val->attributes |= subvalidator->attributes &
-				   (VALATTR_MAXVALIDATIONS |
-				    VALATTR_MAXVALIDATIONFAILS);
-		break;
-	case DNS_R_BROKENCHAIN:
-		break;
-	default:
-		expire_rdatasets(val);
-		result = create_ds_fetch(val, val->name, fetch_callback_ds,
-					 "validator_callback_ds");
-		if (result == ISC_R_SUCCESS) {
-			result = DNS_R_WAIT;
-		}
-		break;
+	} else {
+		result = create_ds_fetch(val, val->name);
 	}
 
-cleanup:
-	dns_validator_detach(&subvalidator->parent);
-	dns_validator_shutdown(subvalidator);
-	dns_validator_detach(&subvalidator);
-	validate_async_done(val, result);
+	return validate_result(val, result);
+}
+
+/*%
+ * Callback when the DS record has been validated.
+ *
+ * Resumes validation of the zone key or the unsecure zone proof.
+ */
+static void
+validator_callback_ds(void *arg, isc_result_t result) {
+	subvalidator_callback(arg, result, validator_callback_ds_continue,
+			      __func__);
 }
 
 /*%
@@ -1065,52 +1039,27 @@ cleanup:
  *
  * Resumes validation of the unsecure zone proof.
  */
-static void
-validator_callback_cname(void *arg) {
-	dns_validator_t *subvalidator = (dns_validator_t *)arg;
-	dns_validator_t *val = subvalidator->parent;
-	isc_result_t result = subvalidator->result;
-
-	INSIST((val->attributes & VALATTR_INSECURITY) != 0);
-
-	val->subvalidator = NULL;
-
-	if (CANCELED(val) || CANCELING(val)) {
-		CLEANUP(ISC_R_CANCELED);
-	}
-
-	validator_log(val, ISC_LOG_DEBUG(3), "in validator_callback_cname");
-	if (result != ISC_R_SUCCESS) {
-		validator_log(val, ISC_LOG_DEBUG(3),
-			      "validator_callback_cname: got %s",
-			      isc_result_totext(result));
-	}
-	switch (result) {
-	case ISC_R_SUCCESS:
+static isc_result_t
+validator_callback_cname_continue(dns_validator_t *val, isc_result_t result) {
+	if (result == ISC_R_SUCCESS) {
 		validator_log(val, ISC_LOG_DEBUG(3), "cname with trust %s",
 			      dns_trust_totext(val->frdataset.trust));
 		result = proveunsecure(val, false, false, true);
-		break;
-	case ISC_R_CANCELED:	 /* Validation was canceled */
-	case ISC_R_SHUTTINGDOWN: /* Server shutting down */
-	case ISC_R_QUOTA:	 /* Validation fails quota reached */
-		val->attributes |= subvalidator->attributes &
-				   (VALATTR_MAXVALIDATIONS |
-				    VALATTR_MAXVALIDATIONFAILS);
-		break;
-	case DNS_R_BROKENCHAIN:
-		break;
-	default:
-		expire_rdatasets(val);
+	} else {
 		result = DNS_R_BROKENCHAIN;
-		break;
 	}
 
-cleanup:
-	dns_validator_detach(&subvalidator->parent);
-	dns_validator_shutdown(subvalidator);
-	dns_validator_detach(&subvalidator);
-	validate_async_done(val, result);
+	return validate_result(val, result);
+}
+
+static void
+validator_callback_cname(void *arg, isc_result_t result) {
+	dns_validator_t *subvalidator = (dns_validator_t *)arg;
+
+	INSIST((subvalidator->parent->attributes & VALATTR_INSECURITY) != 0);
+
+	subvalidator_callback(arg, result, validator_callback_cname_continue,
+			      __func__);
 }
 
 /*%
@@ -1121,17 +1070,16 @@ cleanup:
  * Resumes the negative response validation by calling validate_nx().
  */
 static void
-validator_callback_nsec(void *arg) {
+validator_callback_nsec(void *arg, isc_result_t result) {
 	dns_validator_t *subvalidator = (dns_validator_t *)arg;
-	dns_validator_t *val = subvalidator->parent;
+	dns_validator_t *val = MOVE_OWNERSHIP(subvalidator->parent);
 	dns_rdataset_t *rdataset = subvalidator->rdataset;
-	isc_result_t result = subvalidator->result;
 	bool exists, data;
 
-	val->subvalidator = NULL;
+	val->subvalidator.handle = NULL;
 
 	if (CANCELED(val) || CANCELING(val)) {
-		CLEANUP(ISC_R_CANCELED);
+		result = ISC_R_CANCELED;
 	}
 
 	validator_log(val, ISC_LOG_DEBUG(3), "in validator_callback_nsec");
@@ -1143,6 +1091,7 @@ validator_callback_nsec(void *arg) {
 	switch (result) {
 	case ISC_R_SUCCESS: {
 		dns_linkedname_t **proofs = val->proofs;
+		dns_linkedname_t *proofname = subvalidator->name;
 		dns_name_t *wild = dns_name(&val->wild);
 
 		if (rdataset->type == dns_rdatatype_nsec &&
@@ -1151,16 +1100,15 @@ validator_callback_nsec(void *arg) {
 		    !FOUNDNODATA(val) && !FOUNDNOQNAME(val) &&
 		    dns_name_issubdomain(val->name,
 					 &subvalidator->siginfo->signer) &&
-		    dns_nsec_noexistnodata(val->type, val->name,
-					   subvalidator->name, rdataset,
-					   &exists, &data, wild, validator_log,
-					   val) == ISC_R_SUCCESS)
+		    dns_nsec_noexistnodata(val->type, val->name, proofname,
+					   rdataset, &exists, &data, wild,
+					   validator_log, val) == ISC_R_SUCCESS)
 		{
 			if (exists && !data) {
 				val->attributes |= VALATTR_FOUNDNODATA;
 				if (NEEDNODATA(val)) {
 					proofs[DNS_VALIDATOR_NODATAPROOF] =
-						subvalidator->name;
+						proofname;
 				}
 			}
 			if (!exists) {
@@ -1195,13 +1143,11 @@ validator_callback_nsec(void *arg) {
 				 */
 				if (NEEDNOQNAME(val)) {
 					proofs[DNS_VALIDATOR_NOQNAMEPROOF] =
-						subvalidator->name;
+						proofname;
 					val->noqnametype = dns_rdatatype_nsec;
 				}
 			}
 		}
-
-		result = validate_nx(val, true);
 		break;
 	}
 	case ISC_R_CANCELED:	 /* Validation was canceled */
@@ -1218,15 +1164,25 @@ validator_callback_nsec(void *arg) {
 		if (val->nxset != NULL) {
 			val->nxset->attributes.ncache = false;
 		}
-		result = validate_nx(val, true);
 		break;
 	}
 
-cleanup:
-	dns_validator_detach(&subvalidator->parent);
 	dns_validator_shutdown(subvalidator);
 	dns_validator_detach(&subvalidator);
-	validate_async_done(val, result);
+
+	switch (result) {
+	case ISC_R_CANCELED:	 /* Validation was canceled */
+	case ISC_R_SHUTTINGDOWN: /* Server shutting down */
+	case ISC_R_QUOTA:	 /* Validation fails quota reached */
+		break;
+	default:
+		result = validate_nx(val, true);
+	}
+
+	result = validate_result(val, result);
+
+	validator_done(val, result);
+	dns_validator_detach(&val); /* create_validator */
 }
 
 /*%
@@ -1242,7 +1198,8 @@ cleanup:
  * \li	DNS_R_BROKENCHAIN
  */
 static isc_result_t
-view_find(dns_validator_t *val, dns_name_t *name, dns_rdatatype_t type) {
+view_find(dns_validator_t *val, const dns_name_t *name,
+	  const dns_rdatatype_t type) {
 	dns_fixedname_t fixedname;
 	dns_name_t *foundname;
 	isc_result_t result;
@@ -1324,7 +1281,7 @@ check_deadlock(dns_validator_t *val, dns_name_t *name, dns_rdatatype_t type,
 static isc_result_t
 create_fetch(dns_validator_t *val, dns_name_t *name, dns_rdatatype_t type,
 	     const dns_name_t *domain, dns_delegset_t *delegset,
-	     isc_job_cb callback, const char *caller) {
+	     isc_job_cb callback) {
 	unsigned int fopts = 0;
 	isc_result_t result;
 
@@ -1342,14 +1299,14 @@ create_fetch(dns_validator_t *val, dns_name_t *name, dns_rdatatype_t type,
 		fopts |= DNS_FETCHOPT_NONTA;
 	}
 
-	validator_logcreate(val, name, type, caller, "fetch");
+	validator_logcreate(val, name, type, __func__, "fetch");
 
 	dns_validator_ref(val);
 	result = dns_resolver_createfetch(
 		val->view->resolver, name, type, domain, delegset, NULL, NULL,
 		0, fopts, 0, val->qc, val->gqc, val->parent_fetch, val->loop,
 		callback, val, &val->edectx, &val->frdataset,
-		&val->fsigrdataset, &val->fetch);
+		&val->fsigrdataset, &val->fetch.handle);
 	if (result == DNS_R_LOOPDETECTED) {
 		validator_log(val, ISC_LOG_DEBUG(3),
 			      "fetch would join a fetch waiting on this "
@@ -1357,17 +1314,17 @@ create_fetch(dns_validator_t *val, dns_name_t *name, dns_rdatatype_t type,
 	}
 	if (result != ISC_R_SUCCESS) {
 		dns_validator_detach(&val);
+		return result;
 	}
 
-	return result;
+	return DNS_R_WAIT;
 }
 
 /*%
  * Fetch DS from the parent, using a cached delegation hint if available.
  */
 static isc_result_t
-create_ds_fetch(dns_validator_t *val, dns_linkedname_t *name,
-		isc_job_cb callback, const char *caller) {
+create_ds_fetch(dns_validator_t *val, dns_linkedname_t *name) {
 	isc_result_t result;
 	dns_fixedname_t pfixed, fixed;
 	dns_name_t *pname = NULL, *fname = NULL;
@@ -1392,7 +1349,7 @@ create_ds_fetch(dns_validator_t *val, dns_linkedname_t *name,
 	}
 
 	result = create_fetch(val, dns_name(name), dns_rdatatype_ds, parent,
-			      delegset, callback, caller);
+			      delegset, fetch_callback_ds);
 	if (delegset != NULL) {
 		dns_delegset_detach(&delegset);
 	}
@@ -1406,10 +1363,9 @@ create_ds_fetch(dns_validator_t *val, dns_linkedname_t *name,
 static isc_result_t
 create_validator(dns_validator_t *val, dns_linkedname_t *name,
 		 dns_rdatatype_t type, dns_rdataset_t *rdataset,
-		 dns_rdataset_t *sigrdataset, isc_job_cb cb,
-		 const char *caller) {
+		 dns_rdataset_t *sigrdataset, isc_work_done_cb cb) {
 	isc_result_t result;
-	unsigned int vopts = 0;
+	unsigned int vopts = DNS_VALIDATOR_DEFER;
 	dns_rdataset_t *sig = NULL;
 
 	if (sigrdataset != NULL && dns_rdataset_isassociated(sigrdataset)) {
@@ -1426,16 +1382,24 @@ create_validator(dns_validator_t *val, dns_linkedname_t *name,
 	vopts |= (val->options &
 		  (DNS_VALIDATOR_NOCDFLAG | DNS_VALIDATOR_NONTA));
 
-	validator_logcreate(val, dns_name(name), type, caller, "validator");
+	validator_logcreate(val, dns_name(name), type, __func__, "validator");
+
+	dns_validator_ref(val);
 	result = dns_validator_create(
 		val->view, name, type, rdataset, sig, NULL, vopts, val->loop,
 		cb, val, val->nvalidations, val->nfails, val->qc, val->gqc,
-		val->parent_fetch, &val->edectx, &val->subvalidator);
-	if (result == ISC_R_SUCCESS) {
-		dns_validator_attach(val, &val->subvalidator->parent);
-		val->subvalidator->depth = val->depth + 1;
+		val->parent_fetch, &val->edectx, &val->subvalidator.handle);
+	if (result != ISC_R_SUCCESS) {
+		dns_validator_detach(&val);
+		return result;
 	}
-	return result;
+
+	val->subvalidator.handle->parent = val;
+	val->subvalidator.handle->depth = val->depth + 1;
+
+	dns_validator_send(val->subvalidator.handle);
+
+	return DNS_R_WAIT;
 }
 
 /*%
@@ -1576,46 +1540,35 @@ seek_dnskey(dns_validator_t *val) {
 		 * We have an rrset for the given keyname.
 		 */
 		val->keyset = &val->frdataset;
-		if (DNS_TRUST_PENDING(val->frdataset.trust) ||
-		    DNS_TRUST_ANSWER(val->frdataset.trust))
+		if (val->keyset->trust >= dns_trust_secure) {
+			/*
+			 * The caller offloads the key selection and the
+			 * verification to a worker.
+			 */
+			validator_log(val, ISC_LOG_DEBUG(3),
+				      "keyset with trust %s",
+				      dns_trust_totext(val->keyset->trust));
+
+			result = ISC_R_SUCCESS;
+		} else if (DNS_TRUST_PENDING(val->keyset->trust) ||
+			   DNS_TRUST_ANSWER(val->keyset->trust))
 		{
 			/*
 			 * We know the key but haven't validated it yet, or
 			 * we had a key with trust level "answer" and
 			 * a DS record for the zone has now been added.
 			 */
-			RETERR(create_validator(
-				val, &siginfo->signer, dns_rdatatype_dnskey,
-				&val->frdataset, &val->fsigrdataset,
-				validator_callback_dnskey, "seek_dnskey"));
-			return DNS_R_WAIT;
-		} else if (val->frdataset.trust < dns_trust_secure) {
+			return create_validator(
+				val, &val->siginfo->signer,
+				dns_rdatatype_dnskey, &val->frdataset,
+				&val->fsigrdataset, validator_callback_dnskey);
+		} else {
 			/*
 			 * The key is legitimately insecure.  There's no
 			 * point in even attempting verification.
 			 */
 			val->key = NULL;
 			result = ISC_R_SUCCESS;
-		} else {
-			/*
-			 * See if we've got the key used in the signature.
-			 */
-			validator_log(val, ISC_LOG_DEBUG(3),
-				      "keyset with trust %s",
-				      dns_trust_totext(val->frdataset.trust));
-
-			/*
-			 * Cleanup before passing control to the offload thread
-			 */
-			if (dns_rdataset_isassociated(&val->frdataset) &&
-			    val->keyset != &val->frdataset)
-			{
-				dns_rdataset_disassociate(&val->frdataset);
-			}
-			dns_rdataset_cleanup(&val->fsigrdataset);
-
-			return validate_work_enqueue(val,
-						     resume_answer_with_key);
 		}
 		break;
 
@@ -1623,10 +1576,7 @@ seek_dnskey(dns_validator_t *val) {
 		/*
 		 * We don't know anything about this key.
 		 */
-		RETERR(create_fetch(val, dns_name(&siginfo->signer),
-				    dns_rdatatype_dnskey, NULL, NULL,
-				    fetch_callback_dnskey, "seek_dnskey"));
-		return DNS_R_WAIT;
+		return create_dnskey_fetch(val, dns_name(&siginfo->signer));
 
 	case DNS_R_NCACHENXDOMAIN:
 	case DNS_R_NCACHENXRRSET:
@@ -1949,210 +1899,105 @@ again:
  */
 
 static void
-validate_answer_iter_next(void *arg);
-static void
-validate_answer_process(void *arg);
-static void
-validate_answer_iter_done(dns_validator_t *val, isc_result_t result);
+validator_cancel_finish(dns_validator_t *validator);
 
-static void
-validate_answer_iter_start(dns_validator_t *val) {
-	isc_result_t result = ISC_R_SUCCESS;
-
-	/*
-	 * Caller must be holding the validator lock.
-	 */
-
-	val->attributes &= ~VALATTR_OFFLOADED;
-	if (CANCELING(val)) {
-		validator_cancel_finish(val);
-		CLEANUP(ISC_R_CANCELED);
-	}
-
-	if (val->resume) {
-		/* We already have a sigrdataset. */
-		result = ISC_R_SUCCESS;
-		validator_log(val, ISC_LOG_DEBUG(3), "resuming validate");
-	} else {
-		result = dns_rdataset_first(val->sigrdataset);
-	}
-
-cleanup:
-	if (result != ISC_R_SUCCESS) {
-		validate_answer_iter_done(val, result);
-		return;
-	}
-
-	val->unsupported_algorithm = 0;
-	val->unsupported_digest = 0;
-	result = validate_async_run(val, validate_answer_process);
-	INSIST(result == DNS_R_WAIT);
-}
-
-static void
-validate_answer_iter_next(void *arg) {
-	dns_validator_t *val = arg;
-	isc_result_t result;
-
-	val->attributes &= ~VALATTR_OFFLOADED;
-	if (CANCELING(val)) {
-		validator_cancel_finish(val);
-		CLEANUP(ISC_R_CANCELED);
-	}
-
-	val->resume = false;
-	result = dns_rdataset_next(val->sigrdataset);
-
-cleanup:
-	if (result != ISC_R_SUCCESS) {
-		validate_answer_iter_done(val, result);
-		return;
-	}
-
-	(void)validate_async_run(val, validate_answer_process);
-}
-
-static void
-validate_answer_signing_key_done(void *arg);
-
+/*%
+ * Select a signing key for the current RRSIG (unless one is already at
+ * hand) and attempt verification, retrying with every further candidate
+ * key in the keyset.
+ *
+ * Runs on a worker thread: everything here operates on validator-owned
+ * memory only (the keyset rdataset, the current RRSIG rdata and the
+ * validation counters).  It must not consult the view, the cache or the
+ * key table -- their locks are contended by the query path on the loops.
+ */
 static isc_result_t
-validate_answer_signing_key(void *arg) {
+validate_signing_work(void *arg) {
 	dns_validator_t *val = arg;
 	isc_result_t result;
 
 	if (CANCELED(val) || CANCELING(val)) {
-		val->result = ISC_R_CANCELED;
-	} else {
-		val->result = verify(val, val->key, &val->rdata,
-				     val->siginfo->keyid);
+		return ISC_R_CANCELED;
 	}
 
-	switch (val->result) {
-	case ISC_R_CANCELED:	 /* Validation was canceled */
-	case ISC_R_SHUTTINGDOWN: /* Server shutting down */
-	case ISC_R_QUOTA:	 /* Validation fails quota reached */
-	case ISC_R_SUCCESS: /* We found our valid signature, we are done! */
-		if (val->key != NULL) {
-			dst_key_free(&val->key);
-			val->key = NULL;
-		}
-
-		break;
-	default:
-		/* Select next signing key */
-		result = select_signing_key(val, val->keyset);
-		if (result == ISC_R_SUCCESS) {
-			INSIST(val->key != NULL);
-		} else if (result == ISC_R_NOTFOUND) {
-			INSIST(val->key == NULL);
-		} else {
-			val->result = result;
-			if (over_max_fails(val)) {
-				INSIST(val->key == NULL);
-				val->result = ISC_R_QUOTA;
-			}
-			consume_validation_fail(val);
-		}
-		break;
-	}
-
-	return validate_async_run(val, validate_answer_signing_key_done);
-}
-
-static void
-validate_answer_signing_key_done(void *arg) {
-	dns_validator_t *val = arg;
-
-	val->attributes &= ~VALATTR_OFFLOADED;
-	if (CANCELING(val)) {
-		validator_cancel_finish(val);
-		val->result = ISC_R_CANCELED;
-	} else if (val->key != NULL) {
-		/* Process with next key if we selected one */
-		(void)validate_work_enqueue(val, validate_answer_signing_key);
-		return;
-	}
-
-	validate_answer_finish(val);
-}
-
-static void
-validate_answer_process(void *arg) {
-	dns_validator_t *val = arg;
-	isc_result_t result;
-
-	val->attributes &= ~VALATTR_OFFLOADED;
-	if (CANCELING(val)) {
-		validator_cancel_finish(val);
-		CLEANUP(ISC_R_CANCELED);
-	}
-
-	dns_rdata_reset(&val->rdata);
-
-	dns_rdataset_current(val->sigrdataset, &val->rdata);
-	if (val->siginfo == NULL) {
-		val->siginfo = isc_mem_get(val->view->mctx,
-					   sizeof(*val->siginfo));
-	}
-	CHECK(dns_rdata_tostruct(&val->rdata, val->siginfo));
-
-	/*
-	 * At this point we could check that the signature algorithm
-	 * was known and "sufficiently good".
-	 */
-	if (!dns_resolver_algorithm_supported(
-		    val->view->resolver, dns_name(&val->siginfo->signer),
-		    val->siginfo->algorithm, val->siginfo->signature,
-		    val->siginfo->siglen))
-	{
-		if (val->unsupported_algorithm == 0) {
-			val->unsupported_algorithm = val->siginfo->algorithm;
-			/*
-			 * XXXMPA save PRIVATEOID/PRIVATEDNS identifier here
-			 */
-		}
-		goto next_key;
-	}
-
-	if (!val->resume) {
-		result = seek_dnskey(val);
+	if (val->key == NULL) {
+		result = select_answer_signing_key(val);
 		switch (result) {
+		case ISC_R_CANCELED:	 /* Validation was canceled */
+		case ISC_R_SHUTTINGDOWN: /* Server shutting down */
+		case ISC_R_QUOTA:	 /* Validation fails quota reached */
+			return result;
 		case ISC_R_SUCCESS:
 			break;
-		case DNS_R_CONTINUE:
-			goto next_key;
-		case DNS_R_WAIT:
-			goto cleanup;
+		case ISC_R_NOTFOUND:
+			/* No key matches this signature; try the next one. */
+			return DNS_R_CONTINUE;
 		default:
-			goto cleanup;
+			/*
+			 * A real key-load error, not just "no matching key":
+			 * deliver it as the failure result if no other
+			 * signature validates.
+			 */
+			val->answer_result = result;
+			return DNS_R_CONTINUE;
 		}
 	}
 
-	/*
-	 * There isn't a secure DNSKEY for this signature so move
-	 * onto the next RRSIG.
-	 */
-	if (val->key == NULL) {
-		val->resume = false;
-		goto next_key;
+	do {
+		if (CANCELED(val) || CANCELING(val)) {
+			result = ISC_R_CANCELED;
+		} else {
+			result = verify(val, val->key, &val->rdata,
+					val->siginfo->keyid);
+		}
+		val->answer_result = result;
+
+		switch (result) {
+		case ISC_R_CANCELED:	 /* Validation was canceled */
+		case ISC_R_SHUTTINGDOWN: /* Server shutting down */
+		case ISC_R_QUOTA:	 /* Validation fails quota reached */
+		case ISC_R_SUCCESS:	 /* We found a valid signature. */
+			if (val->key != NULL) {
+				dst_key_free(&val->key);
+				val->key = NULL;
+			}
+			break;
+		default:
+			/* Select next signing key. */
+			result = select_signing_key(val, val->keyset);
+			if (result == ISC_R_SUCCESS) {
+				INSIST(val->key != NULL);
+			} else if (result == ISC_R_NOTFOUND) {
+				INSIST(val->key == NULL);
+			} else {
+				if (over_max_fails(val)) {
+					INSIST(val->key == NULL);
+					result = ISC_R_QUOTA;
+				}
+				val->answer_result = result;
+				consume_validation_fail(val);
+			}
+			break;
+		}
+	} while (val->key != NULL);
+	result = val->answer_result;
+
+	if (CANCELING(val)) {
+		result = ISC_R_CANCELED;
 	}
 
-	(void)validate_work_enqueue(val, validate_answer_signing_key);
-	return;
-
-next_key:
-	result = validate_async_run(val, validate_answer_iter_next);
-
-cleanup:
-	validate_async_done(val, result);
+	return result;
 }
 
+/*%
+ * A verification work item for the current RRSIG has finished; decide, on
+ * the loop, how the answer validation proceeds.
+ */
 static void
-validate_answer_finish(void *arg) {
+validate_answer_signing_done(void *arg, isc_result_t result) {
 	dns_validator_t *val = arg;
-	isc_result_t result = ISC_R_UNSET;
 
-	if (val->result == ISC_R_SUCCESS) {
+	if (result == ISC_R_SUCCESS) {
 		dns_rdataset_trimttl(val->rdataset, val->sigrdataset,
 				     val->siginfo, val->start,
 				     val->view->acceptexpired);
@@ -2167,19 +2012,16 @@ validate_answer_finish(void *arg) {
 		val->keyset = NULL;
 	}
 
-	switch (val->result) {
+	switch (result) {
 	case ISC_R_CANCELED:
 		validator_log(val, ISC_LOG_DEBUG(3), "validation was canceled");
-		validate_async_done(val, val->result);
-		return;
+		goto done;
 	case ISC_R_SHUTTINGDOWN:
 		validator_log(val, ISC_LOG_DEBUG(3), "server is shutting down");
-		validate_async_done(val, val->result);
-		return;
+		goto done;
 	case ISC_R_QUOTA:
-		/* validate_async_done() logs the specific quota reason. */
-		validate_async_done(val, val->result);
-		return;
+		/* validator_done() logs the specific quota reason. */
+		goto done;
 	default:
 		break;
 	}
@@ -2188,149 +2030,247 @@ validate_answer_finish(void *arg) {
 		if (val->message == NULL) {
 			validator_log(val, ISC_LOG_DEBUG(3),
 				      "no message available for noqname proof");
-			validate_async_done(val, DNS_R_NOVALIDSIG);
-			return;
+			result = DNS_R_NOVALIDSIG;
+			goto done;
 		}
 
 		validator_log(val, ISC_LOG_DEBUG(3),
 			      "looking for noqname proof");
 		result = validate_nx(val, false);
-		validate_async_done(val, result);
-		return;
+		goto done;
 	}
 
-	if (val->result == ISC_R_SUCCESS) {
+	if (result == ISC_R_SUCCESS) {
 		marksecure(val, "noqname proof not needed");
-		validate_async_done(val, val->result);
-		return;
+		goto done;
 	}
 
-	validator_log(val, ISC_LOG_DEBUG(3), "verify failure: %s",
-		      isc_result_totext(val->result));
-	(void)validate_async_run(val, validate_answer_iter_next);
+	if (result != DNS_R_CONTINUE) {
+		validator_log(val, ISC_LOG_DEBUG(3), "verify failure: %s",
+			      isc_result_totext(result));
+	}
+
+	/* This signature did not verify; move on to the next RRSIG. */
+	result = validate_answer(val, VALIDATE_ANSWER_NEXT);
+
+done:
+	result = validate_result(val, result);
+	validator_done(val, result);
 }
 
-static void
-validate_answer_iter_done(dns_validator_t *val, isc_result_t result) {
+static isc_result_t
+validate_answer(dns_validator_t *val, validate_answer_mode_t mode) {
+	isc_result_t result = ISC_R_SUCCESS;
+	bool resume = (mode == VALIDATE_ANSWER_RESUME);
+
+	/*
+	 * Caller must be holding the validator lock.
+	 */
+
+	if (CANCELING(val)) {
+		result = ISC_R_CANCELED;
+		goto cleanup;
+	}
+
+	switch (mode) {
+	case VALIDATE_ANSWER_START:
+		val->answer_result = DNS_R_NOVALIDSIG;
+		result = dns_rdataset_first(val->sigrdataset);
+		break;
+	case VALIDATE_ANSWER_RESUME:
+		/* We already have a sigrdataset. */
+		validator_log(val, ISC_LOG_DEBUG(3), "resuming validate");
+		result = ISC_R_SUCCESS;
+		break;
+	case VALIDATE_ANSWER_NEXT:
+		result = dns_rdataset_next(val->sigrdataset);
+		break;
+	}
+
+	if (result != ISC_R_SUCCESS) {
+		goto cleanup;
+	}
+
+	if (mode != VALIDATE_ANSWER_NEXT) {
+		val->unsupported_algorithm = 0;
+		val->unsupported_digest = 0;
+	}
+
+	while (result == ISC_R_SUCCESS) {
+		dns_rdata_reset(&val->rdata);
+
+		dns_rdataset_current(val->sigrdataset, &val->rdata);
+		if (val->siginfo == NULL) {
+			val->siginfo = isc_mem_get(val->view->mctx,
+						   sizeof(*val->siginfo));
+		}
+		result = dns_rdata_tostruct(&val->rdata, val->siginfo);
+		if (result != ISC_R_SUCCESS) {
+			return result;
+		}
+
+		/*
+		 * At this point we could check that the signature algorithm
+		 * was known and "sufficiently good".
+		 */
+		if (!dns_resolver_algorithm_supported(
+			    val->view->resolver,
+			    dns_name(&val->siginfo->signer),
+			    val->siginfo->algorithm, val->siginfo->signature,
+			    val->siginfo->siglen))
+		{
+			if (val->unsupported_algorithm == 0) {
+				val->unsupported_algorithm =
+					val->siginfo->algorithm;
+				/*
+				 * XXXMPA save PRIVATEOID/PRIVATEDNS identifier
+				 * here
+				 */
+			}
+			goto next_signature;
+		}
+
+		if (resume) {
+			/*
+			 * The DNSKEY query or subvalidation left its answer
+			 * in val->frdataset; only a secure DNSKEY RRset can
+			 * verify anything.
+			 */
+			if (dns_rdataset_isassociated(&val->frdataset) &&
+			    val->frdataset.type == dns_rdatatype_dnskey &&
+			    val->frdataset.trust >= dns_trust_secure)
+			{
+				val->keyset = &val->frdataset;
+			} else {
+				goto next_signature;
+			}
+		} else {
+			result = seek_dnskey(val);
+			switch (result) {
+			case ISC_R_SUCCESS:
+				break;
+			case DNS_R_CONTINUE:
+				goto next_signature;
+			case DNS_R_WAIT:
+			default:
+				return result;
+			}
+
+			/*
+			 * There isn't a secure DNSKEY for this signature so
+			 * move onto the next RRSIG.
+			 */
+			if (val->keyset == NULL ||
+			    !dns_rdataset_isassociated(val->keyset) ||
+			    val->keyset->trust < dns_trust_secure)
+			{
+				goto next_signature;
+			}
+		}
+
+		/*
+		 * Offload the key selection and the signature verification;
+		 * validate_answer_signing_done() carries on from there.
+		 */
+		INSIST(val->key == NULL);
+		return validate_work_enqueue(val, validate_signing_work,
+					     validate_answer_signing_done);
+
+	next_signature:
+		resume = false;
+		result = dns_rdataset_next(val->sigrdataset);
+	}
+
+cleanup:
+	/* Only signature-iteration results reach this point. */
 	if (result != ISC_R_NOMORE) {
 		validator_log(val, ISC_LOG_DEBUG(3),
 			      "failed to iterate signatures: %s",
 			      isc_result_totext(result));
-		validate_async_done(val, result);
-		return;
+		return result;
 	}
 
-	if (result != ISC_R_SUCCESS && result != DNS_R_WAIT) {
-		validate_extendederror(val);
-	}
+	validate_extendederror(val);
 
 	validator_log(val, ISC_LOG_INFO, "no valid signature found");
-	validate_async_done(val, val->result);
+	return val->answer_result;
 }
 
 static void
-resume_answer(void *arg) {
+validate_work_done(void *arg, isc_result_t result) {
 	dns_validator_t *val = arg;
+	isc_work_done_cb done_cb = val->offloaded_work.done_cb;
+	bool tombstoned = (val->offloaded_work.handle == NULL);
 
-	val->resume = true;
-	validate_answer_iter_start(val);
+	val->offloaded_work.done_cb = NULL;
+	val->offloaded_work.handle = NULL;
+
+	/* Crypto work items never suspend themselves. */
+	INSIST(result != DNS_R_WAIT);
+
+	if (tombstoned) {
+		/*
+		 * The work callback never ran; the cancel path owns the
+		 * unwind.
+		 */
+	} else if (CANCELING(val)) {
+		validator_cancel_finish(val);
+	} else {
+		done_cb(val, result);
+	}
+
+	dns_validator_detach(&val); /* validate_work_enqueue */
 }
 
 static void
-validate_answer(void *arg) {
+validate_work_cancel(void *arg) {
 	dns_validator_t *val = arg;
-	val->resume = false;
-	validate_answer_iter_start(val);
+
+	/*
+	 * The job was canceled while it was still queued, so unwind the
+	 * validation immediately. The tombstone completion keeps the work-owned
+	 * validator reference until it is safe to release the embedded work
+	 * state.
+	 */
+	validator_cancel_finish(val);
+
+	/* Release the reference taken for this prompt cancellation callback. */
+	dns_validator_detach(&val);
 }
 
 static isc_result_t
-validate_async_run(dns_validator_t *val, isc_job_cb cb) {
-	isc_async_run(val->loop, cb, val);
+validate_work_enqueue(dns_validator_t *val, isc_work_cb cb,
+		      isc_work_done_cb done_cb) {
+	REQUIRE(val->offloaded_work.handle == NULL);
+	REQUIRE(val->offloaded_work.done_cb == NULL);
+	REQUIRE(done_cb != NULL);
+
+	val->offloaded_work.done_cb = done_cb;
+
+	dns_validator_ref(val);
+	val->offloaded_work.handle = isc_work_enqueue(
+		val->loop, ISC_WORKLANE_FAST, cb, validate_work_done, val);
 	return DNS_R_WAIT;
 }
 
-static void
-helper_done(void *arg, isc_result_t result) {
-	dns_validator_t *val = arg;
-
-	if (result == ISC_R_CANCELED) {
-		/*
-		 * The job was tombstoned by dns_validator_cancel(), which has
-		 * already scheduled helper_cancel() to unwind the validation on
-		 * the loop.  That unwind may have freed the validator, so 'val'
-		 * is now a dangling pointer and must not be dereferenced.
-		 */
-		val = NULL;
-	}
-
-	/*
-	 * Nothing to do on either path: on success the offloaded callback has
-	 * already run on the worker and scheduled its continuation, which owns
-	 * the validator from here; on cancel helper_cancel() owns the unwind.
-	 */
-
-	UNUSED(val);
-
-	return;
-}
-
-static void
-helper_cancel(void *arg) {
-	dns_validator_t *val = arg;
-	/*
-	 * The job was canceled while it was still queued, so the offloaded
-	 * callback never ran.  Run it here on the loop instead: it sees the
-	 * canceling flag, skips the crypto, and unwinds the validation the
-	 * same way it would have after waiting its turn in the work queue.
-	 */
-	val->offloaded_work = NULL;
-	val->offloaded_cb(val);
+static bool
+needs_insecurity_proof(dns_validator_t *val, isc_result_t result) {
+	return result == DNS_R_NOVALIDSIG &&
+	       (val->attributes & VALATTR_TRIEDVERIFY) == 0;
 }
 
 static isc_result_t
-validate_work_enqueue(dns_validator_t *val, isc_work_cb cb) {
-	val->attributes |= VALATTR_OFFLOADED;
-	val->offloaded_cb = cb;
-	val->offloaded_work = isc_work_enqueue(val->loop, ISC_WORKLANE_FAST, cb,
-					       helper_done, val);
-	return DNS_R_WAIT;
-}
-
-static void
-validate_async_done(dns_validator_t *val, isc_result_t result) {
-	if (result == ISC_R_QUOTA) {
-		/*
-		 * Log the reason on the validator that actually hit the quota
-		 * (it set the attribute); a parent that merely inherits the
-		 * quota result from a sub-validation stays quiet.
-		 */
-		if (MAXVALIDATIONS(val)) {
-			validator_log(val, ISC_LOG_DEBUG(3),
-				      "maximum number of validations exceeded");
-		} else if (MAXVALIDATIONFAILS(val)) {
-			validator_log(val, ISC_LOG_DEBUG(3),
-				      "maximum number of validation failures "
-				      "exceeded");
-		}
-	}
-
-	if (result == DNS_R_NOVALIDSIG &&
-	    (val->attributes & VALATTR_TRIEDVERIFY) == 0)
-	{
-		isc_result_t saved_result = result;
+validate_result(dns_validator_t *val, isc_result_t result) {
+	if (needs_insecurity_proof(val, result)) {
 		validator_log(val, ISC_LOG_DEBUG(3),
 			      "falling back to insecurity proof");
 		result = proveunsecure(val, false, false, false);
 		if (result == DNS_R_NOTINSECURE) {
-			result = saved_result;
+			result = DNS_R_NOVALIDSIG;
 		}
 	}
 
-	if (result != DNS_R_WAIT) {
-		/* We are still continuing */
-		validator_done(val, result);
-		dns_validator_detach(&val);
-	}
+	return result;
 }
 
 /*%
@@ -2386,10 +2326,10 @@ check_signer(dns_validator_t *val, dns_rdata_t *keyrdata, uint16_t keyid,
  * 				continue the zone key validation.
  */
 static isc_result_t
-get_dsset(dns_validator_t *val, dns_linkedname_t *tname, isc_result_t *resp) {
+get_dsset(dns_validator_t *val, isc_result_t *resp) {
 	isc_result_t result;
 
-	result = view_find(val, dns_name(tname), dns_rdatatype_ds);
+	result = view_find(val, dns_name(val->name), dns_rdatatype_ds);
 	switch (result) {
 	case ISC_R_SUCCESS:
 		/*
@@ -2402,14 +2342,11 @@ get_dsset(dns_validator_t *val, dns_linkedname_t *tname, isc_result_t *resp) {
 			/*
 			 * ... which is signed but not yet validated.
 			 */
-			result = create_validator(
-				val, tname, dns_rdatatype_ds, &val->frdataset,
-				&val->fsigrdataset, validator_callback_ds,
-				"get_dsset");
-			*resp = DNS_R_WAIT;
-			if (result != ISC_R_SUCCESS) {
-				*resp = result;
-			}
+			*resp = create_validator(
+				val, val->name, dns_rdatatype_ds,
+				&val->frdataset, &val->fsigrdataset,
+				validator_callback_ds);
+
 			return ISC_R_COMPLETE;
 		}
 		break;
@@ -2418,12 +2355,8 @@ get_dsset(dns_validator_t *val, dns_linkedname_t *tname, isc_result_t *resp) {
 		/*
 		 * We don't have the DS.  Find it.
 		 */
-		result = create_ds_fetch(val, tname, fetch_callback_ds,
-					 "validate_dnskey");
-		*resp = DNS_R_WAIT;
-		if (result != ISC_R_SUCCESS) {
-			*resp = result;
-		}
+		*resp = create_ds_fetch(val, val->name);
+
 		return ISC_R_COMPLETE;
 
 	case DNS_R_NCACHENXDOMAIN:
@@ -2449,43 +2382,6 @@ get_dsset(dns_validator_t *val, dns_linkedname_t *tname, isc_result_t *resp) {
 	}
 
 	return DNS_R_CONTINUE;
-}
-
-static void
-validate_dnskey_dsset_done(dns_validator_t *val, isc_result_t result) {
-	switch (result) {
-	case ISC_R_CANCELED:
-	case ISC_R_SHUTTINGDOWN:
-	case ISC_R_QUOTA:
-		/* Abort, abort, abort! */
-		break;
-	case ISC_R_SUCCESS:
-		marksecure(val, "validate_dnskey (DS)");
-		break;
-	case ISC_R_NOMORE:
-		if (val->unsupported_algorithm != 0 ||
-		    val->unsupported_digest != 0)
-		{
-			validator_log(val, ISC_LOG_DEBUG(3),
-				      "no supported algorithm/digest (DS)");
-			result = markanswer(val, "validate_dnskey (3)");
-			validate_extendederror(val);
-			break;
-		}
-		FALLTHROUGH;
-	default:
-		validator_log(val, ISC_LOG_INFO,
-			      "no valid signature found (DS)");
-		result = DNS_R_NOVALIDSIG;
-		break;
-	}
-
-	if (val->dsset == &val->fdsset) {
-		val->dsset = NULL;
-		dns_rdataset_disassociate(&val->fdsset);
-	}
-
-	validate_async_done(val, result);
 }
 
 static isc_result_t
@@ -2626,11 +2522,9 @@ validate_dnskey_dsset(dns_validator_t *val) {
 	result = check_signer(val, &keyrdata, ds.key_tag, ds.algorithm);
 	switch (result) {
 	case ISC_R_SUCCESS:
-		break;
 	case ISC_R_CANCELED:
 	case ISC_R_SHUTTINGDOWN:
 	case ISC_R_QUOTA:
-		/* Abort, abort, abort */
 		return result;
 	default:
 		validator_log(val, ISC_LOG_DEBUG(3),
@@ -2638,40 +2532,62 @@ validate_dnskey_dsset(dns_validator_t *val) {
 
 		return DNS_R_NOVALIDSIG;
 	}
-
-	return ISC_R_SUCCESS;
 }
 
-static void
-validate_dnskey_dsset_next_done(void *arg);
-
+/*%
+ * Attempt to verify the DNSKEY RRset against each DS record until one
+ * validates or the DS set is exhausted.
+ *
+ * Runs on a worker thread: everything here operates on validator-owned
+ * memory only (the DS and DNSKEY rdatasets, the RRSIG rdataset clone and
+ * the validation counters).  It must not consult the view, the cache or
+ * the key table -- their locks are contended by the query path on the
+ * loops.
+ */
 static isc_result_t
-validate_dnskey_dsset_next(void *arg) {
+validate_dnskey_dsset_work(void *arg) {
 	dns_validator_t *val = arg;
+	isc_result_t result;
 
-	if (CANCELED(val) || CANCELING(val)) {
-		val->result = ISC_R_CANCELED;
-	} else {
-		val->result = dns_rdataset_next(val->dsset);
+	for (result = dns_rdataset_first(val->dsset); result == ISC_R_SUCCESS;
+	     result = dns_rdataset_next(val->dsset))
+	{
+		if (CANCELED(val) || CANCELING(val)) {
+			result = ISC_R_CANCELED;
+			break;
+		}
+
+		result = validate_dnskey_dsset(val);
+
+		/*
+		 * A DS that matched no DNSKEY, or matched one that did not
+		 * sign the RRset (for example a standby KSK), is not a
+		 * validation failure: mismatched DS records are already
+		 * charged against the quota in validate_dnskey_dsset() and
+		 * signature failures inside verify().  Continue until we
+		 * have success or no more data.
+		 */
+		if (result == ISC_R_SUCCESS || result == ISC_R_CANCELED ||
+		    result == ISC_R_SHUTTINGDOWN || result == ISC_R_QUOTA)
+		{
+			break;
+		}
 	}
 
-	if (val->result == ISC_R_SUCCESS) {
-		/* continue async run */
-		val->result = validate_dnskey_dsset(val);
-	}
-
-	return validate_async_run(val, validate_dnskey_dsset_next_done);
+	return result;
 }
 
+/*%
+ * The DS-set verification work item has finished; conclude the DNSKEY
+ * validation on the loop.
+ */
 static void
-validate_dnskey_dsset_next_done(void *arg) {
+validate_dnskey_done(void *arg, isc_result_t result) {
 	dns_validator_t *val = arg;
-	isc_result_t result = val->result;
 
-	val->attributes &= ~VALATTR_OFFLOADED;
-	if (CANCELING(val)) {
-		validator_cancel_finish(val);
-		result = ISC_R_CANCELED;
+	if (val->validation_attempts != 0) {
+		val->unsupported_algorithm = 0;
+		val->unsupported_digest = 0;
 	}
 
 	switch (result) {
@@ -2681,49 +2597,37 @@ validate_dnskey_dsset_next_done(void *arg) {
 		/* Abort, abort, abort! */
 		break;
 	case ISC_R_SUCCESS:
-	case ISC_R_NOMORE:
+		marksecure(val, "validate_dnskey (DS)");
 		break;
+	case ISC_R_NOMORE:
+		if (val->unsupported_algorithm != 0 ||
+		    val->unsupported_digest != 0)
+		{
+			validator_log(val, ISC_LOG_DEBUG(3),
+				      "no supported algorithm/digest (DS)");
+			result = markanswer(val, "validate_dnskey (3)");
+			validate_extendederror(val);
+			break;
+		}
+		FALLTHROUGH;
 	default:
-		/*
-		 * A DS that matched no DNSKEY, or matched one that did not
-		 * sign the RRset (for example a standby KSK), is not a
-		 * validation failure: mismatched DS records are already
-		 * charged against the quota in validate_dnskey_dsset() and
-		 * signature failures inside verify().  Continue until we
-		 * have success or no more data.
-		 */
-		(void)validate_work_enqueue(val, validate_dnskey_dsset_next);
-		return;
+		validator_log(val, ISC_LOG_INFO,
+			      "no valid signature found (DS)");
+		result = DNS_R_NOVALIDSIG;
+		break;
 	}
 
-	if (val->validation_attempts != 0) {
-		val->unsupported_algorithm = 0;
-		val->unsupported_digest = 0;
+	if (val->dsset == &val->fdsset) {
+		val->dsset = NULL;
+		dns_rdataset_disassociate(&val->fdsset);
 	}
 
-	validate_dnskey_dsset_done(val, result);
-	return;
+	result = validate_result(val, result);
+	validator_done(val, result);
 }
 
-static void
-validate_dnskey_dsset_first(dns_validator_t *val) {
-	if (CANCELED(val) || CANCELING(val)) {
-		val->result = ISC_R_CANCELED;
-	} else {
-		val->result = dns_rdataset_first(val->dsset);
-	}
-
-	if (val->result == ISC_R_SUCCESS) {
-		/* continue async run */
-		val->result = validate_dnskey_dsset(val);
-	}
-
-	(void)validate_async_run(val, validate_dnskey_dsset_next_done);
-}
-
-static void
-validate_dnskey(void *arg) {
-	dns_validator_t *val = arg;
+static isc_result_t
+validate_dnskey(dns_validator_t *val) {
 	isc_result_t result = ISC_R_SUCCESS;
 	dns_keynode_t *keynode = NULL;
 	dns_rdata_ds_t ds;
@@ -2771,7 +2675,7 @@ validate_dnskey(void *arg) {
 		/*
 		 * Look up the DS RRset for this name.
 		 */
-		result = get_dsset(val, val->name, &tresult);
+		result = get_dsset(val, &tresult);
 		if (result == ISC_R_COMPLETE) {
 			result = tresult;
 			goto cleanup;
@@ -2787,14 +2691,6 @@ validate_dnskey(void *arg) {
 		result = markanswer(val, "validate_dnskey (2)");
 		goto cleanup;
 	}
-
-	/*
-	 * Look through the DS record and find the keys that can sign the
-	 * key set and the matching signature.  For each such key, attempt
-	 * verification.
-	 */
-	val->unsupported_algorithm = 0;
-	val->unsupported_digest = 0;
 
 	/*
 	 * If DNS_DSDIGEST_SHA256 or DNS_DSDIGEST_SHA384 is present we
@@ -2833,15 +2729,28 @@ validate_dnskey(void *arg) {
 		}
 	}
 
-	validate_dnskey_dsset_first(val);
-	return;
+	/*
+	 * Look through the DS record and find the keys that can sign the
+	 * key set and the matching signature.  For each such key, attempt
+	 * verification.
+	 */
+	val->unsupported_algorithm = 0;
+	val->unsupported_digest = 0;
+
+	/*
+	 * Offload the DS-set verification; validate_dnskey_done() concludes
+	 * the DNSKEY validation from there.
+	 */
+	return validate_work_enqueue(val, validate_dnskey_dsset_work,
+				     validate_dnskey_done);
 
 cleanup:
 	if (val->dsset == &val->fdsset) {
 		val->dsset = NULL;
 		dns_rdataset_disassociate(&val->fdsset);
 	}
-	validate_async_done(val, result);
+
+	return result;
 }
 
 /*%
@@ -3295,11 +3204,10 @@ validate_neg_rrset(dns_validator_t *val, dns_linkedname_t *name,
 	}
 
 	val->nxset = rdataset;
-	RETERR(create_validator(val, name, rdataset->type, rdataset,
-				sigrdataset, validator_callback_nsec,
-				"validate_neg_rrset"));
 	val->authcount++;
-	return DNS_R_WAIT;
+
+	return create_validator(val, name, rdataset->type, rdataset,
+				sigrdataset, validator_callback_nsec);
 }
 
 /*%
@@ -3674,9 +3582,11 @@ seek_ds(dns_validator_t *val, isc_result_t *resp) {
 			       dns_name(tname));
 	}
 
-	dns_name_format(tname, namebuf, sizeof(namebuf));
-	validator_log(val, ISC_LOG_DEBUG(3), "checking existence of DS at '%s'",
-		      namebuf);
+	if (isc_log_wouldlog(ISC_LOG_DEBUG(3))) {
+		dns_name_format(tname, namebuf, sizeof(namebuf));
+		validator_log(val, ISC_LOG_DEBUG(3),
+			      "checking existence of DS at '%s'", namebuf);
+	}
 
 	result = view_find(val, dns_name(tname), dns_rdatatype_ds);
 	switch (result) {
@@ -3706,17 +3616,9 @@ seek_ds(dns_validator_t *val, isc_result_t *resp) {
 					 * We don't know anything about the
 					 * DNSKEY.  Find it.
 					 */
-					*resp = DNS_R_WAIT;
-					result = create_fetch(
-						val, dns_name(tname),
-						dns_rdatatype_dnskey, NULL,
-						NULL, fetch_callback_dnskey,
-						"seek_ds");
-					if (result != ISC_R_SUCCESS) {
-						*resp = result;
-					}
+					*resp = create_dnskey_fetch(
+						val, dns_name(tname));
 					return ISC_R_COMPLETE;
-					break;
 				default:
 					validator_log(val, ISC_LOG_DEBUG(3),
 						      "no DNSKEY found (%s/DS)",
@@ -3741,13 +3643,9 @@ seek_ds(dns_validator_t *val, isc_result_t *resp) {
 		/*
 		 * Otherwise, try to validate it now.
 		 */
-		result = create_validator(val, tname, dns_rdatatype_ds,
-					  &val->frdataset, &val->fsigrdataset,
-					  validator_callback_ds, "seek_ds");
-		*resp = DNS_R_WAIT;
-		if (result != ISC_R_SUCCESS) {
-			*resp = result;
-		}
+		*resp = create_validator(val, tname, dns_rdatatype_ds,
+					 &val->frdataset, &val->fsigrdataset,
+					 validator_callback_ds);
 
 		return ISC_R_COMPLETE;
 
@@ -3755,12 +3653,8 @@ seek_ds(dns_validator_t *val, isc_result_t *resp) {
 		/*
 		 * We don't know anything about the DS.  Find it.
 		 */
-		*resp = DNS_R_WAIT;
-		result = create_ds_fetch(val, tname, fetch_callback_ds,
-					 "seek_ds");
-		if (result != ISC_R_SUCCESS) {
-			*resp = result;
-		}
+		*resp = create_ds_fetch(val, tname);
+
 		return ISC_R_COMPLETE;
 
 	case DNS_R_NXRRSET:
@@ -3775,14 +3669,10 @@ seek_ds(dns_validator_t *val, isc_result_t *resp) {
 		if (DNS_TRUST_PENDING(val->frdataset.trust) ||
 		    DNS_TRUST_ANSWER(val->frdataset.trust))
 		{
-			result = create_validator(
+			*resp = create_validator(
 				val, tname, dns_rdatatype_ds, &val->frdataset,
-				&val->fsigrdataset, validator_callback_ds,
-				"seek_ds");
-			*resp = DNS_R_WAIT;
-			if (result != ISC_R_SUCCESS) {
-				*resp = result;
-			}
+				&val->fsigrdataset, validator_callback_ds);
+
 			return ISC_R_COMPLETE;
 		}
 
@@ -3860,14 +3750,10 @@ seek_ds(dns_validator_t *val, isc_result_t *resp) {
 			 * namespace has switched from insecure to
 			 * should be secure.
 			 */
-			*resp = DNS_R_WAIT;
-			result = create_validator(
+			*resp = create_validator(
 				val, tname, dns_rdatatype_ds, &val->frdataset,
-				&val->fsigrdataset, validator_callback_ds,
-				"seek_ds");
-			if (result != ISC_R_SUCCESS) {
-				*resp = result;
-			}
+				&val->fsigrdataset, validator_callback_ds);
+
 			return ISC_R_COMPLETE;
 		} else if (val->frdataset.trust < dns_trust_secure) {
 			/*
@@ -3890,14 +3776,11 @@ seek_ds(dns_validator_t *val, isc_result_t *resp) {
 		if (DNS_TRUST_PENDING(val->frdataset.trust) ||
 		    DNS_TRUST_ANSWER(val->frdataset.trust))
 		{
-			result = create_validator(
+			*resp = create_validator(
 				val, tname, dns_rdatatype_cname,
 				&val->frdataset, &val->fsigrdataset,
-				validator_callback_cname, "seek_ds (cname)");
-			*resp = DNS_R_WAIT;
-			if (result != ISC_R_SUCCESS) {
-				*resp = result;
-			}
+				validator_callback_cname);
+
 			return ISC_R_COMPLETE;
 		}
 
@@ -4009,14 +3892,8 @@ proveunsecure(dns_validator_t *val, bool have_ds, bool have_dnskey,
 					 * We don't know anything about the
 					 * DNSKEY.  Find it.
 					 */
-					result = create_fetch(
-						val, fname,
-						dns_rdatatype_dnskey, NULL,
-						NULL, fetch_callback_dnskey,
-						"seek_ds");
-					if (result == ISC_R_SUCCESS) {
-						result = DNS_R_WAIT;
-					}
+					result = create_dnskey_fetch(val,
+								     fname);
 					goto out;
 				default:
 					validator_log(val, ISC_LOG_DEBUG(3),
@@ -4085,7 +3962,7 @@ out:
  * Note an answer that appears to be a secure positive answer may actually
  * be an unsecure positive answer.
  */
-static void
+static isc_result_t
 validator_start(void *arg) {
 	dns_validator_t *val = (dns_validator_t *)arg;
 	isc_result_t result = ISC_R_FAILURE;
@@ -4112,10 +3989,10 @@ validator_start(void *arg) {
 		case ISC_R_QUOTA:
 			goto cleanup;
 		case ISC_R_SUCCESS:
-			result = validate_async_run(val, validate_dnskey);
+			result = validate_dnskey(val);
 			break;
 		case DNS_R_NOKEYMATCH:
-			result = validate_async_run(val, validate_answer);
+			result = validate_answer(val, VALIDATE_ANSWER_START);
 			break;
 		default:
 			UNREACHABLE();
@@ -4172,17 +4049,37 @@ validator_start(void *arg) {
 	}
 
 cleanup:
-	validate_async_done(val, result);
+	return validate_result(val, result);
+}
+
+/*%
+ * Loop job that starts a validation: runs the state machine on the loop
+ * until it completes or suspends for a fetch, a subvalidation, or an
+ * offloaded verification.
+ */
+static void
+validator_start_job(void *arg) {
+	dns_validator_t *val = (dns_validator_t *)arg;
+	isc_result_t result;
+
+	if (CANCELED(val) || CANCELING(val)) {
+		result = ISC_R_CANCELED;
+	} else {
+		result = validator_start(val);
+	}
+
+	validator_done(val, result);
+	dns_validator_detach(&val); /* validator_start_job */
 }
 
 isc_result_t
 dns_validator_create(dns_view_t *view, dns_linkedname_t *name,
 		     dns_rdatatype_t type, dns_rdataset_t *rdataset,
 		     dns_rdataset_t *sigrdataset, dns_message_t *message,
-		     unsigned int options, isc_loop_t *loop, isc_job_cb cb,
-		     void *arg, isc_counter_t *nvalidations,
-		     isc_counter_t *nfails, isc_counter_t *qc,
-		     isc_counter_t *gqc, fetchctx_t *parent,
+		     unsigned int options, isc_loop_t *loop,
+		     isc_work_done_cb cb, void *arg,
+		     isc_counter_t *nvalidations, isc_counter_t *nfails,
+		     isc_counter_t *qc, isc_counter_t *gqc, fetchctx_t *parent,
 		     dns_edectx_t *edectx, dns_validator_t **validatorp) {
 	dns_validator_t *val = NULL;
 	dns_keytable_t *kt = NULL;
@@ -4198,7 +4095,6 @@ dns_validator_create(dns_view_t *view, dns_linkedname_t *name,
 	val = isc_mem_get(view->mctx, sizeof(*val));
 	*val = (dns_validator_t){
 		.tid = isc_tid(),
-		.result = DNS_R_NOVALIDSIG,
 		.rdataset = rdataset,
 		.sigrdataset = sigrdataset,
 		.name = name,
@@ -4250,7 +4146,7 @@ dns_validator_create(dns_view_t *view, dns_linkedname_t *name,
 
 	if ((options & DNS_VALIDATOR_DEFER) == 0) {
 		dns_validator_ref(val);
-		(void)validate_async_run(val, validator_start);
+		isc_async_run(val->loop, validator_start_job, val);
 	}
 
 	*validatorp = val;
@@ -4267,55 +4163,64 @@ dns_validator_send(dns_validator_t *val) {
 	val->options &= ~DNS_VALIDATOR_DEFER;
 
 	dns_validator_ref(val);
-	(void)validate_async_run(val, validator_start);
+	isc_async_run(val->loop, validator_start_job, val);
 }
 
 static void
-validator_cancel_finish(dns_validator_t *validator) {
-	validator_log(validator, ISC_LOG_DEBUG(3), "validator_cancel_finish");
+validator_cancel_finish(dns_validator_t *val) {
+	validator_log(val, ISC_LOG_DEBUG(3), "validator_cancel_finish");
 
-	if (CANCELING(validator) && !CANCELED(validator)) {
-		if (validator->fetch != NULL) {
-			dns_resolver_cancelfetch(validator->fetch);
+	if (CANCELING(val) && !CANCELED(val)) {
+		/*
+		 * Canceling a subvalidator can synchronously complete it.  Its
+		 * callback can then release every reference keeping the parent
+		 * alive, so pin the parent until cancellation has finished.
+		 */
+		dns_validator_ref(val);
+		val->attributes |= VALATTR_CANCELED;
+		if (val->fetch.handle != NULL) {
+			dns_resolver_cancelfetch(val->fetch.handle);
 		}
-		if (validator->subvalidator != NULL) {
-			dns_validator_cancel(validator->subvalidator);
+		if (val->subvalidator.handle != NULL) {
+			dns_validator_cancel(val->subvalidator.handle);
 		}
-		if (!COMPLETE(validator)) {
-			validator->options &= ~DNS_VALIDATOR_DEFER;
-			validator_done(validator, ISC_R_CANCELED);
+		if (!COMPLETE(val)) {
+			val->options &= ~DNS_VALIDATOR_DEFER;
+			validator_done(val, ISC_R_CANCELED);
 		}
-		validator->attributes |= VALATTR_CANCELED;
+		dns_validator_detach(&val);
 	}
 }
 
 void
-dns_validator_cancel(dns_validator_t *validator) {
-	REQUIRE(VALID_VALIDATOR(validator));
-	REQUIRE(validator->tid == isc_tid());
+dns_validator_cancel(dns_validator_t *val) {
+	REQUIRE(VALID_VALIDATOR(val));
+	REQUIRE(val->tid == isc_tid());
 
-	validator_log(validator, ISC_LOG_DEBUG(3), "dns_validator_cancel");
+	validator_log(val, ISC_LOG_DEBUG(3), "dns_validator_cancel");
 
-	atomic_store(&validator->canceling, true);
+	atomic_store(&val->canceling, true);
 
-	if (!OFFLOADED(validator)) {
-		validator_cancel_finish(validator);
-	} else if (validator->offloaded_work != NULL) {
+	if (val->offloaded_work.handle == NULL) {
+		validator_cancel_finish(val);
+	} else {
 		/*
 		 * Try to drop the offloaded job before its crypto runs.  If it
 		 * is still queued, isc_work_cancel() tombstones it so the
 		 * worker discards it without running the callback, and we
-		 * schedule helper_cancel() to unwind the validation on the loop
-		 * right away -- reclaiming the pinned response now instead of
-		 * waiting for the tombstone to reach the head of the work
-		 * queue.  If the job is already running, isc_work_cancel()
-		 * returns false and we leave the unwind to the worker, which
-		 * notices the canceling flag, skips the crypto, and finishes
-		 * through its continuation.
+		 * schedule validate_work_cancel() to unwind the validation on
+		 * the loop right away -- reclaiming the pinned response now
+		 * instead of waiting for the tombstone to reach the head of the
+		 * work queue.  If the job is already running, isc_work_cancel()
+		 * returns false and we leave the unwind to
+		 * validate_work_done(), which notices the canceling flag and
+		 * finishes the cancellation on the loop.
 		 */
-		if (isc_work_cancel(validator->offloaded_work)) {
-			isc_async_run(validator->loop, helper_cancel,
-				      validator);
+		if (isc_work_cancel(val->offloaded_work.handle)) {
+			val->offloaded_work.handle = NULL;
+
+			dns_validator_ref(val);
+			isc_async_run(val->loop, validate_work_cancel, val);
 		}
 	}
 }
@@ -4324,8 +4229,10 @@ static void
 destroy_validator(dns_validator_t *val) {
 	isc_mem_t *mctx = NULL;
 
-	REQUIRE(val->fetch == NULL);
-	REQUIRE(val->subvalidator == NULL);
+	REQUIRE(val->offloaded_work.handle == NULL);
+	REQUIRE(val->offloaded_work.done_cb == NULL);
+	REQUIRE(val->fetch.handle == NULL);
+	REQUIRE(val->subvalidator.handle == NULL);
 
 	val->magic = 0;
 	if (val->key != NULL) {

@@ -168,6 +168,15 @@ def test_positive_validation_nsec():
         isctest.check.adflag(res2)
 
 
+def test_valid_signature_after_invalid_signature(ns4):
+    with ns4.watch_log_from_here() as watcher:
+        msg = isctest.query.create("multiple-rrsig.example", "A")
+        res = isctest.query.tcp(msg, "10.53.0.4")
+        isctest.check.noerror(res)
+        isctest.check.adflag(res)
+        watcher.wait_for_line("verify failure: RRSIG failed to verify")
+
+
 def test_positive_validation_nsec3():
     # positive answer
     msg = isctest.query.create("a.nsec3.example", "A")

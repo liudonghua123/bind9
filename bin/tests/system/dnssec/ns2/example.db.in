@@ -14,6 +14,7 @@ ns3			A	10.53.0.3
 a			A	10.0.0.1
 b			A	10.0.0.2
 d			A	10.0.0.4
+multiple-rrsig		A	10.0.0.5
 
 ; Used for testing ANY queries
 foo			TXT	"testing"
