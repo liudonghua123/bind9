@@ -700,6 +700,26 @@ dns_view_addzone(dns_view_t *view, dns_zone_t *zone) {
 }
 
 isc_result_t
+dns_view_addzone_batch(dns_view_t *view, dns_zone_t **zones,
+		       unsigned int count) {
+	dns_zt_t *zonetable = NULL;
+	isc_result_t result = ISC_R_SHUTTINGDOWN;
+
+	REQUIRE(DNS_VIEW_VALID(view));
+	REQUIRE(!view->frozen);
+
+	rcu_read_lock();
+	zonetable = rcu_dereference(view->zonetable);
+	if (zonetable != NULL) {
+		dns_zt_mount_batch(zonetable, zones, count);
+		result = ISC_R_SUCCESS;
+	}
+	rcu_read_unlock();
+
+	return result;
+}
+
+isc_result_t
 dns_view_delzone(dns_view_t *view, dns_zone_t *zone) {
 	isc_result_t result;
 	dns_zt_t *zonetable = NULL;
