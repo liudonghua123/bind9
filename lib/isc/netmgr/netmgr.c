@@ -1589,6 +1589,7 @@ isc_nmhandle_localaddr(isc_nmhandle_t *handle) {
 
 	case isc_nm_proxystreamsocket:
 	case isc_nm_proxyudpsocket:
+	case isc_nm_quicsocket:
 		break;
 
 	default:
