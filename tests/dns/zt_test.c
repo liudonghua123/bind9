@@ -24,8 +24,10 @@
 #define UNIT_TESTING
 #include <cmocka.h>
 
+#include <isc/async.h>
 #include <isc/atomic.h>
 #include <isc/buffer.h>
+#include <isc/file.h>
 #include <isc/lib.h>
 #include <isc/loop.h>
 #include <isc/timer.h>
@@ -91,8 +93,8 @@ ISC_LOOP_TEST_IMPL(apply) {
 	isc_loopmgr_shutdown();
 }
 
-static isc_result_t
-load_done_last(void *uap) {
+static void
+load_done_last(void *uap, isc_result_t loadresult ISC_ATTR_UNUSED) {
 	dns_zone_t *zone = uap;
 	isc_result_t result;
 
@@ -111,12 +113,41 @@ load_done_last(void *uap) {
 	dns_view_detach(&view);
 
 	isc_loopmgr_shutdown();
-
-	return ISC_R_SUCCESS;
 }
 
-static isc_result_t
-load_done_new_only(void *uap) {
+static isc_result_t reload_result = ISC_R_FAILURE;
+static bool reload_pending = false;
+
+static void
+wait_reload(void *uap) {
+	dns_zone_t *zone = uap;
+
+	if (dns__zone_loadpending(zone)) {
+		usleep(1000);
+		isc_async_run(isc_loop(), wait_reload, zone);
+		return;
+	}
+
+	dns_zone_asyncload(zone, DNS_ZONELOAD_NEWONLY, load_done_last, zone);
+}
+
+static void
+load_done_reload(void *uap, isc_result_t loadresult) {
+	dns_zone_t *zone = uap;
+
+	/*
+	 * Recorded here and checked once the loop has finished (see
+	 * teardown_asyncload_zone), as a failed assertion in a loop
+	 * callback would leave the loop running.
+	 */
+	reload_result = loadresult;
+	reload_pending = dns__zone_loadpending(zone);
+
+	wait_reload(zone);
+}
+
+static void
+load_done_new_only(void *uap, isc_result_t loadresult ISC_ATTR_UNUSED) {
 	dns_zone_t *zone = uap;
 	isc_result_t result;
 
@@ -125,15 +156,16 @@ load_done_new_only(void *uap) {
 	assert_int_equal(result, ISC_R_SUCCESS);
 	dns_db_detach(&db);
 
-	dns_zone_asyncload(zone, true, load_done_last, zone);
-
-	return ISC_R_SUCCESS;
+	/* Reload the changed zone file for real */
+	dns_zone_asyncload(zone, 0, load_done_reload, zone);
 }
 
-static isc_result_t
-load_done_first(void *uap) {
+static void
+load_done_first(void *uap, isc_result_t loadresult) {
 	dns_zone_t *zone = uap;
 	isc_result_t result;
+
+	assert_int_equal(loadresult, ISC_R_SUCCESS);
 
 	/* The zone should now be loaded; test it */
 	result = dns_zone_getdb(zone, &db);
@@ -144,13 +176,49 @@ load_done_first(void *uap) {
 	 * Add something to zone file, reload zone with newonly - it should
 	 * not be reloaded.
 	 */
-	fprintf(zonefile, "\nb in b 1.2.3.4\n");
+	fprintf(zonefile, "\nb in a 1.2.3.4\n");
 	fflush(zonefile);
 	fclose(zonefile);
 
-	dns_zone_asyncload(zone, true, load_done_new_only, zone);
+	/*
+	 * The zone is only reloaded if the file is newer than the
+	 * zone's load time, which is the file's modification time at
+	 * the first load.  Both writes happen within a few
+	 * milliseconds, so on a kernel with coarse-grained file
+	 * timestamps they may share the same mtime; push the mtime
+	 * past the load time explicitly to keep the reload below
+	 * deterministic.
+	 */
+	isc_time_t loadtime;
+	isc_time_t filetime;
+	isc_interval_t second;
+	dns_zone_getloadtime(zone, &loadtime);
+	isc_interval_set(&second, 1, 0);
+	isc_time_add(&loadtime, &second, &filetime);
+	result = isc_file_settime("./zone.data", &filetime);
+	assert_int_equal(result, ISC_R_SUCCESS);
 
-	return ISC_R_SUCCESS;
+	dns_zone_asyncload(zone, DNS_ZONELOAD_NEWONLY, load_done_new_only,
+			   zone);
+}
+
+static int
+teardown_asyncload_zone(void **state) {
+	/*
+	 * Tear the managers down first: a failed assertion jumps out
+	 * of the teardown, and leaving the loop manager behind would
+	 * make the next test's setup abort instead of just failing.
+	 */
+	int ret = teardown_test(state);
+
+	/*
+	 * Without DNS_ZONELOAD_ASYNC the callback reports that the
+	 * reload has been started, not that it has finished.
+	 */
+	assert_int_equal(reload_result, DNS_R_CONTINUE);
+	assert_true(reload_pending);
+
+	return ret;
 }
 
 /* asynchronous zone load */
@@ -184,7 +252,7 @@ ISC_LOOP_TEST_IMPL(asyncload_zone) {
 	dns_zone_setfile(zone, "./zone.data", NULL, dns_masterformat_text,
 			 &dns_master_style_default);
 
-	dns_zone_asyncload(zone, false, load_done_first, zone);
+	dns_zone_asyncload(zone, 0, load_done_first, zone);
 }
 
 dns_zone_t *zone1 = NULL, *zone2 = NULL, *zone3 = NULL;
@@ -262,7 +330,7 @@ ISC_LOOP_TEST_IMPL(asyncload_zt) {
 
 ISC_TEST_LIST_START
 ISC_TEST_ENTRY_CUSTOM(apply, setup_managers, teardown_test)
-ISC_TEST_ENTRY_CUSTOM(asyncload_zone, setup_managers, teardown_test)
+ISC_TEST_ENTRY_CUSTOM(asyncload_zone, setup_managers, teardown_asyncload_zone)
 ISC_TEST_ENTRY_CUSTOM(asyncload_zt, setup_managers, teardown_test)
 ISC_TEST_LIST_END
 
