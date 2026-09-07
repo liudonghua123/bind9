@@ -337,6 +337,14 @@ struct fctxcount {
 	isc_stdtime_t logged;
 };
 
+typedef struct delegparam_fetch delegparam_fetch_t;
+typedef ISC_LIST(delegparam_fetch_t) delegparam_fetchlist_t;
+struct delegparam_fetch {
+	dns_fetch_t *fetch;
+	dns_rdataset_t rdataset; /* Unused, required by the createfetch API. */
+	ISC_LINK(delegparam_fetch_t) link;
+};
+
 struct fetchctx {
 	/*% Not locked. */
 	unsigned int magic;
@@ -521,6 +529,11 @@ struct fetchctx {
 	isc_counter_t *nvalidations;
 	isc_counter_t *nfails;
 	fetchctx_t *parent;
+
+	/*
+	 * Keep track of parallel pending fetches for include-delegparam.
+	 */
+	delegparam_fetchlist_t delegparamfetches;
 
 	struct cds_lfht_node ht_node;
 	struct rcu_head rcu_head;
@@ -714,6 +727,13 @@ add_bad(fetchctx_t *fctx, dns_message_t *rmessage, dns_adbaddrinfo_t *addrinfo,
 static void
 findnoqname(fetchctx_t *fctx, dns_message_t *message, dns_linkedname_t *name,
 	    dns_rdataset_t *rdataset, dns_rdataset_t *sigrdataset);
+static isc_result_t
+fctx_getaddresses(fetchctx_t *fctx);
+static isc_result_t
+fctx_getaddresses_fromdelegset(fetchctx_t *fctx, dns_delegset_t *delegset,
+			       isc_stdtime_t now, unsigned int stdoptions,
+			       size_t fetches_allowed, bool *need_alternatep,
+			       bool *all_spilledp, size_t *ns_processed);
 
 #define fctx_failure_detach(fctxp, result)                              \
 	REQUIRE(result != ISC_R_SUCCESS);                               \
@@ -974,6 +994,7 @@ typedef struct respctx {
 
 	dns_linkedname_t *apex_name; /* APEX name of the child zone */
 	dns_rdataset_t *ns_rdataset; /* NS rdataset */
+	dns_rdataset_t *deleg_rdataset;
 
 	dns_name_t *soa_name; /* SOA name in a negative answer */
 
@@ -1879,6 +1900,10 @@ fctx__done(fetchctx_t *fctx, isc_result_t result, const char *func,
 		dns_validator_cancel(validator);
 	}
 
+	ISC_LIST_FOREACH(fctx->delegparamfetches, dpfetch, link) {
+		dns_resolver_cancelfetch(dpfetch->fetch);
+	}
+
 	if (fctx->nsfetch != NULL) {
 		dns_resolver_cancelfetch(fctx->nsfetch);
 	}
@@ -2697,8 +2722,11 @@ resquery_send(resquery_t *query) {
 			}
 
 			query->ednsversion = version;
+
+			uint32_t extflags = DNS_MESSAGEEXTFLAG_DO |
+					    DNS_MESSAGEEXTFLAG_DE;
 			dns_message_ednsinit(fctx->qmessage, version, udpsize,
-					     DNS_MESSAGEEXTFLAG_DO, 0);
+					     extflags, 0);
 
 			if (reqnsid) {
 				dns_ednsopt_t option = {
@@ -3066,6 +3094,14 @@ fctx_finddone_fail(fetchctx_t *fctx) {
 	 * There are still running ADB finds and these can be more successful.
 	 */
 	if (!ISC_LIST_EMPTY(fctx->pending_finds)) {
+		return DNS_R_WAIT;
+	}
+
+	/*
+	 * There are still include-delegparam in-progress that can be
+	 * successful.
+	 */
+	if (!ISC_LIST_EMPTY(fctx->delegparamfetches)) {
 		return DNS_R_WAIT;
 	}
 
@@ -3627,9 +3663,9 @@ fctx_getaddresses_forwarders(fetchctx_t *fctx) {
 }
 
 static void
-fctx_getaddresses_addresses(fetchctx_t *fctx, isc_stdtime_t now,
-			    unsigned int options, bool *allspilledp,
-			    size_t *ns_processed) {
+fctx_getaddresses_addresses(fetchctx_t *fctx, dns_delegset_t *delegset,
+			    isc_stdtime_t now, unsigned int options,
+			    bool *allspilledp, size_t *ns_processed) {
 	dns_adbfindlist_t finds = ISC_LIST_INITIALIZER;
 	size_t max_delegation_servers = fctx->res->view->max_delegation_servers;
 
@@ -3637,7 +3673,7 @@ fctx_getaddresses_addresses(fetchctx_t *fctx, isc_stdtime_t now,
 		options |= DNS_ADBFIND_QUOTAEXEMPT;
 	}
 
-	ISC_LIST_FOREACH(fctx->delegset->delegs, deleg, link) {
+	ISC_LIST_FOREACH(delegset->delegs, deleg, link) {
 		dns_adbfind_t *find = NULL;
 		size_t maxfindlen = max_delegation_servers - *ns_processed;
 		size_t findlen = 0;
@@ -3688,15 +3724,15 @@ fctx_getaddresses_addresses(fetchctx_t *fctx, isc_stdtime_t now,
 }
 
 static void
-shufflenames(fetchctx_t *fctx, dns_deleg_type_t delegtypes,
-	     size_t fetches_allowed,
+shufflenames(fetchctx_t *fctx, dns_delegset_t *delegset,
+	     dns_deleg_type_t delegtypes, size_t fetches_allowed,
 	     dns_linkedname_t *names[MAX_DELEGATION_SERVERS],
 	     size_t *processed) {
 	size_t max = fctx->res->view->max_delegation_servers;
 
 	*processed = 0;
 
-	ISC_LIST_FOREACH(fctx->delegset->delegs, deleg, link) {
+	ISC_LIST_FOREACH(delegset->delegs, deleg, link) {
 		if ((deleg->type & delegtypes) == 0) {
 			continue;
 		}
@@ -3715,7 +3751,9 @@ shufflenames(fetchctx_t *fctx, dns_deleg_type_t delegtypes,
 	}
 
 shuffle:
-	if (*processed > 1 && *processed > fetches_allowed) {
+	if (*processed > 1 &&
+	    (fetches_allowed == SIZE_MAX || *processed > fetches_allowed))
+	{
 		/*
 		 * Skip the shuffle if:
 		 * - There's nothing to shuffle (no or one name);
@@ -3731,10 +3769,10 @@ shuffle:
 }
 
 static isc_result_t
-fctx_getaddresses_nameservers(fetchctx_t *fctx, isc_stdtime_t now,
-			      unsigned int stdoptions, size_t fetches_allowed,
-			      bool *need_alternatep, bool *all_spilledp,
-			      size_t *ns_processed) {
+fctx_getaddresses_nameservers(fetchctx_t *fctx, dns_delegset_t *delegset,
+			      isc_stdtime_t now, unsigned int stdoptions,
+			      size_t fetches_allowed, bool *need_alternatep,
+			      bool *all_spilledp, size_t *ns_processed) {
 	bool have_address = false;
 	size_t name_processed = 0;
 	static thread_local dns_linkedname_t
@@ -3751,7 +3789,8 @@ fctx_getaddresses_nameservers(fetchctx_t *fctx, isc_stdtime_t now,
 	 * If this is a DELEG-based delegation, each `deleg` represents a DELEG
 	 * RR and might have multiple server names.
 	 */
-	shufflenames(fctx, DNS_DELEGTYPE_DELEG_NAMES | DNS_DELEGTYPE_NS_NAMES,
+	shufflenames(fctx, delegset,
+		     DNS_DELEGTYPE_DELEG_NAMES | DNS_DELEGTYPE_NS_NAMES,
 		     fetches_allowed, nameservers, &name_processed);
 
 	for (size_t i = 0; i < name_processed; i++) {
@@ -3766,9 +3805,7 @@ fctx_getaddresses_nameservers(fetchctx_t *fctx, isc_stdtime_t now,
 			break;
 		}
 
-		if (fctx->delegset->staticstub &&
-		    dns_name_equal(ns, fctx->domain))
-		{
+		if (delegset->staticstub && dns_name_equal(ns, fctx->domain)) {
 			static_stub = DNS_ADBFIND_STATICSTUB;
 		}
 
@@ -3841,6 +3878,238 @@ fctx_getaddresses_alternate(fetchctx_t *fctx, isc_stdtime_t now,
 			ISC_LIST_APPEND(fctx->altaddrs, ai, publink);
 		}
 	}
+}
+
+static void
+clear_resp(dns_fetchresponse_t **respp) {
+	dns_fetchresponse_t *resp = *respp;
+
+	if (resp == NULL) {
+		return;
+	}
+
+	if (resp->node != NULL) {
+		dns_db_detachnode(&resp->node);
+	}
+	if (resp->cache != NULL) {
+		dns_db_detach(&resp->cache);
+	}
+	dns_rdataset_cleanup(resp->rdataset);
+	dns_rdataset_cleanup(resp->sigrdataset);
+
+	dns_resolver_freefresp(respp);
+}
+
+static void
+resume_delegparam(void *arg) {
+	dns_fetchresponse_t *resp = (dns_fetchresponse_t *)arg;
+	fetchctx_t *fctx = resp->arg;
+	bool waiting = false;
+	bool waitingothers = false;
+	isc_result_t rresult = resp->result;
+
+	REQUIRE(VALID_FCTX(fctx));
+	REQUIRE(fctx->tid == isc_tid());
+
+	FCTXTRACE("resume_delegparam");
+
+	LOCK(&fctx->lock);
+	waiting = !SHUTTINGDOWN(fctx) && ADDRWAIT(fctx);
+	waitingothers = fctx->pending_running > 0;
+	UNLOCK(&fctx->lock);
+
+	ISC_LIST_FOREACH(fctx->delegparamfetches, dpfetch, link) {
+		if (dpfetch->fetch == resp->fetch) {
+			ISC_LIST_UNLINK(fctx->delegparamfetches, dpfetch, link);
+			clear_resp(&resp);
+			dns_resolver_destroyfetch(&dpfetch->fetch);
+			dns_rdataset_cleanup(&dpfetch->rdataset);
+			isc_mem_put(fctx->mctx, dpfetch, sizeof(*dpfetch));
+			break;
+		}
+	}
+	waitingothers |= !ISC_LIST_EMPTY(fctx->delegparamfetches);
+
+	if (waiting) {
+		if (rresult == ISC_R_SUCCESS) {
+			FCTX_ATTR_CLR(fctx, FCTX_ATTR_ADDRWAIT);
+			fctx_try(fctx, true);
+		} else if (!waitingothers) {
+			/*
+			 * We don't know any referral and that was the latest
+			 * hope to get one. We have to fail the whole fetch.
+			 */
+			fctx_failure_unref(fctx, ISC_R_FAILURE);
+		}
+	}
+
+	fetchctx_detach(&fctx);
+}
+
+static void
+fctx_getparams(fetchctx_t *fctx, dns_delegset_t *delegset, isc_stdtime_t now,
+	       unsigned int stdoptions, size_t fetches_allowed,
+	       bool *need_alternatep, bool *all_spilledp,
+	       size_t *ns_processed) {
+	isc_result_t result = ISC_R_SUCCESS;
+	size_t name_processed = 0;
+	dns_linkedname_t *paramnames[MAX_DELEGATION_SERVERS];
+	size_t max = fctx->res->view->max_delegation_servers;
+
+	/*
+	 * Handle the include-delegparam=dpname case. If `dpname/DELEGPARAM` is
+	 * found in the local cache, convert it into a temporary
+	 * `dns_delegset_t` and recurse `fctx_getaddresses_fromdelegset()` with
+	 * the temporary delegset. This enable to fill the current fetchcontext
+	 * SLIST with the delegparam values (and potentially, create
+	 * sub-resolvers if it contains NS names or yet another delegparam).
+	 *
+	 * If `dpname/DELEGPARAM` is not found, then starts a sub-resolution
+	 * and, if the main fctx is still alive when it's done,	we try again,
+	 * this time, the SLIST will have the content of the DELEGPARAM (by
+	 * falling in the case above).
+	 *
+	 * Notes:
+	 *
+	 * - Contrary to `fctx_getaddresses_nameservers()`, `paramnames`
+	 *   can't be a `static thread_local` variable because of this flow can
+	 *   be re-entrant in case of chained include-delegparam. This is
+	 *   probably okay though: this is a slow path (because of the
+	 *   include_delegparam indirections) which potentially requires
+	 *   multiple fetches.
+	 *
+	 * - There is no fetch options here. The only options from the caller
+	 *   are ADB specifics and useless here. (And actually could be harmful,
+	 *   i.e. bitset clashes with DNS_FETCHOPT_* ones.)
+	 */
+
+	shufflenames(fctx, delegset, DNS_DELEGTYPE_DELEG_PARAMS, SIZE_MAX,
+		     paramnames, &name_processed);
+
+	for (size_t i = 0; i < name_processed; i++) {
+		dns_rdataset_t rdataset;
+		dns_fixedname_t fname;
+		dns_name_t *foundname = dns_fixedname_initname(&fname);
+
+		dns_rdataset_init(&rdataset);
+		result = dns_view_find(fctx->res->view, dns_name(paramnames[i]),
+				       dns_rdatatype_delegparam, now, 0,
+				       delegset->staticstub, NULL, foundname,
+				       &rdataset, NULL);
+
+		if (result != ISC_R_SUCCESS) {
+			dns_rdataset_cleanup(&rdataset);
+
+			delegparam_fetch_t *dpfetch =
+				isc_mem_get(fctx->mctx, sizeof(*dpfetch));
+
+			*dpfetch = (delegparam_fetch_t){
+				.rdataset = DNS_RDATASET_INIT,
+				.link = ISC_LINK_INITIALIZER
+			};
+
+			fetchctx_ref(fctx);
+			result = dns_resolver_createfetch(
+				fctx->res, dns_name(paramnames[i]),
+				dns_rdatatype_delegparam, NULL, NULL, NULL,
+				NULL, 0, fctx->options, 0, fctx->qc, fctx->gqc,
+				fctx, fctx->loop, resume_delegparam, fctx,
+				&fctx->edectx, &dpfetch->rdataset, NULL,
+				&dpfetch->fetch);
+
+			if (result == ISC_R_SUCCESS) {
+				ISC_LIST_APPEND(fctx->delegparamfetches,
+						dpfetch, link);
+			} else {
+				fetchctx_unref(fctx);
+				isc_mem_put(fctx->mctx, dpfetch,
+					    sizeof(*dpfetch));
+			}
+
+			if (++(*ns_processed) >= max) {
+				break;
+			}
+		} else {
+			dns_delegset_t *tdelegset = NULL;
+
+			dns_delegset_fromrdataset(fctx->res->view->deleg,
+						  &rdataset, max, &tdelegset);
+			dns_rdataset_cleanup(&rdataset);
+
+			result = fctx_getaddresses_fromdelegset(
+				fctx, tdelegset, now, stdoptions,
+				fetches_allowed, need_alternatep, all_spilledp,
+				ns_processed);
+			dns_delegset_detach(&tdelegset);
+
+			if (result != ISC_R_SUCCESS || *ns_processed >= max) {
+				break;
+			}
+		}
+	}
+}
+
+static isc_result_t
+fctx_getaddresses_fromdelegset(fetchctx_t *fctx, dns_delegset_t *delegset,
+			       isc_stdtime_t now, unsigned int stdoptions,
+			       size_t fetches_allowed, bool *need_alternatep,
+			       bool *all_spilledp, size_t *ns_processed) {
+	isc_result_t result;
+
+	/*
+	 * Defense in-depth, but this should never happen.
+	 */
+	if (delegset == NULL) {
+		return ISC_R_FAILURE;
+	}
+
+	/*
+	 * A dns_delegset_t can only have either
+	 *
+	 * - addresses (either from DELEG-based delegation with only addresses,
+	 *   or NS-based delegation with glues)
+	 * - name servers to lookup (either from DELEG-based delegation with
+	 *   only name servers, or NS-based delegation without glues)
+	 * - include-delegparam (from DELEG-based delegation only -- NYI).
+	 *
+	 * So let's try in this order. If nothing's found, then we can attempt
+	 * alternates.
+	 *
+	 * Either way, the maximum number of nameserver names and addresses used
+	 * for this resolution is at most `max_delegation_servers`. This is why
+	 * `ns_processed` is shared with `fctx_getaddresses_addresses` and
+	 * `fctx_getaddresses_nameservers`.
+	 * */
+
+	fctx_getaddresses_addresses(fctx, delegset, now, stdoptions,
+				    all_spilledp, ns_processed);
+
+	fetches_allowed = fctx_getaddresses_allowed(fctx);
+
+	result = fctx_getaddresses_nameservers(fctx, delegset, now, stdoptions,
+					       fetches_allowed, need_alternatep,
+					       all_spilledp, ns_processed);
+	if (result == DNS_R_CONTINUE && fetches_allowed == 0) {
+		/*
+		 * We have no addresses and we haven't allowed any
+		 * fetches to be started.  Allow one extra fetch and try
+		 * again.
+		 */
+		(void)fctx_getaddresses_nameservers(
+			fctx, delegset, now, stdoptions, 1, need_alternatep,
+			all_spilledp, ns_processed);
+	}
+
+	/*
+	 * TODO: There is currently no limit to the number of requests to fetch
+	 * the DELEGPARAM records (except the global processed count). We might
+	 * want to use `fetches_allowed` and a similar mechanism than
+	 * `fctx->pending_running` count to limit it.
+	 */
+	fctx_getparams(fctx, delegset, now, stdoptions, fetches_allowed,
+		       need_alternatep, all_spilledp, ns_processed);
+
+	return result;
 }
 
 static isc_result_t
@@ -3944,43 +4213,11 @@ fctx_getaddresses(fetchctx_t *fctx) {
 	INSIST(ISC_LIST_EMPTY(fctx->altfinds));
 
 	/*
-	 * A dns_delegset_t can only have either
-	 *
-	 * - addresses (either from DELEG-based delegation with only addresses,
-	 *   or NS-based delegation with glues)
-	 * - name servers to lookup (either from DELEG-based delegation with
-	 *   only name servers, or NS-based delegation without glues)
-	 * - include-delegparam (from DELEG-based delegation only -- NYI).
-	 *
-	 * So let's try in this order. If nothing's found, then we can attempt
-	 * alternates.
-	 *
-	 * Either way, the maximum number of nameserver names and addresses used
-	 * for this resolution is at most `max_delegation_servers`. This is why
-	 * `ns_processed` is shared with `fctx_getaddresses_addresses` and
-	 * `fctx_getaddresses_nameservers`.
-	 * */
-
-	if (fctx->delegset != NULL) {
-		fctx_getaddresses_addresses(fctx, now, stdoptions, &all_spilled,
-					    &ns_processed);
-
-		fetches_allowed = fctx_getaddresses_allowed(fctx);
-
-		result = fctx_getaddresses_nameservers(
-			fctx, now, stdoptions, fetches_allowed, &need_alternate,
-			&all_spilled, &ns_processed);
-		if (result == DNS_R_CONTINUE && fetches_allowed == 0) {
-			/*
-			 * We have no addresses and we haven't allowed any
-			 * fetches to be started.  Allow one extra fetch and try
-			 * again.
-			 */
-			(void)fctx_getaddresses_nameservers(
-				fctx, now, stdoptions, 1, &need_alternate,
-				&all_spilled, &ns_processed);
-		}
-	}
+	 * Building the SLIST based on the delegset.
+	 */
+	(void)fctx_getaddresses_fromdelegset(
+		fctx, fctx->delegset, now, stdoptions, fetches_allowed,
+		&need_alternate, &all_spilled, &ns_processed);
 
 	/*
 	 * Don't start alternate fetch if we just started one above.
@@ -4015,11 +4252,12 @@ out:
 	/*
 	 * We've got no addresses.
 	 */
-	if (fctx->pending_running > 0) {
+	if (fctx->pending_running > 0 ||
+	    !ISC_LIST_EMPTY(fctx->delegparamfetches))
+	{
 		/*
-		 * We're fetching the addresses, but don't have
-		 * any yet.   Tell the caller to wait for an
-		 * answer.
+		 * We're fetching the addresses/DELEGPARAM, but don't have
+		 * any yet. Tell the caller to wait for an answer.
 		 */
 		return DNS_R_WAIT;
 	}
@@ -4500,26 +4738,6 @@ done:
 	if (result != ISC_R_SUCCESS) {
 		fctx_failure_detach(&fctx, result);
 	}
-}
-
-static void
-clear_resp(dns_fetchresponse_t **respp) {
-	dns_fetchresponse_t *resp = *respp;
-
-	if (resp == NULL) {
-		return;
-	}
-
-	if (resp->node != NULL) {
-		dns_db_detachnode(&resp->node);
-	}
-	if (resp->cache != NULL) {
-		dns_db_detach(&resp->cache);
-	}
-	dns_rdataset_cleanup(resp->rdataset);
-	dns_rdataset_cleanup(resp->sigrdataset);
-
-	dns_resolver_freefresp(respp);
 }
 
 static void
@@ -6858,10 +7076,6 @@ cache_delegglue6(fetchctx_t *fctx, dns_message_t *message,
 /*
  * Cache the parent-side NS RRset in a delegation.
  *
- * Currently the resolver doesn't support DELEG, but when it does, this
- * code will need to bail out if there is already a delegset from DELEG
- * RRset in this zonecut. (See DELEG draft 5.1.3.)
- *
  * Maybe the simplest way to enforce it could be to pass a boolean flag
  * `nooverride` to `dns_deleg_writeset()` so it simply detaches the
  * `delegset` if there is already a `delegset` at this zonecut in the DB.
@@ -6969,6 +7183,29 @@ cache_delegns(fetchctx_t *fctx, const dns_name_t *name, dns_rdataset_t *nsset,
 		result = ISC_R_FAILURE;
 	} else {
 		result = dns_delegset_insert(delegdb, name, ttl, delegset);
+	}
+	dns_delegset_detach(&delegset);
+
+	return result;
+}
+
+static isc_result_t
+cache_deleg(respctx_t *rctx) {
+	isc_result_t result = ISC_R_SUCCESS;
+	fetchctx_t *fctx = rctx->fctx;
+	dns_delegdb_t *delegdb = fctx->res->view->deleg;
+	dns_delegset_t *delegset = NULL;
+	dns_ttl_t ttl = rctx->deleg_rdataset->ttl;
+	dns_view_t *view = fctx->res->view;
+	size_t max_servers = view->max_delegation_servers;
+
+	FCTXTRACE("cache_deleg");
+
+	dns_delegset_fromrdataset(view->deleg, rctx->deleg_rdataset,
+				  max_servers, &delegset);
+	if (!ISC_LIST_EMPTY(delegset->delegs)) {
+		result = dns_delegset_insert(delegdb, dns_name(rctx->apex_name),
+					     ttl, delegset);
 	}
 	dns_delegset_detach(&delegset);
 
@@ -9186,6 +9423,46 @@ rctx_answer_none(respctx_t *rctx) {
 	return ISC_R_SUCCESS;
 }
 
+static isc_result_t
+authority_deleg_ns(respctx_t *rctx, dns_linkedname_t *zonecut,
+		   dns_rdataset_t *rdataset, dns_rdatatype_t type) {
+	fetchctx_t *fctx = rctx->fctx;
+
+	if (name_external(dns_name(zonecut), type, rctx)) {
+		/*
+		 * The RR is ignored.
+		 */
+		return ISC_R_SUCCESS;
+	}
+
+	/*
+	 * Only one set of NS and DELEG is allowed.
+	 */
+	if (rctx->apex_name != NULL && zonecut != rctx->apex_name) {
+		log_formerr(fctx, "multiple NS/DELEG RRsets in "
+				  "authority section");
+		rctx->result = DNS_R_FORMERR;
+		return ISC_R_COMPLETE;
+	}
+
+	switch (type) {
+	case dns_rdatatype_ns:
+		INSIST(rctx->ns_rdataset == NULL);
+		rctx->ns_rdataset = rdataset;
+		rctx->apex_name = zonecut;
+		break;
+	case dns_rdatatype_deleg:
+		INSIST(rctx->deleg_rdataset == NULL);
+		rctx->deleg_rdataset = rdataset;
+		rctx->apex_name = zonecut;
+		break;
+	default:
+		UNREACHABLE();
+	}
+
+	return ISC_R_SUCCESS;
+}
+
 /*
  * rctx_authority_negative():
  * Scan the authority section of a negative answer, handling
@@ -9229,31 +9506,10 @@ rctx_authority_negative(respctx_t *rctx) {
 			}
 
 			switch (type) {
+			case dns_rdatatype_deleg:
 			case dns_rdatatype_ns:
-				if (name_external(dns_name(name),
-						  dns_rdatatype_ns, rctx))
-				{
-					continue;
-				}
-				/*
-				 * NS or RRSIG NS.
-				 *
-				 * Only one set of NS RRs is allowed.
-				 */
-				if (rdataset->type == dns_rdatatype_ns) {
-					if (rctx->apex_name != NULL &&
-					    name != rctx->apex_name)
-					{
-						log_formerr(
-							fctx,
-							"multiple NS RRsets in "
-							"authority section");
-						rctx->result = DNS_R_FORMERR;
-						return ISC_R_COMPLETE;
-					}
-					rctx->apex_name = name;
-					rctx->ns_rdataset = rdataset;
-				}
+				RETERR(authority_deleg_ns(rctx, name, rdataset,
+							  type));
 				break;
 			case dns_rdatatype_soa:
 				/*
@@ -9463,16 +9719,37 @@ rctx_referral(respctx_t *rctx) {
 	}
 
 	/*
+	 * TODO: Add DNSSEC-validation support for DELEG-based delegation.
+	 *
 	 * An NS-based delegation can be cached immediately (i.e. there is no
 	 * DNSSEC validation).
-	 *
-	 * For now we don't do anything if the delegation already exists and is
-	 * not expired in the DB. Might be worth a warning? This should never
-	 * happen.
 	 */
-	INSIST(rctx->ns_rdataset != NULL);
-	(void)cache_delegns(rctx->fctx, dns_name(rctx->apex_name),
-			    rctx->ns_rdataset, rctx->query->rmessage);
+	if (rctx->deleg_rdataset != NULL) {
+		result = cache_deleg(rctx);
+	} else if (rctx->ns_rdataset != NULL) {
+		result = cache_delegns(rctx->fctx, dns_name(rctx->apex_name),
+				       rctx->ns_rdataset,
+				       rctx->query->rmessage);
+	} else {
+		/*
+		 * It shouldn't be possible to fall there, an assert could also
+		 * work. However, lot of multiple specific cases are handled in
+		 * the caller chain, and it feel safer to avoid crashing the
+		 * server if we missed one case. Either way, at this point, the
+		 * message is malformed.
+		 */
+		FCTXTRACE("missing NS/DELEG RR");
+		rctx->result = DNS_R_FORMERR;
+		return ISC_R_COMPLETE;
+	}
+
+	/*
+	 * The delegation already exists and is not expired, it is ignored.
+	 */
+	if (result != ISC_R_SUCCESS) {
+		FCTXTRACE2("Ignoring delegation %s.",
+			   isc_result_totext(result));
+	}
 
 	/*
 	 * Set the current query domain to the referral name.
