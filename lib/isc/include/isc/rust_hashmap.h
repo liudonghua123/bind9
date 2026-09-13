@@ -8,8 +8,10 @@
 
 /*
  * Rust-owned map of (C string, unsigned type) to non-NULL opaque pointers.
- * Keys are copied, with ASCII folding when case_sensitive is false. Values
- * remain caller-owned. All map/key pointers must be valid and non-NULL.
+ * Keys and values remain caller-owned. Stored keys must stay valid and
+ * unchanged until removal or map destruction. Comparisons use ASCII case
+ * folding when case_sensitive is false. All map/key pointers must be valid
+ * and non-NULL.
  * Calls must be externally serialized. Callbacks must not reenter the map.
  */
 typedef struct IscRustHashmap isc_rust_hashmap_t;
