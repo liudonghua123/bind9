@@ -673,9 +673,11 @@ load_zone(isc_mem_t *mctx, const char *zonename, const char *filename,
 		.checkisservedby = checkisservedby,
 	};
 	dns_zone_setops(zone, &check_ops);
-	dns_zone_setcheckmx(zone, docheckmx);
-	dns_zone_setcheckns(zone, docheckns);
-	dns_zone_setchecksrv(zone, dochecksrv);
+	if (rdclass == dns_rdataclass_in) {
+		dns_zone_setcheckmx(zone, docheckmx);
+		dns_zone_setcheckns(zone, docheckns);
+		dns_zone_setchecksrv(zone, dochecksrv);
+	}
 
 	CHECK(dns_zone_load(zone, false));
 
