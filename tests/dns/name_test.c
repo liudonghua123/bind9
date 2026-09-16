@@ -129,7 +129,7 @@ compress_test(const dns_name_t *name1, const dns_name_t *name2,
 	      const dns_name_t *name3, unsigned char *compressed,
 	      unsigned int compressed_length, unsigned char *expanded,
 	      unsigned int expanded_length, dns_compress_t *cctx,
-	      dns_decompress_t *dctx, bool rdata) {
+	      dns_decompress_t *dctx) {
 	isc_buffer_t source;
 	isc_buffer_t target;
 	dns_name_t name;
@@ -146,38 +146,10 @@ compress_test(const dns_name_t *name1, const dns_name_t *name2,
 	isc_buffer_putuint16(&source, 0xEAD);
 	isc_buffer_putuint16(&target, 0xEAD);
 
-	if (rdata) {
-		/* RDATA compression */
-		assert_int_equal(dns_name_towire(name1, cctx, &source),
-				 ISC_R_SUCCESS);
-		assert_int_equal(dns_name_towire(name2, cctx, &source),
-				 ISC_R_SUCCESS);
-		assert_int_equal(dns_name_towire(name2, cctx, &source),
-				 ISC_R_SUCCESS);
-		assert_int_equal(dns_name_towire(name3, cctx, &source),
-				 ISC_R_SUCCESS);
-	} else {
-		/* Owner name compression */
-		if (cctx != NULL) {
-			dns_compress_setmultiuse(cctx, true);
-		}
-		assert_int_equal(dns_name_towire(name1, cctx, &source),
-				 ISC_R_SUCCESS);
-
-		if (cctx != NULL) {
-			dns_compress_setmultiuse(cctx, true);
-		}
-		assert_int_equal(dns_name_towire(name2, cctx, &source),
-				 ISC_R_SUCCESS);
-		assert_int_equal(dns_name_towire(name2, cctx, &source),
-				 ISC_R_SUCCESS);
-
-		if (cctx != NULL) {
-			dns_compress_setmultiuse(cctx, true);
-		}
-		assert_int_equal(dns_name_towire(name3, cctx, &source),
-				 ISC_R_SUCCESS);
-	}
+	assert_int_equal(dns_name_towire(name1, cctx, &source), ISC_R_SUCCESS);
+	assert_int_equal(dns_name_towire(name2, cctx, &source), ISC_R_SUCCESS);
+	assert_int_equal(dns_name_towire(name2, cctx, &source), ISC_R_SUCCESS);
+	assert_int_equal(dns_name_towire(name3, cctx, &source), ISC_R_SUCCESS);
 	assert_int_equal(source.used, compressed_length);
 	assert_true(memcmp(source.base, compressed, source.used) == 0);
 
@@ -226,15 +198,6 @@ ISC_RUN_TEST_IMPL(compression) {
 				     "\003xxx\003bar\xc0\x06";
 	const size_t compressed_len = sizeof(compressed) - 1;
 
-	/*
-	 * Only the second owner name is compressed.
-	 */
-	unsigned char disabled_owner[] = "\x0E\xAD"
-					 "\003yyy\003foo\0"
-					 "\003bar\003yyy\003foo\0"
-					 "\xc0\x0B"
-					 "\003xxx\003bar\003foo";
-
 	unsigned char root_plain[] = "\x0E\xAD"
 				     "\003yyy\003foo\0"
 				     "\0\0"
@@ -264,9 +227,7 @@ ISC_RUN_TEST_IMPL(compression) {
 
 	/* Test 0: no compression context */
 	compress_test(&name1, &name2, &name3, plain, sizeof(plain), plain,
-		      sizeof(plain), NULL, NULL, true);
-	compress_test(&name1, &name2, &name3, plain, sizeof(plain), plain,
-		      sizeof(plain), NULL, NULL, false);
+		      sizeof(plain), NULL, NULL);
 
 	/* Test 1: off, rdata */
 	permitted = false;
@@ -276,7 +237,7 @@ ISC_RUN_TEST_IMPL(compression) {
 	dns_decompress_setpermitted(&dctx, permitted);
 
 	compress_test(&name1, &name2, &name3, plain, sizeof(plain), plain,
-		      sizeof(plain), &cctx, &dctx, true);
+		      sizeof(plain), &cctx, &dctx);
 
 	dns_compress_rollback(&cctx, 0);
 	dns_compress_invalidate(&cctx);
@@ -289,7 +250,7 @@ ISC_RUN_TEST_IMPL(compression) {
 	dns_decompress_setpermitted(&dctx, permitted);
 
 	compress_test(&name1, &name2, &name3, compressed, compressed_len, plain,
-		      sizeof(plain), &cctx, &dctx, true);
+		      sizeof(plain), &cctx, &dctx);
 
 	dns_compress_rollback(&cctx, 0);
 	dns_compress_invalidate(&cctx);
@@ -302,7 +263,7 @@ ISC_RUN_TEST_IMPL(compression) {
 	dns_decompress_setpermitted(&dctx, permitted);
 
 	compress_test(&name1, &name2, &name3, plain, sizeof(plain), plain,
-		      sizeof(plain), &cctx, &dctx, true);
+		      sizeof(plain), &cctx, &dctx);
 
 	dns_compress_rollback(&cctx, 0);
 	dns_compress_invalidate(&cctx);
@@ -315,7 +276,7 @@ ISC_RUN_TEST_IMPL(compression) {
 	dns_decompress_setpermitted(&dctx, permitted);
 
 	compress_test(&name1, &name2, &name3, plain, sizeof(plain), plain,
-		      sizeof(plain), &cctx, &dctx, true);
+		      sizeof(plain), &cctx, &dctx);
 
 	dns_compress_rollback(&cctx, 0);
 	dns_compress_invalidate(&cctx);
@@ -329,74 +290,7 @@ ISC_RUN_TEST_IMPL(compression) {
 
 	compress_test(&name1, dns_rootname, &name4, root_plain,
 		      sizeof(root_plain), root_plain, sizeof(root_plain), &cctx,
-		      &dctx, true);
-
-	dns_compress_rollback(&cctx, 0);
-	dns_compress_invalidate(&cctx);
-
-	/* Test 6: off, owner */
-	permitted = false;
-	dns_compress_init(&cctx, isc_g_mctx, 0);
-	dns_compress_setpermitted(&cctx, permitted);
-	dns_decompress_init(&dctx);
-	dns_decompress_setpermitted(&dctx, permitted);
-
-	compress_test(&name1, &name2, &name3, plain, sizeof(plain), plain,
-		      sizeof(plain), &cctx, &dctx, false);
-
-	dns_compress_rollback(&cctx, 0);
-	dns_compress_invalidate(&cctx);
-
-	/* Test7: on, owner */
-	permitted = true;
-	dns_compress_init(&cctx, isc_g_mctx, 0);
-	dns_compress_setpermitted(&cctx, permitted);
-	dns_decompress_init(&dctx);
-	dns_decompress_setpermitted(&dctx, permitted);
-
-	compress_test(&name1, &name2, &name3, compressed, compressed_len, plain,
-		      sizeof(plain), &cctx, &dctx, false);
-
-	dns_compress_rollback(&cctx, 0);
-	dns_compress_invalidate(&cctx);
-
-	/* Test8: off, disabled, owner */
-	permitted = false;
-	dns_compress_init(&cctx, isc_g_mctx, DNS_COMPRESS_DISABLED);
-	dns_compress_setpermitted(&cctx, permitted);
-	dns_decompress_init(&dctx);
-	dns_decompress_setpermitted(&dctx, permitted);
-
-	compress_test(&name1, &name2, &name3, plain, sizeof(plain), plain,
-		      sizeof(plain), &cctx, &dctx, false);
-
-	dns_compress_rollback(&cctx, 0);
-	dns_compress_invalidate(&cctx);
-
-	/* Test9: on, disabled, owner */
-	permitted = true;
-	dns_compress_init(&cctx, isc_g_mctx, DNS_COMPRESS_DISABLED);
-	dns_compress_setpermitted(&cctx, permitted);
-	dns_decompress_init(&dctx);
-	dns_decompress_setpermitted(&dctx, permitted);
-
-	compress_test(&name1, &name2, &name3, disabled_owner,
-		      sizeof(disabled_owner), plain, sizeof(plain), &cctx,
-		      &dctx, false);
-
-	dns_compress_rollback(&cctx, 0);
-	dns_compress_invalidate(&cctx);
-
-	/* Test10: on, owner */
-	permitted = true;
-	dns_compress_init(&cctx, isc_g_mctx, 0);
-	dns_compress_setpermitted(&cctx, permitted);
-	dns_decompress_init(&dctx);
-	dns_decompress_setpermitted(&dctx, permitted);
-
-	compress_test(&name1, dns_rootname, &name4, root_plain,
-		      sizeof(root_plain), root_plain, sizeof(root_plain), &cctx,
-		      &dctx, false);
+		      &dctx);
 
 	dns_compress_rollback(&cctx, 0);
 	dns_compress_invalidate(&cctx);
@@ -457,7 +351,6 @@ ISC_RUN_TEST_IMPL(collision) {
 		}
 		dns_compress_rollback(&cctx, coff);
 
-		dns_compress_setmultiuse(&cctx, true);
 		result = dns_name_towire(&name, &cctx, &message);
 		assert_int_equal(result, ISC_R_SUCCESS);
 

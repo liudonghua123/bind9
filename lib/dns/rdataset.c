@@ -214,19 +214,61 @@ dns_rdataset_current(dns_rdataset_t *rdataset, dns_rdata_t *rdata) {
 #define WANT_CYCLIC(r) (((r)->attributes.order == dns_order_cyclic))
 
 static isc_result_t
-towire_addtypeclass(dns_rdataset_t *rdataset, const dns_name_t *name,
-		    dns_compress_t *cctx, isc_buffer_t *target,
-		    isc_buffer_t *rrbuffer, size_t extralen) {
-	isc_region_t r;
+towire_addowner(const dns_name_t *name, dns_compress_t *cctx,
+		isc_buffer_t *target, isc_buffer_t *rrbuffer,
+		uint16_t *owner_coffp) {
 	isc_result_t result;
-	size_t headlen;
+	unsigned int here;
 
 	*rrbuffer = *target;
 	dns_compress_setpermitted(cctx, true);
+	here = isc_buffer_usedlength(target);
 	result = dns_name_towire(name, cctx, target);
 	if (result != ISC_R_SUCCESS) {
 		return result;
 	}
+
+	/*
+	 * Reuse the result directly for the remaining records in this
+	 * rdataset. If the name was itself rendered as a pointer, reuse
+	 * its target instead of creating a chain of pointers.
+	 */
+	if (!name->attributes.nocompress && name->length > 1 &&
+	    (cctx->flags & DNS_COMPRESS_DISABLED) == 0 && here < 0x4000)
+	{
+		uint8_t *base = isc_buffer_base(target);
+		if (isc_buffer_usedlength(target) == here + 2 &&
+		    (base[here] & 0xc0) == 0xc0)
+		{
+			*owner_coffp = ((uint16_t)(base[here] & 0x3f) << 8) |
+				       base[here + 1];
+		} else {
+			*owner_coffp = (uint16_t)here;
+		}
+	}
+
+	return ISC_R_SUCCESS;
+}
+
+static isc_result_t
+towire_addcompressed(uint16_t owner_coff, isc_buffer_t *target,
+		     isc_buffer_t *rrbuffer) {
+	REQUIRE(owner_coff < 0x4000);
+
+	*rrbuffer = *target;
+	if (isc_buffer_availablelength(target) < 2) {
+		return ISC_R_NOSPACE;
+	}
+	isc_buffer_putuint16(target, owner_coff | 0xc000);
+	return ISC_R_SUCCESS;
+}
+
+static isc_result_t
+towire_addtypeclass(dns_rdataset_t *rdataset, isc_buffer_t *target,
+		    size_t extralen) {
+	isc_region_t r;
+	size_t headlen;
+
 	headlen = sizeof(dns_rdataclass_t) + sizeof(dns_rdatatype_t) + extralen;
 	isc_buffer_availableregion(target, &r);
 	if (r.length < headlen) {
@@ -263,26 +305,27 @@ towire_addrdata(dns_rdata_t *rdata, dns_compress_t *cctx, isc_buffer_t *target,
 static isc_result_t
 towire_question(dns_rdataset_t *rdataset, const dns_name_t *name,
 		dns_compress_t *cctx, isc_buffer_t *target,
-		isc_buffer_t *rrbuffer, unsigned int *countp) {
+		isc_buffer_t *rrbuffer, unsigned int *countp,
+		uint16_t *owner_coffp) {
 	isc_result_t result;
 
 	result = dns_rdataset_first(rdataset);
 	INSIST(result == ISC_R_NOMORE);
 
-	result = towire_addtypeclass(rdataset, name, cctx, target, rrbuffer, 0);
-	if (result != ISC_R_SUCCESS) {
-		return ISC_R_SUCCESS;
-	}
+	CHECK(towire_addowner(name, cctx, target, rrbuffer, owner_coffp));
+	CHECK(towire_addtypeclass(rdataset, target, 0));
 
 	*countp += 1;
 
+cleanup:
 	return ISC_R_SUCCESS;
 }
 
 static isc_result_t
 towire_answer(dns_rdataset_t *rdataset, const dns_name_t *name,
 	      dns_compress_t *cctx, isc_buffer_t *target,
-	      isc_buffer_t *rrbuffer, uint16_t id, unsigned int *countp) {
+	      isc_buffer_t *rrbuffer, uint16_t id, unsigned int *countp,
+	      uint16_t *owner_coffp) {
 	isc_result_t result;
 	size_t start = 0, count = 0, added = 0;
 	isc_buffer_t rdlen;
@@ -323,11 +366,14 @@ towire_answer(dns_rdataset_t *rdataset, const dns_name_t *name,
 		}
 	}
 
-	for (size_t i = start; i < count; i++) {
+	/* Render the first RR and remember where its owner name was written. */
+	{
 		dns_rdata_t rdata = DNS_RDATA_INIT;
 
-		CHECK(towire_addtypeclass(rdataset, name, cctx, target,
-					  rrbuffer, sizeof(dns_ttl_t) + 2));
+		CHECK(towire_addowner(name, cctx, target, rrbuffer,
+				      owner_coffp));
+		CHECK(towire_addtypeclass(rdataset, target,
+					  sizeof(dns_ttl_t) + 2));
 		towire_addttl(rdataset, target, &rdlen);
 
 		dns_rdataset_current(rdataset, &rdata);
@@ -335,17 +381,49 @@ towire_answer(dns_rdataset_t *rdataset, const dns_name_t *name,
 		added++;
 
 		result = dns_rdataset_next(rdataset);
-		if (result == ISC_R_NOMORE) {
+		if (result == ISC_R_NOMORE && start + 1 == count) {
 			result = ISC_R_SUCCESS;
-			break;
+		} else if (result != ISC_R_SUCCESS) {
+			goto cleanup;
+		}
+	}
+
+	for (size_t i = start + 1; i < count; i++) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+
+		if (*owner_coffp < 0x4000) {
+			CHECK(towire_addcompressed(*owner_coffp, target,
+						   rrbuffer));
+		} else {
+			CHECK(towire_addowner(name, cctx, target, rrbuffer,
+					      owner_coffp));
+		}
+		CHECK(towire_addtypeclass(rdataset, target,
+					  sizeof(dns_ttl_t) + 2));
+		towire_addttl(rdataset, target, &rdlen);
+
+		dns_rdataset_current(rdataset, &rdata);
+		CHECK(towire_addrdata(&rdata, cctx, target, &rdlen));
+		added++;
+
+		result = dns_rdataset_next(rdataset);
+		if (result == ISC_R_NOMORE && i + 1 == count) {
+			result = ISC_R_SUCCESS;
 		} else if (result != ISC_R_SUCCESS) {
 			goto cleanup;
 		}
 	}
 
 	for (size_t i = 0; i < start; i++) {
-		CHECK(towire_addtypeclass(rdataset, name, cctx, target,
-					  rrbuffer, sizeof(dns_ttl_t) + 2));
+		if (*owner_coffp < 0x4000) {
+			CHECK(towire_addcompressed(*owner_coffp, target,
+						   rrbuffer));
+		} else {
+			CHECK(towire_addowner(name, cctx, target, rrbuffer,
+					      owner_coffp));
+		}
+		CHECK(towire_addtypeclass(rdataset, target,
+					  sizeof(dns_ttl_t) + 2));
 		towire_addttl(rdataset, target, &rdlen);
 
 		CHECK(towire_addrdata(&rdatas[i], cctx, target, &rdlen));
@@ -372,6 +450,7 @@ dns_rdataset_towire(dns_rdataset_t *rdataset, const dns_name_t *owner_name,
 	isc_buffer_t rrbuffer = *target;
 	dns_fixedname_t fixed;
 	dns_name_t *name = NULL;
+	uint16_t owner_coff = UINT16_MAX;
 
 	/*
 	 * Convert 'rdataset' to wire format, compressing names as specified
@@ -398,19 +477,17 @@ dns_rdataset_towire(dns_rdataset_t *rdataset, const dns_name_t *owner_name,
 	name = dns_fixedname_initname(&fixed);
 	dns_name_copy(owner_name, name);
 	dns_rdataset_getownercase(rdataset, name);
-	dns_compress_setmultiuse(cctx, true);
-
 	name->attributes.nocompress |= owner_name->attributes.nocompress;
 
 	if (rdataset->attributes.question) {
 		result = towire_question(rdataset, name, cctx, target,
-					 &rrbuffer, countp);
+					 &rrbuffer, countp, &owner_coff);
 		if (result != ISC_R_SUCCESS) {
 			goto rollback;
 		}
 	} else {
 		result = towire_answer(rdataset, name, cctx, target, &rrbuffer,
-				       id, countp);
+				       id, countp, &owner_coff);
 		if (result != ISC_R_SUCCESS) {
 			goto rollback;
 		}

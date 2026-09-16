@@ -1479,8 +1479,7 @@ root_label:;
 isc_result_t
 dns_name_towire(const dns_name_t *name, dns_compress_t *cctx,
 		isc_buffer_t *target) {
-	bool compress, multi;
-	unsigned int here;
+	bool compress;
 	unsigned int prefix_length;
 	unsigned int suffix_coff;
 
@@ -1504,20 +1503,6 @@ dns_name_towire(const dns_name_t *name, dns_compress_t *cctx,
 
 	compress = !name->attributes.nocompress &&
 		   dns_compress_getpermitted(cctx);
-	multi = compress && dns_compress_getmultiuse(cctx);
-
-	/*
-	 * Write a compression pointer directly if the caller passed us
-	 * a pointer to this name's offset that we saved previously.
-	 */
-	if (multi && cctx->coff < 0x4000) {
-		if (isc_buffer_availablelength(target) < 2) {
-			return ISC_R_NOSPACE;
-		}
-		isc_buffer_putuint16(target, cctx->coff | 0xc000);
-		return ISC_R_SUCCESS;
-	}
-
 	/*
 	 * Always add the name to the compression context; if compression
 	 * is off, reset the return values before writing the name.
@@ -1530,15 +1515,6 @@ dns_name_towire(const dns_name_t *name, dns_compress_t *cctx,
 		suffix_coff = 0;
 	}
 
-	/*
-	 * Return this name's compression offset for use next time, provided
-	 * it isn't too short for compression to help (i.e. it's the root)
-	 */
-	here = isc_buffer_usedlength(target);
-	if (multi && here < 0x4000 && prefix_length > 1) {
-		cctx->coff = (uint16_t)here;
-	}
-
 	if (prefix_length > 0) {
 		if (isc_buffer_availablelength(target) < prefix_length) {
 			return ISC_R_NOSPACE;
@@ -1548,9 +1524,6 @@ dns_name_towire(const dns_name_t *name, dns_compress_t *cctx,
 	}
 
 	if (suffix_coff > 0) {
-		if (multi && prefix_length == 0) {
-			cctx->coff = suffix_coff;
-		}
 		if (isc_buffer_availablelength(target) < 2) {
 			return ISC_R_NOSPACE;
 		}
