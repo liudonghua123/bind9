@@ -45,6 +45,7 @@
 #include <dns/dbiterator.h>
 #include <dns/fixedname.h>
 #include <dns/masterdump.h>
+#include <dns/membudget.h>
 #include <dns/nsec.h>
 #include <dns/qp.h>
 #include <dns/rdata.h>
@@ -211,6 +212,8 @@ struct qpcache {
 
 	/* Locked by tree_lock. */
 	dns_qp_t *tree;
+
+	dns_membudget_tenant_t tenant;
 
 	size_t buckets_count;
 	qpcache_bucket_t buckets[]; /* attribute((counted_by(buckets_count))) */
@@ -465,21 +468,17 @@ qpcache_miss(qpcache_t *qpdb, dns_slabheader_t *newheader,
 	     isc_rwlocktype_t *tlocktypep DNS__DB_FLARG) {
 	uint32_t idx = HEADERNODE(newheader)->locknum;
 
-	if (isc_mem_isovermem(qpdb->common.mctx)) {
-		/*
-		 * Maximum estimated size of the data being added: The size
-		 * of the rdataset, plus a new QP database node and nodename,
-		 * and a possible additional NSEC node and nodename. Also add
-		 * a 12k margin for a possible QP-trie chunk allocation.
-		 * (It's okay to overestimate, we want to get cache memory
-		 * down quickly.)
-		 */
+	/*
+	 * Maximum estimated size of the data being added: The size
+	 * of the rdataset, plus a new QP database node and nodename,
+	 * and a possible additional NSEC node.
+	 */
+	size_t purgesize = 2 * (sizeof(qpcnode_t) + sizeof(dns_fixedname_t) +
+				dns_rdataslab_size(newheader));
 
-		size_t purgesize =
-			2 * (sizeof(qpcnode_t) +
-			     dns_name_size(&HEADERNODE(newheader)->name)) +
-			dns_rdataslab_size(newheader) + QP_SAFETY_MARGIN;
+	uint8_t prob = dns_membudget_cleaning_prob(&qpdb->tenant, purgesize);
 
+	if (prob != 0 && isc_random8() < prob) {
 		expire_lru_headers(qpdb, newheader, idx, purgesize, nlocktypep,
 				   tlocktypep DNS__DB_FLARG_PASS);
 	}
@@ -1832,6 +1831,10 @@ static void
 qpcache__destroy(qpcache_t *qpdb) {
 	unsigned int i;
 	char buf[DNS_NAME_FORMATSIZE];
+
+	if (qpdb->tenant.budget != NULL) {
+		dns_membudget_unregister(&qpdb->tenant);
+	}
 
 	dns_qp_destroy(&qpdb->tree);
 
@@ -3211,6 +3214,17 @@ setmaxtypepername(dns_db_t *db, uint32_t value) {
 	REQUIRE(VALID_QPDB(qpdb));
 
 	qpdb->maxtypepername = value;
+}
+
+void
+dns__qpcache_attachbudget(dns_db_t *db, dns_membudget_t *budget,
+			  const char *name) {
+	qpcache_t *qpdb = (qpcache_t *)db;
+
+	REQUIRE(VALID_QPDB(qpdb));
+	REQUIRE(budget != NULL);
+
+	dns_membudget_register(budget, &qpdb->tenant, name, qpdb->common.mctx);
 }
 
 static dns_dbmethods_t qpdb_cachemethods = {

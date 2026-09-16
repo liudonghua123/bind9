@@ -40,6 +40,7 @@
 
 #include <dns/adb.h>
 #include <dns/db.h>
+#include <dns/membudget.h>
 #include <dns/rdata.h>
 #include <dns/rdatastruct.h>
 #include <dns/rdatatype.h>
@@ -121,6 +122,8 @@ struct dns_adb {
 	double atr_low;
 	double atr_high;
 	double atr_discount;
+
+	dns_membudget_tenant_t tenant;
 
 	struct rcu_head rcu_head;
 };
@@ -1202,8 +1205,11 @@ get_attached_and_locked_name(dns_adb_t *adb, const dns_name_t *name,
 		.type = type,
 	};
 	uint32_t hashval = hash_adbname(&key);
-	if (isc_mem_isovermem(adb->mctx)) {
-		purge_names_overmem(adb, 2 * sizeof(*adbname));
+	size_t purgesize = 2 * sizeof(*adbname);
+	uint8_t prob = dns_membudget_cleaning_prob(&adb->tenant, purgesize);
+
+	if (prob != 0 && isc_random8() < prob) {
+		purge_names_overmem(adb, purgesize);
 	}
 
 	struct cds_lfht_iter iter;
@@ -1284,8 +1290,11 @@ get_attached_and_locked_entry(dns_adb_t *adb, isc_stdtime_t now,
 	dns_adbentry_t *adbentry = NULL;
 	uint32_t hashval = isc_sockaddr_hash(addr, true);
 
-	if (isc_mem_isovermem(adb->mctx)) {
-		purge_entries_overmem(adb, 2 * sizeof(*adbentry));
+	size_t purgesize = 2 * sizeof(*adbentry);
+	uint8_t prob = dns_membudget_cleaning_prob(&adb->tenant, purgesize);
+
+	if (prob != 0 && isc_random8() < prob) {
+		purge_entries_overmem(adb, purgesize);
 	}
 
 	struct cds_lfht_iter iter;
@@ -1611,6 +1620,10 @@ dns_adb_destroy(dns_adb_t *adb) {
 
 	adb->magic = 0;
 
+	if (adb->tenant.budget != NULL) {
+		dns_membudget_unregister(&adb->tenant);
+	}
+
 	RUNTIME_CHECK(!cds_lfht_destroy(adb->names_ht, NULL));
 	adb->names_ht = NULL;
 
@@ -1717,8 +1730,6 @@ dns_adb_shutdown(dns_adb_t *adb) {
 	}
 
 	DP(DEF_LEVEL, "shutting down ADB %p", adb);
-
-	isc_mem_clearwater(adb->mctx);
 
 	/*
 	 * dns_adb_shutdown() can get called from call_rcu thread, so we need to
@@ -3400,23 +3411,11 @@ dns_adb_flushnames(dns_adb_t *adb, const dns_name_t *name) {
 }
 
 void
-dns_adb_setadbsize(dns_adb_t *adb, size_t size) {
-	size_t hiwater, lowater;
-
+dns_adb_attachbudget(dns_adb_t *adb, dns_membudget_t *budget) {
 	REQUIRE(DNS_ADB_VALID(adb));
+	REQUIRE(budget != NULL);
 
-	if (size != 0U && size < DNS_ADB_MINADBSIZE) {
-		size = DNS_ADB_MINADBSIZE;
-	}
-
-	hiwater = size - (size >> 3); /* Approximately 7/8ths. */
-	lowater = size - (size >> 2); /* Approximately 3/4ths. */
-
-	if (size == 0U || hiwater == 0U || lowater == 0U) {
-		isc_mem_clearwater(adb->mctx);
-	} else {
-		isc_mem_setwater(adb->mctx, hiwater, lowater);
-	}
+	dns_membudget_register(budget, &adb->tenant, "adb", adb->mctx);
 }
 
 void

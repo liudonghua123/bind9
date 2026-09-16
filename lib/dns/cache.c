@@ -31,10 +31,13 @@
 #include <dns/db.h>
 #include <dns/dbiterator.h>
 #include <dns/masterdump.h>
+#include <dns/membudget.h>
 #include <dns/rdata.h>
 #include <dns/rdataset.h>
 #include <dns/rdatasetiter.h>
 #include <dns/stats.h>
+
+#include "qpcache_p.h"
 
 #ifdef HAVE_JSON_C
 #include <json_object.h>
@@ -68,7 +71,7 @@ struct dns_cache {
 	/* Locked by 'lock'. */
 	dns_rdataclass_t rdclass;
 	dns_db_t *db;
-	size_t size;
+	dns_membudget_t *budget;
 	dns_ttl_t serve_stale_ttl;
 	dns_ttl_t serve_stale_refresh;
 	isc_stats_t *stats;
@@ -128,6 +131,9 @@ cache_destroy(dns_cache_t *cache) {
 	if (cache->tmctx != NULL) {
 		isc_mem_detach(&cache->tmctx);
 	}
+	if (cache->budget != NULL) {
+		dns_membudget_detach(&cache->budget);
+	}
 	isc_mem_putanddetach(&cache->mctx, cache, sizeof(*cache));
 }
 
@@ -173,7 +179,6 @@ cache_cleanup(dns_cache_t *cache) {
 	isc_refcount_destroy(&cache->references);
 	cache->magic = 0;
 
-	isc_mem_clearwater(cache->tmctx);
 	dns_db_detach(&cache->db);
 
 	cache_destroy(cache);
@@ -203,39 +208,29 @@ dns_cache_getname(dns_cache_t *cache) {
 	return cache->name;
 }
 
-static void
-updatewater(dns_cache_t *cache) {
-	size_t hi = cache->size - (cache->size >> 3); /* ~ 7/8ths. */
-	size_t lo = cache->size - (cache->size >> 2); /* ~ 3/4ths. */
-	isc_mem_setwater(cache->tmctx, hi, lo);
-}
-
 void
-dns_cache_setcachesize(dns_cache_t *cache, size_t size) {
+dns_cache_attachbudget(dns_cache_t *cache, dns_membudget_t *budget) {
 	REQUIRE(VALID_CACHE(cache));
-
-	/*
-	 * Impose a minimum cache size; pathological things happen if there
-	 * is too little room.
-	 */
-	if (size < DNS_CACHE_MINSIZE) {
-		size = DNS_CACHE_MINSIZE;
-	}
+	REQUIRE(budget != NULL);
 
 	LOCK(&cache->lock);
-	cache->size = size;
-	updatewater(cache);
+	if (cache->budget == NULL) {
+		dns_membudget_attach(budget, &cache->budget);
+		dns__qpcache_attachbudget(cache->db, cache->budget, "cache");
+	}
 	UNLOCK(&cache->lock);
 }
 
 size_t
 dns_cache_getcachesize(dns_cache_t *cache) {
-	size_t size;
+	size_t size = 0;
 
 	REQUIRE(VALID_CACHE(cache));
 
 	LOCK(&cache->lock);
-	size = cache->size;
+	if (cache->budget != NULL) {
+		size = (size_t)dns_membudget_max(cache->budget);
+	}
 	UNLOCK(&cache->lock);
 
 	return size;
@@ -297,10 +292,11 @@ dns_cache_flush(dns_cache_t *cache) {
 	RETERR(cache_create_db(cache, &db, &tmctx));
 
 	LOCK(&cache->lock);
-	isc_mem_clearwater(cache->tmctx);
 	oldtmctx = cache->tmctx;
 	cache->tmctx = tmctx;
-	updatewater(cache);
+	if (cache->budget != NULL) {
+		dns__qpcache_attachbudget(db, cache->budget, "cache");
+	}
 	olddb = cache->db;
 	cache->db = db;
 	UNLOCK(&cache->lock);
