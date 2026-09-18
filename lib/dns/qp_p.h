@@ -286,9 +286,9 @@ ref_cell(dns_qpref_t ref) {
  * in use in a chunk, we only need to know how many of them there are.
  *
  * After we have finished allocating from a chunk, the `used` counter
- * is the size we need to know for scanning it to detach leaf values
- * before the chunk is free()d. The `free` counter tells us when the
- * chunk needs compacting and when it has become empty.
+ * is the size we need to know for scanning it before the chunk is
+ * free()d. The `free` counter tells us when the chunk needs compacting
+ * and when it has become empty.
  *
  * The `exists` flag allows the chunk scanning loops to look at the
  * usage array only.
@@ -947,9 +947,9 @@ zero_twigs(dns_qpnode_t *twigs, dns_qpweight_t size) {
  * Chunks are owned by the current `base` array, so unused chunks are
  * held there until they are free()d. Old `base` arrays are attached
  * to packed reader nodes with a refcount. When a chunk is reclaimed,
- * it is scanned so that `chunk_free()` can call `detach_leaf()` on
- * any remaining references to leaf objects. Similarly, it calls
- * `qpbase_unref()` to reclaim old `base` arrays.
+ * it is scanned for packed readers, so that `qpbase_unref()` can
+ * reclaim the old `base` arrays they refer to. The leaves in the chunk
+ * hold no references of their own, see retire_leaf().
  */
 
 /*

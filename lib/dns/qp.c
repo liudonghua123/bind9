@@ -979,8 +979,8 @@ recycle(dns_qp_t *qp) {
 
 /*
  * How many chunks the RCU callback detaches per mutex acquisition. It
- * does the expensive part, detaching every leaf in a chunk, without
- * the mutex, so writers only ever wait for the bookkeeping.
+ * does the expensive part, scanning and freeing a chunk, without the
+ * mutex, so writers only ever wait for the bookkeeping.
  */
 #define QP_RECLAIM_BATCH 32
 
@@ -1275,9 +1275,6 @@ marksweep_chunks(dns_qpmulti_t *multi, qp_freechunk_t **batchp) {
  * garbage collection. We don't update the branch node in place because
  * `compact_walk()` does not ensure the node itself is mutable until
  * after it discovers evacuation was necessary.
- *
- * If free_twigs() could not immediately destroy the old twigs, we have
- * to re-attach to any leaves.
  */
 static dns_qpref_t
 evacuate_twigs(dns_qp_t *qp, dns_qpref_t old_ref, dns_qpweight_t size) {
