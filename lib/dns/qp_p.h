@@ -286,10 +286,9 @@ ref_cell(dns_qpref_t ref) {
  * in use in a chunk, we only need to know how many of them there are.
  *
  * After we have finished allocating from a chunk, the `used` counter
- * is the size we need to know for shrinking the chunk and for
- * scanning it to detach leaf values before the chunk is free()d. The
- * `free` counter tells us when the chunk needs compacting and when it
- * has become empty.
+ * is the size we need to know for scanning it to detach leaf values
+ * before the chunk is free()d. The `free` counter tells us when the
+ * chunk needs compacting and when it has become empty.
  *
  * The `exists` flag allows the chunk scanning loops to look at the
  * usage array only.
@@ -522,12 +521,11 @@ struct dns_qpsnap {
  *
  * There are some flags that alter the behaviour of write transactions.
  *
- *  - The `transaction_mode` indicates whether the current transaction is a
- *    light write or a heavy update, or (between transactions) the previous
- *    transaction's mode, because the setup for the next transaction
- *    depends on how the previous one committed. The mode is set at the
- *    start of each transaction. It is QP_NONE in a single-threaded qp-trie
- *    to detect if part of a `dns_qpmulti_t` is passed to dns_qp_destroy().
+ *  - The `transaction_mode` says whether the trie is modified inside
+ *    write transactions, and keeps that value between them, because the
+ *    setup for the next transaction depends on how the previous one
+ *    committed. It is QP_NONE in a single-threaded qp-trie, which also
+ *    detects if part of a `dns_qpmulti_t` is passed to dns_qp_destroy().
  *
  *  - The `compact_all` flag is used when every node in the trie should be
  *    copied. (Usually compation aims to avoid moving nodes out of

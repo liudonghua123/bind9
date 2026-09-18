@@ -748,7 +748,7 @@ mutable - see the "todo" in `include/dns/qp.h`.
 chunk cleanup
 -------------
 
-After a "write" or "update" transaction has committed, there can be a
+After a write transaction has committed, there can be a
 number of chunks that are no longer needed by the latest version of
 the trie, but still in use by readers accessing an older version.
 The qp-trie uses a QSBR callback to clean up chunks when they are no
