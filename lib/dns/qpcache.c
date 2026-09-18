@@ -108,9 +108,9 @@ struct qpcnode {
 	/*%
 	 * These three each get a byte of their own: 'nspace' never changes
 	 * and is read without any lock, by lookups and by iterators on a
-	 * snapshot, while the two flags are written under the node lock and
-	 * the tree write lock, and a write to a bit field would be a store
-	 * to the whole byte that the lock-free readers share.
+	 * snapshot, while the two flags are written under the node lock
+	 * inside a write transaction, and a write to a bit field would be
+	 * a store to the whole byte that the lock-free readers share.
 	 */
 	uint8_t nspace; /*%< range is 0..3 */
 	bool havensec;
@@ -423,7 +423,7 @@ cleanup_deadnodes_cb(void *arg);
  * If a routine is going to lock more than one lock in this module, then
  * the locking must be done in the following order:
  *
- *      Tree Lock
+ *      Write transaction (the qp-trie's writer mutex)
  *
  *      Node Lock       (Only one from the set may be locked at one time by
  *                       any caller)
@@ -570,10 +570,10 @@ delete_node(dns_qp_t *qp, qpcnode_t *node) {
 }
 
 /*
- * The caller must specify its currect node and tree lock status.
- * It's okay for neither lock to be held if there are existing external
- * references to the node, but if this is the first external reference,
- * then the caller must be holding at least one lock.
+ * The caller must specify its current node lock status. It's okay for
+ * no lock to be held if there are existing external references to the
+ * node, but if this is the first external reference, then the caller
+ * must be holding the node lock.
  *
  * If incrementing erefs from zero, we also increment the node use counter
  * in the qpcache object.
@@ -692,14 +692,14 @@ qpcnode_release(qpcache_t *qpdb, qpcnode_t *node, isc_rwlocktype_t *nlocktypep,
 
 	if (qp != NULL) {
 		/*
-		 * We can delete the node if we have the tree write lock.
+		 * We can delete the node if we are inside a write
+		 * transaction.
 		 */
 		delete_node(qp, node);
 	} else if (!node->deleted) {
 		/*
-		 * If we don't have the tree lock, we will add this node to a
-		 * linked list of nodes in this locking bucket which we will
-		 * free later.
+		 * Otherwise we add this node to a linked list of nodes in
+		 * this locking bucket which we will free later.
 		 */
 		qpcnode_acquire(qpdb, node, *nlocktypep DNS__DB_FLARG_PASS);
 
@@ -715,7 +715,7 @@ qpcnode_release(qpcache_t *qpdb, qpcnode_t *node, isc_rwlocktype_t *nlocktypep,
 			isc_async_run(loop, cleanup_deadnodes_cb, qpdb);
 		}
 	}
-	/* else: already removed from the trie; reclaimed with its chunk */
+	/* else: already out of the trie; its reference retires later */
 unref:
 	qpcnode_unref(node);
 }
@@ -1907,7 +1907,7 @@ qpcache_destroy(dns_db_t *arg) {
  * Clean up dead nodes.  These are nodes which have no references, and
  * have no data.  They are dead but we could not or chose not to delete
  * them when we deleted all the data at that node because we did not want
- * to wait for the tree write lock.
+ * to open a write transaction.
  */
 static void
 cleanup_deadnodes(qpcache_t *qpdb, uint16_t locknum) {
