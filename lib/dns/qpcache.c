@@ -107,10 +107,10 @@ struct qpcnode {
 
 	/*%
 	 * These three each get a byte of their own: 'nspace' never changes
-	 * and is read without any lock, by lookups and by iterators on a
-	 * snapshot, while the two flags are written under the node lock
-	 * inside a write transaction, and a write to a bit field would be
-	 * a store to the whole byte that the lock-free readers share.
+	 * and is read without any lock, by lookups and by iterators, while
+	 * the two flags are written under the node lock inside a write
+	 * transaction, and a write to a bit field would be a store to the
+	 * whole byte that the lock-free readers share.
 	 */
 	uint8_t nspace; /*%< range is 0..3 */
 	bool havensec;
