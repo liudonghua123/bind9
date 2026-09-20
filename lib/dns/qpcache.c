@@ -105,10 +105,16 @@ struct qpcnode {
 
 	qpcache_t *qpdb;
 
-	uint8_t		      : 0;
-	unsigned int nspace   : 2; /*%< range is 0..3 */
-	unsigned int havensec : 1;
-	uint8_t		      : 0;
+	/*%
+	 * These three each get a byte of their own: 'nspace' never changes
+	 * and is read without any lock, by lookups and by iterators, while
+	 * the two flags are written under the node lock inside a write
+	 * transaction, and a write to a bit field would be a store to the
+	 * whole byte that the lock-free readers share.
+	 */
+	uint8_t nspace; /*%< range is 0..3 */
+	bool havensec;
+	bool deleted;
 
 	/*%
 	 * Length of the trie key stored in 'key' below; the key is what
@@ -189,8 +195,6 @@ struct qpcache {
 	dns_db_t common;
 	/* Locks the data in this struct */
 	isc_rwlock_t lock;
-	/* Locks the tree structure (prevents nodes appearing/disappearing) */
-	isc_rwlock_t tree_lock;
 
 	/*
 	 * NOTE: 'references' is NOT the global reference counter for
@@ -222,8 +226,18 @@ struct qpcache {
 	 */
 	uint32_t serve_stale_refresh;
 
-	/* Locked by tree_lock. */
-	dns_qp_t *tree;
+	dns_qpmulti_t *tree; /* QPmulti trie for data storage */
+
+	/*
+	 * The trie is compacted in bounded steps between the callbacks of
+	 * every loop, so that no query has to wait for it, and so that the
+	 * collector has as many threads behind it as the queries that make
+	 * the garbage. One job per loop, indexed by tid. The database must
+	 * be created on a loop.
+	 */
+	isc_job_t *quiescent_jobs;
+
+	struct rcu_head rcu_head;
 
 	size_t buckets_count;
 	qpcache_bucket_t buckets[]; /* attribute((counted_by(buckets_count))) */
@@ -245,6 +259,7 @@ ISC_REFCOUNT_STATIC_DECL(qpcache);
  */
 typedef struct {
 	qpcache_t *qpdb;
+	dns_qpread_t qpr;
 	unsigned int options;
 	dns_qpchain_t chain;
 	dns_qpiter_t iter;
@@ -387,10 +402,10 @@ static dns_dbiteratormethods_t dbiterator_methods = {
 typedef struct qpc_dbit {
 	dns_dbiterator_t common;
 	bool paused;
-	isc_rwlocktype_t tree_locked;
 	isc_result_t result;
 	dns_fixedname_t fixed;
 	dns_name_t *name;
+	dns_qpread_t qpr;
 	dns_qpiter_t iter;
 	qpcnode_t *node;
 } qpc_dbit_t;
@@ -409,7 +424,7 @@ cleanup_deadnodes_cb(void *arg);
  * If a routine is going to lock more than one lock in this module, then
  * the locking must be done in the following order:
  *
- *      Tree Lock
+ *      Write transaction (the qp-trie's writer mutex)
  *
  *      Node Lock       (Only one from the set may be locked at one time by
  *                       any caller)
@@ -428,12 +443,11 @@ header_delete(qpcnode_t *node, dns_slabheader_t *header);
 
 static void
 flush_node(qpcache_t *qpdb, qpcnode_t *node, isc_rwlocktype_t *nlocktypep,
-	   isc_rwlocktype_t *tlocktypep, dns_expire_t reason DNS__DB_FLARG);
+	   dns_qp_t *qp, dns_expire_t reason DNS__DB_FLARG);
 
 static size_t
 expire_header(qpcache_t *qpdb, qpcnode_t *node, dns_slabheader_t *header,
-	      isc_rwlocktype_t *nlocktypep,
-	      isc_rwlocktype_t *tlocktypep DNS__DB_FLARG) {
+	      isc_rwlocktype_t *nlocktypep, dns_qp_t *qp DNS__DB_FLARG) {
 	size_t expired = 0;
 
 	if (header->related != NULL) {
@@ -441,7 +455,7 @@ expire_header(qpcache_t *qpdb, qpcnode_t *node, dns_slabheader_t *header,
 	}
 	expired += header_delete(node, header);
 
-	flush_node(qpdb, node, nlocktypep, tlocktypep,
+	flush_node(qpdb, node, nlocktypep, qp,
 		   dns_expire_lru DNS__DB_FLARG_PASS);
 
 	return expired;
@@ -450,7 +464,7 @@ expire_header(qpcache_t *qpdb, qpcnode_t *node, dns_slabheader_t *header,
 static void
 expire_lru_headers(qpcache_t *qpdb, dns_slabheader_t *newheader, uint32_t idx,
 		   size_t requested, isc_rwlocktype_t *nlocktypep,
-		   isc_rwlocktype_t *tlocktypep DNS__DB_FLARG) {
+		   dns_qp_t *qp DNS__DB_FLARG) {
 	size_t expired = 0;
 
 	do {
@@ -468,15 +482,14 @@ expire_lru_headers(qpcache_t *qpdb, dns_slabheader_t *newheader, uint32_t idx,
 		qpcnode_t *node = HEADERNODE(header);
 
 		expired += expire_header(qpdb, node, header, nlocktypep,
-					 tlocktypep DNS__DB_FLARG_PASS);
+					 qp DNS__DB_FLARG_PASS);
 
 	} while (expired < requested);
 }
 
 static void
 qpcache_miss(qpcache_t *qpdb, dns_slabheader_t *newheader,
-	     isc_rwlocktype_t *nlocktypep,
-	     isc_rwlocktype_t *tlocktypep DNS__DB_FLARG) {
+	     isc_rwlocktype_t *nlocktypep, dns_qp_t *qp DNS__DB_FLARG) {
 	uint32_t idx = HEADERNODE(newheader)->locknum;
 
 	if (isc_mem_isovermem(qpdb->common.mctx)) {
@@ -495,7 +508,7 @@ qpcache_miss(qpcache_t *qpdb, dns_slabheader_t *newheader,
 			dns_rdataslab_size(newheader) + QP_SAFETY_MARGIN;
 
 		expire_lru_headers(qpdb, newheader, idx, purgesize, nlocktypep,
-				   tlocktypep DNS__DB_FLARG_PASS);
+				   qp DNS__DB_FLARG_PASS);
 	}
 
 	ISC_SIEVE_INSERT(qpdb->buckets[idx].sieve, newheader, lrulink);
@@ -514,11 +527,14 @@ qpcache_hit(qpcache_t *qpdb ISC_ATTR_UNUSED, dns_slabheader_t *header) {
  */
 
 /*
- * tree_lock(write) must be held.
+ * Write transaction must be open.
  */
 static void
-delete_node(qpcache_t *qpdb, qpcnode_t *node) {
+delete_node(dns_qp_t *qp, qpcnode_t *node) {
 	isc_result_t result = ISC_R_UNEXPECTED;
+
+	INSIST(!node->deleted);
+	node->deleted = true;
 
 	if (isc_log_wouldlog(ISC_LOG_DEBUG(DNS_QPCACHE_LOG_STATS_LEVEL))) {
 		char printname[DNS_NAME_FORMATSIZE];
@@ -534,7 +550,7 @@ delete_node(qpcache_t *qpdb, qpcnode_t *node) {
 		 * Delete the corresponding node from the auxiliary NSEC
 		 * tree before deleting from the main tree.
 		 */
-		result = dns_qp_deletename(qpdb->tree, &node->name,
+		result = dns_qp_deletename(qp, &node->name,
 					   DNS_DBNAMESPACE_NSEC, NULL, NULL);
 		if (result != ISC_R_SUCCESS) {
 			isc_log_write(DNS_LOGCATEGORY_DATABASE,
@@ -544,8 +560,7 @@ delete_node(qpcache_t *qpdb, qpcnode_t *node) {
 				      isc_result_totext(result));
 		}
 	}
-	result = dns_qp_deletekey(qpdb->tree, node->key, node->keylen, NULL,
-				  NULL);
+	result = dns_qp_deletekey(qp, node->key, node->keylen, NULL, NULL);
 	if (result != ISC_R_SUCCESS) {
 		isc_log_write(DNS_LOGCATEGORY_DATABASE, DNS_LOGMODULE_CACHE,
 			      ISC_LOG_WARNING,
@@ -556,10 +571,10 @@ delete_node(qpcache_t *qpdb, qpcnode_t *node) {
 }
 
 /*
- * The caller must specify its currect node and tree lock status.
- * It's okay for neither lock to be held if there are existing external
- * references to the node, but if this is the first external reference,
- * then the caller must be holding at least one lock.
+ * The caller must specify its current node lock status. It's okay for
+ * no lock to be held if there are existing external references to the
+ * node, but if this is the first external reference, then the caller
+ * must be holding the node lock.
  *
  * If incrementing erefs from zero, we also increment the node use counter
  * in the qpcache object.
@@ -570,8 +585,7 @@ delete_node(qpcache_t *qpdb, qpcnode_t *node) {
  */
 static void
 qpcnode_erefs_increment(qpcache_t *qpdb, qpcnode_t *node,
-			isc_rwlocktype_t nlocktype,
-			isc_rwlocktype_t tlocktype DNS__DB_FLARG) {
+			isc_rwlocktype_t nlocktype DNS__DB_FLARG) {
 	uint_fast32_t refs = isc_refcount_increment0(&node->erefs);
 
 #if DNS_DB_NODETRACE
@@ -586,23 +600,20 @@ qpcnode_erefs_increment(qpcache_t *qpdb, qpcnode_t *node,
 	/*
 	 * this is the first external reference to the node.
 	 *
-	 * we need to hold the node or tree lock to avoid
-	 * incrementing the reference count while also deleting
-	 * the node. delete_node() is always protected by both
-	 * tree and node locks being write-locked.
+	 * we need to hold the node to avoid incrementing the reference count
+	 * while also deleting the node. delete_node() is always protected by
+	 * both tree and node locks being write-locked.
 	 */
-	INSIST(nlocktype != isc_rwlocktype_none ||
-	       tlocktype != isc_rwlocktype_none);
+	INSIST(nlocktype != isc_rwlocktype_none);
 
 	qpcache_ref(qpdb);
 }
 
 static void
-qpcnode_acquire(qpcache_t *qpdb, qpcnode_t *node, isc_rwlocktype_t nlocktype,
-		isc_rwlocktype_t tlocktype DNS__DB_FLARG) {
+qpcnode_acquire(qpcache_t *qpdb, qpcnode_t *node,
+		isc_rwlocktype_t nlocktype DNS__DB_FLARG) {
 	qpcnode_ref(node);
-	qpcnode_erefs_increment(qpdb, node, nlocktype,
-				tlocktype DNS__DB_FLARG_PASS);
+	qpcnode_erefs_increment(qpdb, node, nlocktype DNS__DB_FLARG_PASS);
 }
 
 /*
@@ -641,7 +652,7 @@ qpcnode_erefs_decrement(qpcache_t *qpdb, qpcnode_t *node DNS__DB_FLARG) {
  */
 static void
 qpcnode_release(qpcache_t *qpdb, qpcnode_t *node, isc_rwlocktype_t *nlocktypep,
-		isc_rwlocktype_t *tlocktypep DNS__DB_FLARG) {
+		dns_qp_t *qp DNS__DB_FLARG) {
 	REQUIRE(*nlocktypep != isc_rwlocktype_none);
 
 	if (!qpcnode_erefs_decrement(qpdb, node DNS__DB_FLARG_PASS)) {
@@ -668,8 +679,8 @@ qpcnode_release(qpcache_t *qpdb, qpcnode_t *node, isc_rwlocktype_t *nlocktypep,
 		 * will be larger than 0, if it doesn't it is going to be 0.
 		 */
 		isc_rwlock_t *nlock = &qpdb->buckets[node->locknum].lock;
-		qpcnode_erefs_increment(qpdb, node, *nlocktypep,
-					*tlocktypep DNS__DB_FLARG_PASS);
+		qpcnode_erefs_increment(qpdb, node,
+					*nlocktypep DNS__DB_FLARG_PASS);
 		NODE_FORCEUPGRADE(nlock, nlocktypep);
 		if (!qpcnode_erefs_decrement(qpdb, node DNS__DB_FLARG_PASS)) {
 			goto unref;
@@ -680,19 +691,18 @@ qpcnode_release(qpcache_t *qpdb, qpcnode_t *node, isc_rwlocktype_t *nlocktypep,
 		goto unref;
 	}
 
-	if (*tlocktypep == isc_rwlocktype_write) {
+	if (qp != NULL) {
 		/*
-		 * We can delete the node if we have the tree write lock.
+		 * We can delete the node if we are inside a write
+		 * transaction.
 		 */
-		delete_node(qpdb, node);
-	} else {
+		delete_node(qp, node);
+	} else if (!node->deleted) {
 		/*
-		 * If we don't have the tree lock, we will add this node to a
-		 * linked list of nodes in this locking bucket which we will
-		 * free later.
+		 * Otherwise we add this node to a linked list of nodes in
+		 * this locking bucket which we will free later.
 		 */
-		qpcnode_acquire(qpdb, node, *nlocktypep,
-				*tlocktypep DNS__DB_FLARG_PASS);
+		qpcnode_acquire(qpdb, node, *nlocktypep DNS__DB_FLARG_PASS);
 
 		isc_queue_node_init(&node->deadlink);
 		if (!isc_queue_enqueue_entry(
@@ -706,7 +716,7 @@ qpcnode_release(qpcache_t *qpdb, qpcnode_t *node, isc_rwlocktype_t *nlocktypep,
 			isc_async_run(loop, cleanup_deadnodes_cb, qpdb);
 		}
 	}
-
+	/* else: already out of the trie; its reference retires later */
 unref:
 	qpcnode_unref(node);
 }
@@ -818,7 +828,7 @@ header_delete(qpcnode_t *node, dns_slabheader_t *header) {
 
 static void
 flush_node(qpcache_t *qpdb, qpcnode_t *node, isc_rwlocktype_t *nlocktypep,
-	   isc_rwlocktype_t *tlocktypep, dns_expire_t reason DNS__DB_FLARG) {
+	   dns_qp_t *qp, dns_expire_t reason DNS__DB_FLARG) {
 	if (isc_refcount_current(&node->erefs) != 0) {
 		return;
 	}
@@ -828,9 +838,8 @@ flush_node(qpcache_t *qpdb, qpcnode_t *node, isc_rwlocktype_t *nlocktypep,
 	 * We first need to gain a new reference to the node to meet a
 	 * requirement of qpcnode_release().
 	 */
-	qpcnode_acquire(qpdb, node, *nlocktypep,
-			*tlocktypep DNS__DB_FLARG_PASS);
-	qpcnode_release(qpdb, node, nlocktypep, tlocktypep DNS__DB_FLARG_PASS);
+	qpcnode_acquire(qpdb, node, *nlocktypep DNS__DB_FLARG_PASS);
+	qpcnode_release(qpdb, node, nlocktypep, qp DNS__DB_FLARG_PASS);
 
 	if (qpdb->cachestats == NULL) {
 		return;
@@ -883,7 +892,6 @@ header_trust(dns_slabheader_t *header) {
 static void
 bindrdataset(qpcache_t *qpdb, qpcnode_t *node, dns_slabheader_t *header,
 	     isc_stdtime_t now, isc_rwlocktype_t nlocktype,
-	     isc_rwlocktype_t tlocktype,
 	     dns_rdataset_t *rdataset DNS__DB_FLARG) {
 	bool stale = STALE(header);
 
@@ -901,7 +909,7 @@ bindrdataset(qpcache_t *qpdb, qpcnode_t *node, dns_slabheader_t *header,
 
 	dns_slabheader_ref(header);
 
-	qpcnode_acquire(qpdb, node, nlocktype, tlocktype DNS__DB_FLARG_PASS);
+	qpcnode_acquire(qpdb, node, nlocktype DNS__DB_FLARG_PASS);
 
 	INSIST(rdataset->methods == NULL); /* We must be disassociated. */
 
@@ -982,14 +990,13 @@ bindrdataset(qpcache_t *qpdb, qpcnode_t *node, dns_slabheader_t *header,
 static void
 bindrdatasets(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *found,
 	      dns_slabheader_t *foundsig, isc_stdtime_t now,
-	      isc_rwlocktype_t nlocktype, isc_rwlocktype_t tlocktype,
-	      dns_rdataset_t *rdataset,
+	      isc_rwlocktype_t nlocktype, dns_rdataset_t *rdataset,
 	      dns_rdataset_t *sigrdataset DNS__DB_FLARG) {
-	bindrdataset(qpdb, qpnode, found, now, nlocktype, tlocktype,
+	bindrdataset(qpdb, qpnode, found, now, nlocktype,
 		     rdataset DNS__DB_FLARG_PASS);
 	qpcache_hit(qpdb, found);
 	if (!NEGATIVE(found) && foundsig != NULL) {
-		bindrdataset(qpdb, qpnode, foundsig, now, nlocktype, tlocktype,
+		bindrdataset(qpdb, qpnode, foundsig, now, nlocktype,
 			     sigrdataset DNS__DB_FLARG_PASS);
 		qpcache_hit(qpdb, foundsig);
 	}
@@ -1211,8 +1218,8 @@ check_dname(qpcnode_t *node, void *arg DNS__DB_FLARG) {
 		 * alive, and we attach to the DNAME header (and its signature)
 		 * so that they stay valid after the node lock is released.
 		 */
-		qpcnode_acquire(search->qpdb, node, nlocktype,
-				isc_rwlocktype_none DNS__DB_FLARG_PASS);
+		qpcnode_acquire(search->qpdb, node,
+				nlocktype DNS__DB_FLARG_PASS);
 		search->zonecut = node;
 		search->zonecut_header = dns_slabheader_ref(found);
 		if (foundsig != NULL) {
@@ -1252,8 +1259,8 @@ find_coveringnsec(qpc_search_t *search, const dns_name_t *name,
 	/*
 	 * Look for the node in the auxiliary NSEC namespace.
 	 */
-	result = dns_qp_lookup(search->qpdb->tree, name, DNS_DBNAMESPACE_NSEC,
-			       &iter, NULL, (void **)&node, NULL);
+	result = dns_qp_lookup(&search->qpr, name, DNS_DBNAMESPACE_NSEC, &iter,
+			       NULL, (void **)&node, NULL);
 	/*
 	 * When DNS_R_PARTIALMATCH or ISC_R_NOTFOUND is returned from
 	 * dns_qp_lookup there is potentially a covering NSEC present
@@ -1280,8 +1287,8 @@ find_coveringnsec(qpc_search_t *search, const dns_name_t *name,
 	 * Lookup the predecessor in the normal namespace.
 	 */
 	node = NULL;
-	RETERR(dns_qp_getname(search->qpdb->tree, predecessor,
-			      DNS_DBNAMESPACE_NORMAL, (void **)&node, NULL));
+	RETERR(dns_qp_getname(&search->qpr, predecessor, DNS_DBNAMESPACE_NORMAL,
+			      (void **)&node, NULL));
 	dns_name_copy(&node->name, fname);
 
 	nlock = &search->qpdb->buckets[node->locknum].lock;
@@ -1293,7 +1300,7 @@ find_coveringnsec(qpc_search_t *search, const dns_name_t *name,
 	    (foundsig == NULL || header_trust(foundsig) == dns_trust_secure))
 	{
 		bindrdatasets(search->qpdb, node, found, foundsig, search->now,
-			      nlocktype, isc_rwlocktype_none, rdataset,
+			      nlocktype, rdataset,
 			      sigrdataset DNS__DB_FLARG_PASS);
 		dns_name_copy(fname, foundname);
 
@@ -1339,20 +1346,23 @@ qpc_search_init(qpc_search_t *search, qpcache_t *db, unsigned int options,
 	search->zonecut = NULL;
 	search->zonecut_header = NULL;
 	search->zonecut_sigheader = NULL;
+
+	dns_qpmulti_query(search->qpdb->tree, &search->qpr);
 }
 
 static void
 qpc_search_deinit(qpc_search_t *search DNS__DB_FLARG) {
+	dns_qpread_destroy(search->qpdb->tree, &search->qpr);
+
 	if (search->zonecut != NULL) {
 		qpcnode_t *node = search->zonecut;
 		isc_rwlock_t *nlock =
 			&search->qpdb->buckets[node->locknum].lock;
 		isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
-		isc_rwlocktype_t tlocktype = isc_rwlocktype_none;
 
 		NODE_RDLOCK(nlock, &nlocktype);
 		qpcnode_release(search->qpdb, node, &nlocktype,
-				&tlocktype DNS__DB_FLARG_PASS);
+				NULL DNS__DB_FLARG_PASS);
 		NODE_UNLOCK(nlock, &nlocktype);
 	}
 
@@ -1379,7 +1389,6 @@ qpcache_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	bool all_negative = true;
 	bool empty_node = true;
 	isc_rwlock_t *nlock = NULL;
-	isc_rwlocktype_t tlocktype = isc_rwlocktype_none;
 	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
 	dns_slabheader_t *found = NULL, *foundsig = NULL;
 	dns_slabheader_t *nsecheader = NULL, *nsecsig = NULL;
@@ -1402,13 +1411,11 @@ qpcache_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	REQUIRE(VALID_QPDB((qpcache_t *)db));
 	REQUIRE(version == NULL);
 
-	TREE_RDLOCK(&search.qpdb->tree_lock, &tlocktype);
-
 	/*
 	 * Search down from the root of the tree.
 	 */
-	result = dns_qp_lookup(search.qpdb->tree, name, DNS_DBNAMESPACE_NORMAL,
-			       NULL, &search.chain, (void **)&node, NULL);
+	result = dns_qp_lookup(&search.qpr, name, DNS_DBNAMESPACE_NORMAL, NULL,
+			       &search.chain, (void **)&node, NULL);
 	if (result != ISC_R_NOTFOUND && foundname != NULL) {
 		dns_name_copy(&node->name, foundname);
 	}
@@ -1596,8 +1603,8 @@ qpcache_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		    nsecheader != NULL)
 		{
 			bindrdatasets(search.qpdb, node, nsecheader, nsecsig,
-				      search.now, nlocktype, tlocktype,
-				      rdataset, sigrdataset DNS__DB_FLARG_PASS);
+				      search.now, nlocktype, rdataset,
+				      sigrdataset DNS__DB_FLARG_PASS);
 			result = DNS_R_COVERINGNSEC;
 			goto node_exit;
 		}
@@ -1656,7 +1663,7 @@ qpcache_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	    result == DNS_R_NCACHENXRRSET)
 	{
 		bindrdatasets(search.qpdb, node, found, foundsig, search.now,
-			      nlocktype, tlocktype, rdataset,
+			      nlocktype, rdataset,
 			      sigrdataset DNS__DB_FLARG_PASS);
 	}
 
@@ -1664,8 +1671,6 @@ node_exit:
 	NODE_UNLOCK(nlock, &nlocktype);
 
 tree_exit:
-	TREE_UNLOCK(&search.qpdb->tree_lock, &tlocktype);
-
 	qpc_search_deinit(&search DNS__DB_FLARG_PASS);
 
 	update_cachestats(search.qpdb, result);
@@ -1727,7 +1732,7 @@ qpcache_findrdataset(dns_db_t *db, dns_dbnode_t *node, dns_dbversion_t *version,
 
 	if (found != NULL) {
 		bindrdatasets(qpdb, qpnode, found, foundsig, search.now,
-			      nlocktype, isc_rwlocktype_none, rdataset,
+			      nlocktype, rdataset,
 			      sigrdataset DNS__DB_FLARG_PASS);
 	}
 
@@ -1822,22 +1827,18 @@ qpcnode_expiredata(dns_dbnode_t *node, void *data) {
 
 	dns_slabheader_t *header = data;
 	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
-	isc_rwlocktype_t tlocktype = isc_rwlocktype_none;
 
 	isc_rwlock_t *nlock = &qpdb->buckets[qpnode->locknum].lock;
 	NODE_WRLOCK(nlock, &nlocktype);
 	(void)expire_header(qpdb, qpnode, header, &nlocktype,
-			    &tlocktype DNS__DB_FILELINE);
+			    NULL DNS__DB_FILELINE);
 	NODE_UNLOCK(nlock, &nlocktype);
-	INSIST(tlocktype == isc_rwlocktype_none);
 }
 
 static void
-qpcache__destroy(qpcache_t *qpdb) {
-	unsigned int i;
+qpcache__destroy_rcu(struct rcu_head *rcu_head) {
+	qpcache_t *qpdb = caa_container_of(rcu_head, qpcache_t, rcu_head);
 	char buf[DNS_NAME_FORMATSIZE];
-
-	dns_qp_destroy(&qpdb->tree);
 
 	if (dns_name_dynamic(&qpdb->common.origin)) {
 		dns_name_format(&qpdb->common.origin, buf, sizeof(buf));
@@ -1851,7 +1852,8 @@ qpcache__destroy(qpcache_t *qpdb) {
 	if (dns_name_dynamic(&qpdb->common.origin)) {
 		dns_name_free(&qpdb->common.origin, qpdb->common.mctx);
 	}
-	for (i = 0; i < qpdb->buckets_count; i++) {
+
+	for (size_t i = 0; i < qpdb->buckets_count; i++) {
 		NODE_DESTROYLOCK(&qpdb->buckets[i].lock);
 
 		INSIST(ISC_SIEVE_EMPTY(qpdb->buckets[i].sieve));
@@ -1866,11 +1868,14 @@ qpcache__destroy(qpcache_t *qpdb) {
 		isc_stats_detach(&qpdb->cachestats);
 	}
 
-	TREE_DESTROYLOCK(&qpdb->tree_lock);
 	isc_refcount_destroy(&qpdb->references);
 	isc_refcount_destroy(&qpdb->common.references);
 
 	isc_rwlock_destroy(&qpdb->lock);
+
+	isc_mem_cput(qpdb->common.mctx, qpdb->quiescent_jobs,
+		     qpdb->buckets_count, sizeof(qpdb->quiescent_jobs[0]));
+
 	qpdb->common.magic = 0;
 	qpdb->common.impmagic = 0;
 
@@ -1880,8 +1885,35 @@ qpcache__destroy(qpcache_t *qpdb) {
 }
 
 static void
+qpcache__destroy(qpcache_t *qpdb) {
+	dns_qpmulti_destroy(&qpdb->tree);
+
+	call_rcu(&qpdb->rcu_head, qpcache__destroy_rcu);
+}
+
+static void
+qpcache_compact_stop(void *arg) {
+	qpcache_t *qpdb = (qpcache_t *)arg;
+
+	isc_loop_quiescent_stop(isc_loop(), &qpdb->quiescent_jobs[isc_tid()]);
+	isc_loop_unref(isc_loop_get(isc_tid()));
+
+	qpcache_detach(&qpdb);
+}
+
+static void
 qpcache_destroy(dns_db_t *arg) {
 	qpcache_t *qpdb = (qpcache_t *)arg;
+
+	/*
+	 * Each loop stops its own collector, because a quiescent job may
+	 * only be started and stopped from the loop that runs it. The last
+	 * one to get there releases the database.
+	 */
+	for (size_t i = 0; i < qpdb->buckets_count; i++) {
+		qpcache_ref(qpdb);
+		isc_async_run(isc_loop_get(i), qpcache_compact_stop, qpdb);
+	}
 
 	qpcache_detach(&qpdb);
 }
@@ -1890,31 +1922,61 @@ qpcache_destroy(dns_db_t *arg) {
  * Clean up dead nodes.  These are nodes which have no references, and
  * have no data.  They are dead but we could not or chose not to delete
  * them when we deleted all the data at that node because we did not want
- * to wait for the tree write lock.
+ * to open a write transaction.
  */
 static void
-cleanup_deadnodes(qpcache_t *qpdb, uint16_t locknum) {
-	isc_rwlocktype_t tlocktype = isc_rwlocktype_none;
+prune_deadnodes(qpcache_t *qpdb, uint16_t locknum, dns_qp_t *qp) {
 	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
 	isc_rwlock_t *nlock = &qpdb->buckets[locknum].lock;
 	qpcnode_t *qpnode = NULL, *qpnext = NULL;
 	isc_queue_t deadnodes;
 
-	INSIST(locknum < qpdb->buckets_count);
-
 	isc_queue_init(&deadnodes);
 
-	TREE_WRLOCK(&qpdb->tree_lock, &tlocktype);
 	NODE_WRLOCK(nlock, &nlocktype);
 
 	isc_queue_splice(&deadnodes, &qpdb->buckets[locknum].deadnodes);
+
 	isc_queue_for_each_entry_safe(&deadnodes, qpnode, qpnext, deadlink) {
-		qpcnode_release(qpdb, qpnode, &nlocktype,
-				&tlocktype DNS__DB_FILELINE);
+		qpcnode_release(qpdb, qpnode, &nlocktype, qp DNS__DB_FILELINE);
 	}
 
 	NODE_UNLOCK(nlock, &nlocktype);
-	TREE_UNLOCK(&qpdb->tree_lock, &tlocktype);
+}
+
+/*%
+ * Get rid of this loop's dead nodes inside a write transaction the caller
+ * already holds, so that they do not need a transaction of their own. A
+ * transaction is by far the most expensive part of deleting a node: it
+ * copies every trie cell between the root and the leaf.
+ */
+static void
+prune_deadnodes_locally(qpcache_t *qpdb, dns_qp_t *qp) {
+	isc_tid_t tid = isc_tid();
+
+	if (tid != ISC_TID_UNKNOWN && (size_t)tid < qpdb->buckets_count) {
+		prune_deadnodes(qpdb, tid, qp);
+	}
+}
+
+static void
+cleanup_deadnodes(qpcache_t *qpdb, uint16_t locknum) {
+	dns_qp_t *qp = NULL;
+
+	INSIST(locknum < qpdb->buckets_count);
+
+	/*
+	 * Another loop may have emptied this bucket already, by pruning it
+	 * from a transaction of its own. Opening one here just to find
+	 * nothing to do would publish a new version of the trie for free.
+	 */
+	if (isc_queue_empty(&qpdb->buckets[locknum].deadnodes)) {
+		return;
+	}
+
+	dns_qpmulti_write(qpdb->tree, &qp);
+	prune_deadnodes(qpdb, locknum, qp);
+	dns_qpmulti_commit(qpdb->tree, &qp);
 }
 
 static void
@@ -1934,15 +1996,21 @@ cleanup_deadnodes_cb(void *arg) {
  * few cases where the node can be in the deadnode list (only empty nodes can
  * have been added to the list).
  */
-static void
-reactivate_node(qpcache_t *qpdb, qpcnode_t *node,
-		isc_rwlocktype_t tlocktype ISC_ATTR_UNUSED DNS__DB_FLARG) {
+static isc_result_t
+reactivate_node(qpcache_t *qpdb, qpcnode_t *node DNS__DB_FLARG) {
 	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
 	isc_rwlock_t *nlock = &qpdb->buckets[node->locknum].lock;
+	isc_result_t result = ISC_R_SUCCESS;
 
 	NODE_RDLOCK(nlock, &nlocktype);
-	qpcnode_acquire(qpdb, node, nlocktype, tlocktype DNS__DB_FLARG_PASS);
+	if (!node->deleted) {
+		qpcnode_acquire(qpdb, node, nlocktype DNS__DB_FLARG_PASS);
+	} else {
+		result = ISC_R_NOTFOUND;
+	}
 	NODE_UNLOCK(nlock, &nlocktype);
+
+	return result;
 }
 
 static qpcnode_t *
@@ -1982,36 +2050,42 @@ qpcache_findnode(dns_db_t *db, const dns_name_t *name, bool create,
 	qpcache_t *qpdb = (qpcache_t *)db;
 	qpcnode_t *node = NULL;
 	isc_result_t result;
-	isc_rwlocktype_t tlocktype = isc_rwlocktype_none;
 	dns_namespace_t nspace = DNS_DBNAMESPACE_NORMAL;
+	dns_qpread_t qpr;
+	dns_qp_t *qp = NULL;
 
-	TREE_RDLOCK(&qpdb->tree_lock, &tlocktype);
-	result = dns_qp_getname(qpdb->tree, name, nspace, (void **)&node, NULL);
-	if (result != ISC_R_SUCCESS) {
-		if (!create) {
-			goto unlock;
-		}
-		/*
-		 * Try to upgrade the lock and if that fails unlock then relock.
-		 */
-		TREE_FORCEUPGRADE(&qpdb->tree_lock, &tlocktype);
-		result = dns_qp_getname(qpdb->tree, name, nspace,
-					(void **)&node, NULL);
-		if (result != ISC_R_SUCCESS) {
-			node = new_qpcnode(qpdb, name, nspace);
-			result = dns_qp_insert(qpdb->tree, node, 0);
-			INSIST(result == ISC_R_SUCCESS);
-			qpcnode_unref(node);
-		}
+	/* lookup the node */
+	dns_qpmulti_query(qpdb->tree, &qpr);
+	result = dns_qp_getname(&qpr, name, nspace, (void **)&node, NULL);
+	if (result == ISC_R_SUCCESS) {
+		/* maybe we found already deleted node */
+		result = reactivate_node(qpdb, node DNS__DB_FLARG_PASS);
+	}
+	dns_qpread_destroy(qpdb->tree, &qpr);
+
+	if (result == ISC_R_SUCCESS) {
+		*nodep = (dns_dbnode_t *)node;
+		return ISC_R_SUCCESS;
+	}
+	if (!create) {
+		return ISC_R_NOTFOUND;
 	}
 
-	reactivate_node(qpdb, node, tlocktype DNS__DB_FLARG_PASS);
-
+	/* create the new node */
+	dns_qpmulti_write(qpdb->tree, &qp);
+	result = dns_qp_getname(qp, name, nspace, (void **)&node, NULL);
+	if (result != ISC_R_SUCCESS) {
+		node = new_qpcnode(qpdb, name, nspace);
+		result = dns_qp_insert(qp, node, 0);
+		INSIST(result == ISC_R_SUCCESS);
+		qpcnode_unref(node);
+	}
+	RUNTIME_CHECK(reactivate_node(qpdb, node DNS__DB_FLARG_PASS) ==
+		      ISC_R_SUCCESS);
 	*nodep = (dns_dbnode_t *)node;
-unlock:
-	TREE_UNLOCK(&qpdb->tree_lock, &tlocktype);
-
-	return result;
+	prune_deadnodes_locally(qpdb, qp);
+	dns_qpmulti_commit(qpdb->tree, &qp);
+	return ISC_R_SUCCESS;
 }
 
 static isc_result_t
@@ -2026,12 +2100,15 @@ qpcache_createiterator(dns_db_t *db, unsigned int options ISC_ATTR_UNUSED,
 	*qpdbiter = (qpc_dbit_t){
 		.common.methods = &dbiterator_methods,
 		.common.magic = DNS_DBITERATOR_MAGIC,
+		/*
+		 * The read handle and the cursor are taken in
+		 * resume_iteration(), not here.
+		 */
 		.paused = true,
 	};
 
 	qpdbiter->name = dns_fixedname_initname(&qpdbiter->fixed);
 	dns_db_attach(db, &qpdbiter->common.db);
-	dns_qpiter_init(qpdb->tree, &qpdbiter->iter);
 
 	*iteratorp = (dns_dbiterator_t *)qpdbiter;
 	return ISC_R_SUCCESS;
@@ -2083,8 +2160,7 @@ qpcache_allrdatasets(dns_db_t *db, dns_dbnode_t *node, dns_dbversion_t *version,
 		.rdatasets = ISC_LIST_INITIALIZER,
 	};
 
-	qpcnode_acquire(qpdb, qpnode, isc_rwlocktype_none,
-			isc_rwlocktype_none DNS__DB_FLARG_PASS);
+	qpcnode_acquire(qpdb, qpnode, isc_rwlocktype_none DNS__DB_FLARG_PASS);
 
 	NODE_RDLOCK(nlock, &nlocktype);
 
@@ -2097,8 +2173,7 @@ qpcache_allrdatasets(dns_db_t *db, dns_dbnode_t *node, dns_dbversion_t *version,
 			dns_rdataset_init(rdataset);
 
 			bindrdataset(qpdb, qpnode, header, iterator->common.now,
-				     nlocktype, isc_rwlocktype_none,
-				     rdataset DNS__DB_FLARG_PASS);
+				     nlocktype, rdataset DNS__DB_FLARG_PASS);
 
 			ISC_LIST_APPEND(iterator->rdatasets, rdataset, link);
 		}
@@ -2132,8 +2207,7 @@ qpcnode_attachnode(dns_dbnode_t *source, dns_dbnode_t **targetp DNS__DB_FLARG) {
 	qpcnode_t *node = (qpcnode_t *)source;
 	qpcache_t *qpdb = (qpcache_t *)node->qpdb;
 
-	qpcnode_acquire(qpdb, node, isc_rwlocktype_none,
-			isc_rwlocktype_none DNS__DB_FLARG_PASS);
+	qpcnode_acquire(qpdb, node, isc_rwlocktype_none DNS__DB_FLARG_PASS);
 
 	*targetp = source;
 }
@@ -2142,7 +2216,6 @@ static void
 qpcnode_detachnode(dns_dbnode_t **nodep DNS__DB_FLARG) {
 	qpcnode_t *node = NULL;
 	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
-	isc_rwlocktype_t tlocktype = isc_rwlocktype_none;
 	isc_rwlock_t *nlock = NULL;
 
 	REQUIRE(nodep != NULL && *nodep != NULL);
@@ -2164,7 +2237,7 @@ qpcnode_detachnode(dns_dbnode_t **nodep DNS__DB_FLARG) {
 
 	rcu_read_lock();
 	NODE_RDLOCK(nlock, &nlocktype);
-	qpcnode_release(qpdb, node, &nlocktype, &tlocktype DNS__DB_FLARG_PASS);
+	qpcnode_release(qpdb, node, &nlocktype, NULL DNS__DB_FLARG_PASS);
 	NODE_UNLOCK(nlock, &nlocktype);
 	rcu_read_unlock();
 
@@ -2175,8 +2248,7 @@ static isc_result_t
 check_ncache_block(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *header,
 		   dns_slabheader_t *newheader, dns_trust_t trust,
 		   dns_rdataset_t *addedrdataset, isc_stdtime_t now,
-		   isc_rwlocktype_t nlocktype,
-		   isc_rwlocktype_t tlocktype DNS__DB_FLARG) {
+		   isc_rwlocktype_t nlocktype DNS__DB_FLARG) {
 	bool block = false;
 
 	/*
@@ -2207,7 +2279,6 @@ check_ncache_block(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *header,
 		} else {
 			qpcache_hit(qpdb, header);
 			bindrdataset(qpdb, qpnode, header, now, nlocktype,
-				     tlocktype,
 				     addedrdataset DNS__DB_FLARG_PASS);
 			return DNS_R_UNCHANGED;
 		}
@@ -2218,7 +2289,7 @@ check_ncache_block(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *header,
 static isc_result_t
 add(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *newheader,
     unsigned int options, dns_rdataset_t *addedrdataset, isc_stdtime_t now,
-    isc_rwlocktype_t nlocktype, isc_rwlocktype_t tlocktype DNS__DB_FLARG) {
+    isc_rwlocktype_t nlocktype, dns_qp_t *qp DNS__DB_FLARG) {
 	dns_slabheader_t *prioheader = NULL, *evictheader = NULL;
 	dns_slabheader_t *oldheader = NULL, *related = NULL;
 	dns_trust_t trust;
@@ -2266,7 +2337,7 @@ add(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *newheader,
 			{
 				qpcache_hit(qpdb, header);
 				bindrdataset(qpdb, qpnode, header, now,
-					     nlocktype, tlocktype,
+					     nlocktype,
 					     addedrdataset DNS__DB_FLARG_PASS);
 				return DNS_R_UNCHANGED;
 			}
@@ -2313,7 +2384,7 @@ add(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *newheader,
 			 */
 			isc_result_t result = check_ncache_block(
 				qpdb, qpnode, header, newheader, trust,
-				addedrdataset, now, nlocktype, tlocktype);
+				addedrdataset, now, nlocktype);
 			if (result == DNS_R_UNCHANGED) {
 				return result;
 			}
@@ -2374,7 +2445,6 @@ add(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *newheader,
 		if (trust < oldtrust && ACTIVE(oldheader, now)) {
 			qpcache_hit(qpdb, oldheader);
 			bindrdataset(qpdb, qpnode, oldheader, now, nlocktype,
-				     tlocktype,
 				     addedrdataset DNS__DB_FLARG_PASS);
 			if (ACTIVE(oldheader, now) &&
 			    (options & DNS_DBADD_EQUALOK) != 0 &&
@@ -2415,7 +2485,6 @@ add(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *newheader,
 			}
 			qpcache_hit(qpdb, oldheader);
 			bindrdataset(qpdb, qpnode, oldheader, now, nlocktype,
-				     tlocktype,
 				     addedrdataset DNS__DB_FLARG_PASS);
 			if ((options & DNS_DBADD_EQUALOK) != 0) {
 				/*
@@ -2464,7 +2533,6 @@ add(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *newheader,
 			}
 			qpcache_hit(qpdb, oldheader);
 			bindrdataset(qpdb, qpnode, oldheader, now, nlocktype,
-				     tlocktype,
 				     addedrdataset DNS__DB_FLARG_PASS);
 			if ((options & DNS_DBADD_EQUALOK) != 0) {
 				/*
@@ -2505,7 +2573,7 @@ add(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *newheader,
 		newheader->related = dns_slabheader_ref(related);
 	}
 
-	bindrdataset(qpdb, qpnode, newheader, now, nlocktype, tlocktype,
+	bindrdataset(qpdb, qpnode, newheader, now, nlocktype,
 		     addedrdataset DNS__DB_FLARG_PASS);
 
 	if (oldheader == NULL && overmaxtype(qpdb, ntypes)) {
@@ -2520,8 +2588,7 @@ add(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *newheader,
 		}
 	}
 
-	qpcache_miss(qpdb, newheader, &nlocktype,
-		     &tlocktype DNS__DB_FLARG_PASS);
+	qpcache_miss(qpdb, newheader, &nlocktype, qp DNS__DB_FLARG_PASS);
 
 	/*
 	 * We've added a proof that a rdtype doesn't exist.
@@ -2590,7 +2657,6 @@ qpcache_addrdataset(dns_db_t *db, dns_dbnode_t *node, dns_dbversion_t *version,
 	dns_slabheader_t *newheader = NULL;
 	isc_result_t result;
 	bool newnsec = false;
-	isc_rwlocktype_t tlocktype = isc_rwlocktype_none;
 	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
 	isc_rwlock_t *nlock = NULL;
 	dns_fixedname_t fixed;
@@ -2670,12 +2736,9 @@ qpcache_addrdataset(dns_db_t *db, dns_dbnode_t *node, dns_dbversion_t *version,
 		NODE_UNLOCK(nlock, &nlocktype);
 	}
 
-	/*
-	 * If we're adding a delegation type or adding to the auxiliary
-	 * NSEC tree, hold an exclusive lock on the tree.
-	 */
+	dns_qp_t *qp = NULL;
 	if (newnsec) {
-		TREE_WRLOCK(&qpdb->tree_lock, &tlocktype);
+		dns_qpmulti_write(qpdb->tree, &qp);
 	}
 
 	NODE_WRLOCK(nlock, &nlocktype);
@@ -2683,13 +2746,13 @@ qpcache_addrdataset(dns_db_t *db, dns_dbnode_t *node, dns_dbversion_t *version,
 	if (newnsec && !qpnode->havensec) {
 		qpcnode_t *nsecnode = NULL;
 
-		result = dns_qp_getname(qpdb->tree, name, DNS_DBNAMESPACE_NSEC,
+		result = dns_qp_getname(qp, name, DNS_DBNAMESPACE_NSEC,
 					(void **)&nsecnode, NULL);
 		if (result != ISC_R_SUCCESS) {
 			INSIST(nsecnode == NULL);
 			nsecnode = new_qpcnode(qpdb, name,
 					       DNS_DBNAMESPACE_NSEC);
-			result = dns_qp_insert(qpdb->tree, nsecnode, 0);
+			result = dns_qp_insert(qp, nsecnode, 0);
 			INSIST(result == ISC_R_SUCCESS);
 			qpcnode_detach(&nsecnode);
 		}
@@ -2697,7 +2760,7 @@ qpcache_addrdataset(dns_db_t *db, dns_dbnode_t *node, dns_dbversion_t *version,
 	}
 
 	result = add(qpdb, qpnode, newheader, options, addedrdataset, now,
-		     nlocktype, tlocktype DNS__DB_FLARG_PASS);
+		     nlocktype, qp DNS__DB_FLARG_PASS);
 
 	if (result == ISC_R_SUCCESS) {
 		DNS_SLABHEADER_SETATTR(newheader, DNS_SLABHEADERATTR_STATCOUNT);
@@ -2709,15 +2772,13 @@ qpcache_addrdataset(dns_db_t *db, dns_dbnode_t *node, dns_dbversion_t *version,
 
 	NODE_UNLOCK(nlock, &nlocktype);
 
+	if (newnsec) {
+		dns_qpmulti_commit(qpdb->tree, &qp);
+	}
+
 	if (result == ISC_R_EXISTS) {
 		result = ISC_R_SUCCESS;
 	}
-
-	if (tlocktype != isc_rwlocktype_none) {
-		TREE_UNLOCK(&qpdb->tree_lock, &tlocktype);
-	}
-
-	INSIST(tlocktype == isc_rwlocktype_none);
 
 	return result;
 cleanup:
@@ -2770,15 +2831,35 @@ static unsigned int
 nodecount(dns_db_t *db) {
 	qpcache_t *qpdb = (qpcache_t *)db;
 	dns_qp_memusage_t mu;
-	isc_rwlocktype_t tlocktype = isc_rwlocktype_none;
 
 	REQUIRE(VALID_QPDB(qpdb));
 
-	TREE_RDLOCK(&qpdb->tree_lock, &tlocktype);
-	mu = dns_qp_memusage(qpdb->tree);
-	TREE_UNLOCK(&qpdb->tree_lock, &tlocktype);
+	mu = dns_qpmulti_memusage(qpdb->tree);
 
 	return mu.leaves;
+}
+
+/*
+ * Runs once per iteration of the event loop, between its callbacks:
+ * one bounded step of compaction whenever the trie has garbage to
+ * collect, and nothing but a flag check otherwise. It never blocks on
+ * the trie's mutex.
+ */
+static void
+qpcache_compact(void *arg) {
+	qpcache_t *qpdb = arg;
+
+	if (dns_qpmulti_gcpending(qpdb->tree)) {
+		(void)dns_qpmulti_gcstep(qpdb->tree);
+	}
+}
+
+static void
+qpcache_compact_start(void *arg) {
+	qpcache_t *qpdb = arg;
+
+	isc_loop_quiescent_start(isc_loop(), &qpdb->quiescent_jobs[isc_tid()],
+				 qpcache_compact, qpdb);
 }
 
 isc_result_t
@@ -2807,10 +2888,11 @@ dns__qpcache_create(isc_mem_t *mctx, const dns_name_t *origin,
 		.common.references = 1,
 		.references = 1,
 		.buckets_count = nloops,
+		.quiescent_jobs = isc_mem_cget(mctx, nloops,
+					       sizeof(qpdb->quiescent_jobs[0])),
 	};
 
 	isc_rwlock_init(&qpdb->lock);
-	TREE_INITLOCK(&qpdb->tree_lock);
 
 	qpdb->buckets_count = isc_loopmgr_nloops();
 
@@ -2838,7 +2920,30 @@ dns__qpcache_create(isc_mem_t *mctx, const dns_name_t *origin,
 	/*
 	 * Make the qp trie.
 	 */
-	dns_qp_create(mctx, &qpmethods, qpdb, &qpdb->tree);
+	dns_qpmulti_create(mctx, &qpmethods, qpdb, &qpdb->tree);
+
+	/*
+	 * A quiescent job may only be started from the loop that runs it,
+	 * so every loop but this one starts its own. Each of those runs
+	 * before that loop's qpcache_compact_stop(), which is posted to the
+	 * same queue, so none of them can outlive the database.
+	 */
+	for (size_t tid = 0; tid < nloops; tid++) {
+		/*
+		 * Hold the loop so that it is still there to be posted to
+		 * when the database is destroyed, which may happen after
+		 * the loop manager has begun shutting down.
+		 */
+		(void)isc_loop_ref(isc_loop_get(tid));
+
+		if (tid == (size_t)isc_tid()) {
+			isc_loop_quiescent_start(loop,
+						 &qpdb->quiescent_jobs[tid],
+						 qpcache_compact, qpdb);
+			continue;
+		}
+		isc_async_run(isc_loop_get(tid), qpcache_compact_start, qpdb);
+	}
 
 	qpdb->common.magic = DNS_DB_MAGIC;
 	qpdb->common.impmagic = QPDB_MAGIC;
@@ -2923,8 +3028,12 @@ reference_iter_node(qpc_dbit_t *qpdbiter DNS__DB_FLARG) {
 		return;
 	}
 
-	INSIST(qpdbiter->tree_locked != isc_rwlocktype_none);
-	reactivate_node(qpdb, node, qpdbiter->tree_locked DNS__DB_FLARG_PASS);
+	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
+	isc_rwlock_t *nlock = &qpdb->buckets[node->locknum].lock;
+
+	NODE_RDLOCK(nlock, &nlocktype);
+	qpcnode_acquire(qpdb, node, nlocktype DNS__DB_FLARG_PASS);
+	NODE_UNLOCK(nlock, &nlocktype);
 }
 
 static void
@@ -2933,50 +3042,77 @@ dereference_iter_node(qpc_dbit_t *qpdbiter DNS__DB_FLARG) {
 	qpcnode_t *node = qpdbiter->node;
 	isc_rwlock_t *nlock = NULL;
 	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
-	isc_rwlocktype_t tlocktype = qpdbiter->tree_locked;
 
 	if (node == NULL) {
 		return;
 	}
 
-	REQUIRE(tlocktype != isc_rwlocktype_write);
-
 	nlock = &qpdb->buckets[node->locknum].lock;
 	NODE_RDLOCK(nlock, &nlocktype);
-	qpcnode_release(qpdb, node, &nlocktype,
-			&qpdbiter->tree_locked DNS__DB_FLARG_PASS);
+	qpcnode_release(qpdb, node, &nlocktype, NULL DNS__DB_FLARG_PASS);
 	NODE_UNLOCK(nlock, &nlocktype);
-
-	INSIST(qpdbiter->tree_locked == tlocktype);
 
 	qpdbiter->node = NULL;
 }
 
+/*
+ * Order two nodes the way the trie does. A node's stored key ends with
+ * the terminator dns_qpkey_fromname() writes, which is what the trie
+ * reads past the end of a shorter key, so the keys compare directly.
+ */
+static int
+qpcnode_keycmp(const qpcnode_t *a, const qpcnode_t *b) {
+	size_t len = (a->keylen < b->keylen ? a->keylen : b->keylen) + 1;
+	int cmp = memcmp(a->key, b->key, len);
+
+	if (cmp != 0) {
+		return cmp;
+	}
+	return a->keylen < b->keylen ? -1 : a->keylen > b->keylen ? 1 : 0;
+}
+
 static void
-resume_iteration(qpc_dbit_t *qpdbiter, bool continuing) {
+resume_iteration(qpc_dbit_t *qpdbiter) {
 	qpcache_t *qpdb = (qpcache_t *)qpdbiter->common.db;
 
 	REQUIRE(qpdbiter->paused);
-	REQUIRE(qpdbiter->tree_locked == isc_rwlocktype_none);
-
-	TREE_RDLOCK(&qpdb->tree_lock, &qpdbiter->tree_locked);
 
 	/*
-	 * If we're being called from dbiterator_next, we may need
-	 * to reinitialize the iterator to the current name. The
-	 * tree could have changed while it was unlocked, which
-	 * would make the iterator traversal inconsistent.
-	 *
-	 * As long as the iterator is holding a reference to
-	 * qpdbiter->node, the node won't be removed from the tree,
-	 * so the lookup should always succeed.
+	 * A query handle is an RCU read section, so it is only held while
+	 * the iterator is running: it must not span a return to the event
+	 * loop, and it belongs to whichever thread does the traversal.
 	 */
-	if (continuing && qpdbiter->node != NULL) {
+	dns_qpmulti_query(qpdb->tree, &qpdbiter->qpr);
+
+	/*
+	 * The handle is a fresh view of the trie, and the cursor points
+	 * into the version it was built from, so it has to be rebuilt
+	 * from the name we stopped at. The trie may have changed in the
+	 * meantime: our node can have been removed from the published
+	 * version, in which case dns_qp_lookup() leaves the cursor on its
+	 * closest predecessor, which is where iteration resumes.
+	 */
+	if (qpdbiter->node != NULL) {
+		void *pval = NULL;
 		isc_result_t result;
-		result = dns_qp_lookup(qpdb->tree, qpdbiter->name,
+
+		result = dns_qp_lookup(&qpdbiter->qpr, qpdbiter->name,
 				       DNS_DBNAMESPACE_NORMAL, &qpdbiter->iter,
 				       NULL, NULL, NULL);
-		INSIST(result == ISC_R_SUCCESS);
+		if (result != ISC_R_SUCCESS &&
+		    dns_qpiter_current(&qpdbiter->iter, &pval, NULL) ==
+			    ISC_R_SUCCESS &&
+		    qpcnode_keycmp(pval, qpdbiter->node) > 0)
+		{
+			/*
+			 * Our node is gone and nothing in the trie comes
+			 * before it, so the predecessor search wrapped the
+			 * cursor around to the last key. Everything that is
+			 * left sorts after the name we stopped at, so start
+			 * again from the beginning.
+			 */
+			dns_qpiter_init(&qpdbiter->qpr, &qpdbiter->iter);
+		}
 	}
 
 	qpdbiter->paused = false;
@@ -2988,10 +3124,9 @@ dbiterator_destroy(dns_dbiterator_t **iteratorp DNS__DB_FLARG) {
 	qpcache_t *qpdb = (qpcache_t *)qpdbiter->common.db;
 	dns_db_t *db = NULL;
 
-	if (qpdbiter->tree_locked == isc_rwlocktype_read) {
-		TREE_UNLOCK(&qpdb->tree_lock, &qpdbiter->tree_locked);
+	if (!qpdbiter->paused) {
+		dns_qpread_destroy(qpdb->tree, &qpdbiter->qpr);
 	}
-	INSIST(qpdbiter->tree_locked == isc_rwlocktype_none);
 
 	dereference_iter_node(qpdbiter DNS__DB_FLARG_PASS);
 
@@ -3008,7 +3143,6 @@ static isc_result_t
 dbiterator_first(dns_dbiterator_t *iterator DNS__DB_FLARG) {
 	isc_result_t result;
 	qpc_dbit_t *qpdbiter = (qpc_dbit_t *)iterator;
-	qpcache_t *qpdb = (qpcache_t *)iterator->db;
 
 	if (qpdbiter->result != ISC_R_SUCCESS &&
 	    qpdbiter->result != ISC_R_NOTFOUND &&
@@ -3019,12 +3153,12 @@ dbiterator_first(dns_dbiterator_t *iterator DNS__DB_FLARG) {
 	}
 
 	if (qpdbiter->paused) {
-		resume_iteration(qpdbiter, false);
+		resume_iteration(qpdbiter);
 	}
 
 	dereference_iter_node(qpdbiter DNS__DB_FLARG_PASS);
 
-	dns_qpiter_init(qpdb->tree, &qpdbiter->iter);
+	dns_qpiter_init(&qpdbiter->qpr, &qpdbiter->iter);
 	result = dns_qpiter_next(&qpdbiter->iter, (void **)&qpdbiter->node,
 				 NULL);
 
@@ -3061,7 +3195,6 @@ dbiterator_seek(dns_dbiterator_t *iterator,
 		const dns_name_t *name DNS__DB_FLARG) {
 	isc_result_t result;
 	qpc_dbit_t *qpdbiter = (qpc_dbit_t *)iterator;
-	qpcache_t *qpdb = (qpcache_t *)iterator->db;
 
 	if (qpdbiter->result != ISC_R_SUCCESS &&
 	    qpdbiter->result != ISC_R_NOTFOUND &&
@@ -3072,12 +3205,12 @@ dbiterator_seek(dns_dbiterator_t *iterator,
 	}
 
 	if (qpdbiter->paused) {
-		resume_iteration(qpdbiter, false);
+		resume_iteration(qpdbiter);
 	}
 
 	dereference_iter_node(qpdbiter DNS__DB_FLARG_PASS);
 
-	result = dns_qp_lookup(qpdb->tree, name, DNS_DBNAMESPACE_NORMAL,
+	result = dns_qp_lookup(&qpdbiter->qpr, name, DNS_DBNAMESPACE_NORMAL,
 			       &qpdbiter->iter, NULL, (void **)&qpdbiter->node,
 			       NULL);
 
@@ -3116,7 +3249,7 @@ dbiterator_next(dns_dbiterator_t *iterator DNS__DB_FLARG) {
 	}
 
 	if (qpdbiter->paused) {
-		resume_iteration(qpdbiter, true);
+		resume_iteration(qpdbiter);
 	}
 
 	dereference_iter_node(qpdbiter DNS__DB_FLARG_PASS);
@@ -3152,15 +3285,14 @@ dbiterator_current(dns_dbiterator_t *iterator, dns_dbnode_t **nodep,
 	REQUIRE(node != NULL);
 
 	if (qpdbiter->paused) {
-		resume_iteration(qpdbiter, false);
+		resume_iteration(qpdbiter);
 	}
 
 	if (name != NULL) {
 		dns_name_copy(&node->name, name);
 	}
 
-	qpcnode_acquire(qpdb, node, isc_rwlocktype_none,
-			qpdbiter->tree_locked DNS__DB_FLARG_PASS);
+	qpcnode_acquire(qpdb, node, isc_rwlocktype_none DNS__DB_FLARG_PASS);
 
 	*nodep = (dns_dbnode_t *)qpdbiter->node;
 	return ISC_R_SUCCESS;
@@ -3168,8 +3300,8 @@ dbiterator_current(dns_dbiterator_t *iterator, dns_dbnode_t **nodep,
 
 static isc_result_t
 dbiterator_pause(dns_dbiterator_t *iterator) {
-	qpcache_t *qpdb = (qpcache_t *)iterator->db;
 	qpc_dbit_t *qpdbiter = (qpc_dbit_t *)iterator;
+	qpcache_t *qpdb = (qpcache_t *)iterator->db;
 
 	if (qpdbiter->result != ISC_R_SUCCESS &&
 	    qpdbiter->result != ISC_R_NOTFOUND &&
@@ -3183,12 +3315,8 @@ dbiterator_pause(dns_dbiterator_t *iterator) {
 		return ISC_R_SUCCESS;
 	}
 
+	dns_qpread_destroy(qpdb->tree, &qpdbiter->qpr);
 	qpdbiter->paused = true;
-
-	if (qpdbiter->tree_locked == isc_rwlocktype_read) {
-		TREE_UNLOCK(&qpdb->tree_lock, &qpdbiter->tree_locked);
-	}
-	INSIST(qpdbiter->tree_locked == isc_rwlocktype_none);
 
 	return ISC_R_SUCCESS;
 }
