@@ -1235,9 +1235,18 @@ isc_crypto_fips_enable(void) {
 }
 #endif
 
+/*
+ * OPENSSL_cleanup() in AWS-LC does nothing, so the memory allocated by the
+ * library is never freed, which is not compatible with BIND 9's memory leak
+ * detection code; keep the destroy check disabled there.
+ */
 void
 isc__crypto_setdestroycheck(bool check) {
+#if __has_include(<openssl/is_awslc.h>)
+	UNUSED(check);
+#else  /* __has_include(<openssl/is_awslc.h>) */
 	isc_mem_setdestroycheck(isc__crypto_mctx, check);
+#endif /* __has_include(<openssl/is_awslc.h>) */
 }
 
 void
