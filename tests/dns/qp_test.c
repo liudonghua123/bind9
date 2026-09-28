@@ -687,6 +687,82 @@ check_qpchain(dns_qp_t *qp, struct check_qpchain check[]) {
 	check_qpchainiter(qp, check, &iter);
 }
 
+static size_t
+qpkey_fromrelative(dns_qpkey_t key, void *uctx, void *pval, uint32_t ival) {
+	size_t keylen = qpkey_fromstring(key, uctx, pval, ival);
+	INSIST(keylen + 1 < sizeof(dns_qpkey_t));
+	memmove(key + 2, key + 1, keylen);
+	key[1] = SHIFT_NOBYTE;
+	return keylen + 1;
+}
+
+ISC_RUN_TEST_IMPL(relative_qpchain) {
+	dns_qp_t *qp = NULL;
+	const char names[][16] = { "@", "a", "b.a", "z" };
+	dns_namespace_t spaces[] = { DNS_DBNAMESPACE_NORMAL,
+				     DNS_DBNAMESPACE_NSEC,
+				     DNS_DBNAMESPACE_NSEC3 };
+
+	dns_qpmethods_t methods = string_methods;
+	methods.makekey = qpkey_fromrelative;
+	dns_qp_create(isc_g_mctx, &methods, NULL, &qp);
+	for (size_t s = 0; s < ARRAY_SIZE(spaces); s++) {
+		for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
+			insert_name(qp, names[i], spaces[s]);
+		}
+	}
+
+	for (size_t s = 0; s < ARRAY_SIZE(spaces); s++) {
+		struct check_qpchain checks[] = {
+			{ "@", spaces[s], ISC_R_SUCCESS, 1, { "@" } },
+			{ "a", spaces[s], ISC_R_SUCCESS, 2, { "@", "a" } },
+			{ "b.a",
+			  spaces[s],
+			  ISC_R_SUCCESS,
+			  3,
+			  { "@", "a", "b.a" } },
+			{ "c.a",
+			  spaces[s],
+			  DNS_R_PARTIALMATCH,
+			  2,
+			  { "@", "a" } },
+			{ "m", spaces[s], DNS_R_PARTIALMATCH, 1, { "@" } },
+			{ NULL, 0, 0, 0, { NULL } },
+		};
+		for (size_t i = 0; checks[i].query != NULL; i++) {
+			dns_qpkey_t key;
+			size_t keylen = qpkey_fromrelative(
+				key, NULL, (void *)checks[i].query, spaces[s]);
+			for (unsigned int useiter = 0; useiter < 2; useiter++) {
+				dns_qpchain_t chain;
+				dns_qpiter_t iter;
+				void *pval = NULL;
+				uint32_t ival = 0;
+				isc_result_t result = dns_qp_lookupkey(
+					qp, key, keylen, useiter ? &iter : NULL,
+					&chain, &pval, &ival);
+				assert_int_equal(result, checks[i].result);
+				assert_int_equal(ival, spaces[s]);
+				assert_string_equal(
+					pval,
+					checks[i].names[checks[i].length - 1]);
+				assert_int_equal(dns_qpchain_length(&chain),
+						 checks[i].length);
+				for (unsigned int j = 0; j < checks[i].length;
+				     j++)
+				{
+					dns_qpchain_node(&chain, j, &pval,
+							 &ival);
+					assert_string_equal(pval,
+							    checks[i].names[j]);
+					assert_int_equal(ival, spaces[s]);
+				}
+			}
+		}
+	}
+	dns_qp_destroy(&qp);
+}
+
 ISC_RUN_TEST_IMPL(qpchain) {
 	dns_qp_t *qp = NULL;
 	const char insert[][16] = { ".",      "a.",	    "b.",
@@ -2168,6 +2244,7 @@ ISC_TEST_ENTRY(qpkey_sort)
 ISC_TEST_ENTRY(qpiter)
 ISC_TEST_ENTRY(partialmatch)
 ISC_TEST_ENTRY(qpchain)
+ISC_TEST_ENTRY(relative_qpchain)
 ISC_TEST_ENTRY(predecessors)
 ISC_TEST_ENTRY(fixiterator)
 ISC_TEST_ENTRY(qpkey_delete)

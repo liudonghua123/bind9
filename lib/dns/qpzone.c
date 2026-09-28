@@ -175,6 +175,7 @@ typedef struct qpz_resign {
 ISC_REFCOUNT_STATIC_DECL(qpz_heap);
 
 struct qpznode {
+	/* The common name field is relative to the zone origin. */
 	DBNODE_FIELDS;
 	/*
 	 * 'erefs' counts external references held by a caller: for
@@ -253,6 +254,79 @@ struct qpzonedb {
 	dns_qpmulti_t *tree; /* QP trie for data storage */
 };
 
+/*
+ * Names in a qpzone QP trie are relative to the zone origin.  Keeping the
+ * conversion here makes it harder to accidentally mix an absolute API name
+ * with a relative trie key.
+ */
+static isc_result_t
+qpzone_name_torelative(qpzonedb_t *qpdb, const dns_name_t *name,
+		       dns_name_t *relative) {
+	if (!dns_name_isabsolute(name)) {
+		dns_name_clone(name, relative);
+		return ISC_R_SUCCESS;
+	}
+
+	if (!dns_name_issubdomain(name, &qpdb->common.origin)) {
+		return ISC_R_NOTFOUND;
+	}
+
+	unsigned int labels = dns_name_countlabels(name) -
+			      dns_name_countlabels(&qpdb->common.origin);
+	dns_name_getlabelsequence(name, 0, labels, relative);
+	return ISC_R_SUCCESS;
+}
+
+static isc_result_t
+qpzone_name_fromrelative(qpzonedb_t *qpdb, const dns_name_t *relative,
+			 dns_name_t *name) {
+	return dns_name_concatenate(relative, &qpdb->common.origin, name);
+}
+
+/*
+ * Give relative names a synthetic root label in the key, so the empty
+ * apex is recognized as an ancestor by the normal QP lookup rules.
+ */
+static size_t
+qpzone_key_fromname(dns_qpkey_t key, const dns_name_t *name,
+		    dns_namespace_t nspace) {
+	REQUIRE(!dns_name_isabsolute(name));
+
+	size_t keylen = dns_qpkey_fromname(key, name, nspace);
+	INSIST(keylen + 1 < sizeof(dns_qpkey_t));
+
+	/* Insert the separator after the namespace, preserving the sentinel. */
+	dns_qpshift_t separator = key[keylen]; /* SHIFT_NOBYTE */
+	memmove(key + 2, key + 1, keylen);
+	key[1] = separator;
+	return keylen + 1;
+}
+
+static isc_result_t
+qpzone_qp_getname(qpzonedb_t *qpdb, dns_qpreadable_t qpr,
+		  const dns_name_t *name, dns_namespace_t nspace, void **pval,
+		  uint32_t *ival) {
+	dns_name_t relative;
+	dns_name_init(&relative);
+	isc_result_t result = qpzone_name_torelative(qpdb, name, &relative);
+	if (result != ISC_R_SUCCESS) {
+		return result;
+	}
+	dns_qpkey_t key;
+	size_t keylen = qpzone_key_fromname(key, &relative, nspace);
+	return dns_qp_getkey(qpr, key, keylen, pval, ival);
+}
+
+/* Look up an internal name that is already relative to the zone origin. */
+static isc_result_t
+qpzone_qp_lookup(dns_qpreadable_t qpr, const dns_name_t *name,
+		 dns_namespace_t nspace, dns_qpiter_t *iter,
+		 dns_qpchain_t *chain, void **pval, uint32_t *ival) {
+	dns_qpkey_t key;
+	size_t keylen = qpzone_key_fromname(key, name, nspace);
+	return dns_qp_lookupkey(qpr, key, keylen, iter, chain, pval, ival);
+}
+
 /*%
  * Search Context
  */
@@ -263,11 +337,6 @@ typedef struct {
 	uint32_t serial;
 	unsigned int options;
 	dns_qpchain_t chain;
-	/*
-	 * Index of the origin node in 'chain'.  The nodes before it are
-	 * above the zone and must not be looked at.
-	 */
-	unsigned int chain_base;
 	dns_qpiter_t iter;
 	bool copy_name;
 	bool wild;
@@ -454,6 +523,7 @@ typedef struct qpdb_dbiterator {
 	dns_qpsnap_t *snap; /* tree snapshot */
 	dns_qpiter_t iter;  /* tree iterator */
 	qpznode_t *node;
+	bool neworigin;
 	enum { full, nonsec3, nsec3only } nsec3mode;
 } qpdb_dbiterator_t;
 
@@ -832,6 +902,11 @@ qpz_heap_destroy(qpz_heap_t *qpheap) {
 
 static qpznode_t *
 new_qpznode(qpzonedb_t *qpdb, const dns_name_t *name, dns_namespace_t nspace) {
+	dns_name_t relative;
+	dns_name_init(&relative);
+	RUNTIME_CHECK(qpzone_name_torelative(qpdb, name, &relative) ==
+		      ISC_R_SUCCESS);
+
 	qpznode_t *newdata = isc_mem_get(qpdb->common.mctx, sizeof(*newdata));
 	*newdata = (qpznode_t){
 		.next_type = ISC_SLIST_INITIALIZER,
@@ -843,7 +918,9 @@ new_qpznode(qpzonedb_t *qpdb, const dns_name_t *name, dns_namespace_t nspace) {
 	};
 
 	isc_mem_attach(qpdb->common.mctx, &newdata->mctx);
-	dns_name_dup(name, qpdb->common.mctx, &newdata->name);
+	if (relative.length != 0) {
+		dns_name_dup(&relative, qpdb->common.mctx, &newdata->name);
+	}
 
 #if DNS_DB_NODETRACE
 	fprintf(stderr, "new_qpznode:%s:%s:%d:%p->references = 1\n", __func__,
@@ -1779,10 +1856,12 @@ loading_addnode(qpz_load_t *loadctx, const dns_name_t *name,
 	isc_result_t result;
 	qpznode_t *node = NULL, *nsecnode = NULL;
 
+	REQUIRE(!dns_name_isabsolute(name));
+
 	if (type == dns_rdatatype_nsec3 || covers == dns_rdatatype_nsec3) {
-		result = dns_qp_getname(loadctx->tree, name,
-					DNS_DBNAMESPACE_NSEC3, (void **)&node,
-					NULL);
+		result = qpzone_qp_getname(qpdb, loadctx->tree, name,
+					   DNS_DBNAMESPACE_NSEC3,
+					   (void **)&node, NULL);
 		if (result == ISC_R_SUCCESS) {
 			*nodep = node;
 		} else {
@@ -1795,8 +1874,9 @@ loading_addnode(qpz_load_t *loadctx, const dns_name_t *name,
 		return;
 	}
 
-	result = dns_qp_getname(loadctx->tree, name, DNS_DBNAMESPACE_NORMAL,
-				(void **)&node, NULL);
+	result = qpzone_qp_getname(qpdb, loadctx->tree, name,
+				   DNS_DBNAMESPACE_NORMAL, (void **)&node,
+				   NULL);
 	if (result == ISC_R_SUCCESS) {
 		if (type == dns_rdatatype_nsec && node->havensec) {
 			goto done;
@@ -2197,7 +2277,8 @@ wildcardmagic(qpzonedb_t *qpdb, dns_qp_t *qp, const dns_name_t *name,
 	dns_name_getlabelsequence(name, 1, n, &foundname);
 
 	/* insert an empty node, if needed, to hold the wildcard bit */
-	result = dns_qp_getname(qp, &foundname, nspace, (void **)&node, NULL);
+	result = qpzone_qp_getname(qpdb, qp, &foundname, nspace, (void **)&node,
+				   NULL);
 	if (result != ISC_R_SUCCESS) {
 		INSIST(node == NULL);
 		node = new_qpznode(qpdb, &foundname, nspace);
@@ -2239,10 +2320,14 @@ loading_addrdataset(void *arg, const dns_name_t *name, dns_rdataset_t *rdataset,
 	isc_region_t region;
 	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
 	isc_rwlock_t *nlock = NULL;
+	dns_name_t relative = DNS_NAME_INITEMPTY;
 
 	REQUIRE(rdataset->rdclass == qpdb->common.rdclass);
+	REQUIRE(dns_name_isabsolute(name));
 
-	if (!dns_name_issubdomain(name, &qpdb->common.origin)) {
+	/* Validate and convert once for both node lookup and creation. */
+	result = qpzone_name_torelative(qpdb, name, &relative);
+	if (result != ISC_R_SUCCESS) {
 		return DNS_R_OUTOFZONE;
 	}
 
@@ -2280,7 +2365,8 @@ loading_addrdataset(void *arg, const dns_name_t *name, dns_rdataset_t *rdataset,
 			      DNS_DBNAMESPACE_NORMAL);
 	}
 
-	loading_addnode(loadctx, name, rdataset->type, rdataset->covers, &node);
+	loading_addnode(loadctx, &relative, rdataset->type, rdataset->covers,
+			&node);
 	result = dns_rdatavec_fromrdataset(rdataset, node->mctx, &region,
 					   qpdb->maxrrperset);
 	if (result != ISC_R_SUCCESS) {
@@ -2590,10 +2676,15 @@ again:
 	if (elem != NULL && RESIGN(elem->header)) {
 		header = elem->header;
 		*resign = (uint32_t)header->resign;
-		dns_name_copy(&elem->node->name, foundname);
+		result = qpzone_name_fromrelative(qpdb, &elem->node->name,
+						  foundname);
+		if (result != ISC_R_SUCCESS) {
+			goto done;
+		}
 		*typepair = header->typepair;
 		result = ISC_R_SUCCESS;
 	}
+done:
 	UNLOCK(&qpdb->heap->lock);
 	NODE_UNLOCK(nlock, &nlocktype);
 
@@ -2651,7 +2742,8 @@ findnodeintree(qpzonedb_t *qpdb, dns_qp_t *qp, const dns_name_t *name,
 	 *
 	 * First, we do a lookup ...
 	 */
-	result = dns_qp_getname(qp, name, nspace, (void **)&node, NULL);
+	result = qpzone_qp_getname(qpdb, qp, name, nspace, (void **)&node,
+				   NULL);
 	if (result == ISC_R_SUCCESS) {
 		/*
 		 * ... if the lookup is successful, we need to increase both the
@@ -2902,7 +2994,6 @@ wildcard_blocked(qpz_search_t *search, const dns_name_t *qname,
 		 dns_name_t *wname) {
 	isc_result_t result;
 	qpznode_t *next_node = NULL, *prev_node = NULL;
-	dns_name_t name;
 	dns_name_t rname;
 	dns_name_t tname;
 	dns_qpiter_t it;
@@ -2910,7 +3001,6 @@ wildcard_blocked(qpz_search_t *search, const dns_name_t *qname,
 	bool check_prev = false;
 	unsigned int n;
 
-	dns_name_init(&name);
 	dns_name_init(&tname);
 	dns_name_init(&rname);
 
@@ -2991,9 +3081,7 @@ find_wildcard(qpz_search_t *search, qpznode_t **nodep, const dns_name_t *qname,
 	 * can be no possible wildcard match and again we're done.  If not,
 	 * continue the search.
 	 */
-	for (int i = dns_qpchain_length(&search->chain) - 1;
-	     i >= (int)search->chain_base; i--)
-	{
+	for (int i = dns_qpchain_length(&search->chain) - 1; i >= 0; i--) {
 		qpznode_t *node = NULL;
 		isc_rwlock_t *nlock = NULL;
 		isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
@@ -3029,9 +3117,9 @@ find_wildcard(qpz_search_t *search, qpznode_t **nodep, const dns_name_t *qname,
 				break;
 			}
 
-			result = dns_qp_lookup(&search->qpr, wname, nspace,
-					       &wit, NULL, (void **)&wnode,
-					       NULL);
+			result = qpzone_qp_lookup(&search->qpr, wname, nspace,
+						  &wit, NULL, (void **)&wnode,
+						  NULL);
 			if (result == ISC_R_SUCCESS) {
 				/*
 				 * We have found the wildcard node.  If it
@@ -3084,16 +3172,9 @@ find_wildcard(qpz_search_t *search, qpznode_t **nodep, const dns_name_t *qname,
 }
 
 /*
- * The database may contain nodes outside the zone (out-of-zone data
- * loaded from a secondary zone file or a journal), and the iterator does
- * not stop at namespace boundaries, so the walks through the predecessors
- * of a name must know where the zone ends.
- *
- * Within a namespace the nodes of the zone form a contiguous block that
- * starts at the origin node of that namespace, so a walk backwards leaves
- * the zone exactly when it steps back from that node; this is a pointer
- * comparison.  Only a walk that starts from the end of the trie has to
- * look at the names to skip the nodes that sort after the zone.
+ * Each namespace starts at its empty relative apex name. Stop there when
+ * walking backwards so the QP iterator does not cross into another
+ * namespace.
  */
 static isc_result_t
 prev_in_zone(dns_qpiter_t *it, qpznode_t *first, qpznode_t **nodep) {
@@ -3138,9 +3219,9 @@ previous_closest_nsec(dns_rdatatype_t type, qpz_search_t *search,
 			 * NSEC namespace.
 			 */
 			*firstp = false;
-			result = dns_qp_lookup(&search->qpr, name,
-					       DNS_DBNAMESPACE_NSEC, nit, NULL,
-					       NULL, NULL);
+			result = qpzone_qp_lookup(&search->qpr, name,
+						  DNS_DBNAMESPACE_NSEC, nit,
+						  NULL, NULL, NULL);
 
 			INSIST(result != ISC_R_NOTFOUND);
 			if (result == ISC_R_SUCCESS) {
@@ -3184,9 +3265,9 @@ previous_closest_nsec(dns_rdatatype_t type, qpz_search_t *search,
 		}
 
 		*nodep = NULL;
-		result = dns_qp_lookup(&search->qpr, &nsec_node->name,
-				       DNS_DBNAMESPACE_NORMAL, &search->iter,
-				       &search->chain, (void **)nodep, NULL);
+		result = qpzone_qp_lookup(&search->qpr, &nsec_node->name,
+					  DNS_DBNAMESPACE_NORMAL, &search->iter,
+					  &search->chain, (void **)nodep, NULL);
 		if (result == ISC_R_SUCCESS) {
 			dns_name_copy(&nsec_node->name, name);
 			break;
@@ -3214,24 +3295,14 @@ previous_closest_nsec(dns_rdatatype_t type, qpz_search_t *search,
 static isc_result_t
 wrap_nsec3(qpz_search_t *search, qpznode_t **nodep) {
 	dns_qpiter_init(&search->qpr, &search->iter);
-	while (true) {
-		isc_result_t result = dns_qpiter_prev(&search->iter,
-						      (void **)nodep, NULL);
-		if (result != ISC_R_SUCCESS) {
-			return result;
-		}
-
-		if ((*nodep)->nspace != DNS_DBNAMESPACE_NSEC3) {
-			return ISC_R_NOMORE;
-		}
-
-		if (dns_name_issubdomain(&(*nodep)->name,
-					 &search->qpdb->common.origin))
-		{
-			return ISC_R_SUCCESS;
-		}
+	isc_result_t result = dns_qpiter_prev(&search->iter, (void **)nodep,
+					      NULL);
+	if (result == ISC_R_SUCCESS &&
+	    (*nodep)->nspace != DNS_DBNAMESPACE_NSEC3)
+	{
+		return ISC_R_NOMORE;
 	}
-	UNREACHABLE();
+	return result;
 }
 
 /*
@@ -3326,7 +3397,10 @@ again:
 				 * cut have been removed; we assume this is
 				 * the case.
 				 */
-				dns_name_copy(name, foundname);
+				RUNTIME_CHECK(qpzone_name_fromrelative(
+						      search->qpdb, name,
+						      foundname) ==
+					      ISC_R_SUCCESS);
 				bindrdataset(search->qpdb, found,
 					     rdataset DNS__DB_FLARG_PASS);
 				if (foundsig != NULL) {
@@ -3369,8 +3443,7 @@ again:
 
 	if (result == ISC_R_NOMORE && wraps) {
 		/*
-		 * Start over from the last node of the zone in the NSEC3
-		 * namespace, skipping any nodes that sort after it.
+		 * Start over from the last node in the NSEC3 namespace.
 		 */
 		result = wrap_nsec3(search, &node);
 
@@ -3485,7 +3558,9 @@ qpzone_check_zonecut(qpznode_t *node, void *arg DNS__DB_FLARG) {
 			 * is, we need to remember the node name.
 			 */
 			zcname = dns_name(&search->zonecut_name);
-			dns_name_copy(&node->name, zcname);
+			RUNTIME_CHECK(qpzone_name_fromrelative(
+					      search->qpdb, &node->name,
+					      zcname) == ISC_R_SUCCESS);
 			search->copy_name = true;
 		}
 	} else {
@@ -3527,43 +3602,12 @@ qpz_search_init(qpz_search_t *search, qpzonedb_t *db, qpz_version_t *version,
 	 * qpch->in -- init in dns_qp_lookup
 	 * qpiter -- init in dns_qp_lookup
 	 */
-	search->chain_base = 0;
 	search->copy_name = false;
 	search->wild = false;
 	search->zonecut = NULL;
 	search->zonecut_header = NULL;
 	search->zonecut_sigheader = NULL;
 	dns_fixedname_init(&search->zonecut_name);
-}
-
-/*
- * Find the origin node of the namespace being searched in the search
- * chain and remember its index.
- *
- * The database may contain nodes above its origin (out-of-zone data
- * loaded from a secondary zone file or a journal).  They come before the
- * origin in the chain and are not part of the zone, so they must not act
- * as zone cuts, wildcard parents or closest enclosers for the names
- * inside it: the chain is only used from 'chain_base' on.
- *
- * Returns false if the origin is not in the chain, which means that the
- * name being looked up is not in the zone at all.
- */
-static bool
-qpz_search_setbase(qpz_search_t *search, qpznode_t *origin) {
-	unsigned int len = dns_qpchain_length(&search->chain);
-
-	for (unsigned int i = 0; i < len; i++) {
-		qpznode_t *node = NULL;
-
-		dns_qpchain_node(&search->chain, i, (void **)&node, NULL);
-		if (node == origin) {
-			search->chain_base = i;
-			return true;
-		}
-	}
-
-	return false;
 }
 
 static isc_result_t
@@ -3592,6 +3636,13 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	INSIST(version == NULL ||
 	       ((qpz_version_t *)version)->qpdb == (qpzonedb_t *)db);
 
+	/* Internal search helpers use relative names. */
+	dns_name_t relative = DNS_NAME_INITEMPTY;
+	result = qpzone_name_torelative(qpdb, name, &relative);
+	if (result != ISC_R_SUCCESS) {
+		return result;
+	}
+
 	/*
 	 * If the caller didn't supply a version, attach to the current
 	 * version.
@@ -3617,16 +3668,13 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	/*
 	 * Search down from the root of the tree.
 	 */
-	result = dns_qp_lookup(&search.qpr, name, nspace, &search.iter,
-			       &search.chain, (void **)&node, NULL);
-	if (!qpz_search_setbase(&search,
-				nsec3 ? qpdb->nsec3_origin : qpdb->origin))
-	{
-		/* The name is not in the zone. */
-		result = ISC_R_NOTFOUND;
-		goto tree_exit;
+	result = qpzone_qp_lookup(&search.qpr, &relative, nspace, &search.iter,
+				  &search.chain, (void **)&node, NULL);
+	if (result != ISC_R_NOTFOUND) {
+		RUNTIME_CHECK(qpzone_name_fromrelative(qpdb, &node->name,
+						       foundname) ==
+			      ISC_R_SUCCESS);
 	}
-	dns_name_copy(&node->name, foundname);
 
 	/*
 	 * Check the QP chain to see if there's a node above us with a
@@ -3639,9 +3687,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	if (result == ISC_R_SUCCESS) {
 		clen--;
 	}
-	for (unsigned int i = search.chain_base;
-	     i < clen && search.zonecut == NULL; i++)
-	{
+	for (unsigned int i = 0; i < clen && search.zonecut == NULL; i++) {
 		qpznode_t *n = NULL;
 		isc_result_t tresult;
 
@@ -3649,7 +3695,9 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		tresult = qpzone_check_zonecut(n, &search DNS__DB_FLARG_PASS);
 		if (tresult != DNS_R_CONTINUE) {
 			result = tresult;
-			dns_name_copy(&n->name, foundname);
+			RUNTIME_CHECK(qpzone_name_fromrelative(qpdb, &n->name,
+							       foundname) ==
+				      ISC_R_SUCCESS);
 			node = n;
 		}
 	}
@@ -3670,9 +3718,13 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 			 * we must see if there's a matching wildcard active
 			 * in the current version.
 			 */
-			result = find_wildcard(&search, &node, name, nspace);
+			result = find_wildcard(&search, &node, &relative,
+					       nspace);
 			if (result == ISC_R_SUCCESS) {
-				dns_name_copy(&node->name, foundname);
+				RUNTIME_CHECK(
+					qpzone_name_fromrelative(
+						qpdb, &node->name, foundname) ==
+					ISC_R_SUCCESS);
 				wild = true;
 				goto found;
 			} else if (result != ISC_R_NOTFOUND) {
@@ -3687,7 +3739,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 			 * so it isn't necessary to check for them.
 			 */
 			dns_qpiter_t iter = search.iter;
-			active = activeempty(&search, &iter, name);
+			active = activeempty(&search, &iter, &relative);
 		}
 
 		/*
@@ -3916,11 +3968,14 @@ found:
 		 */
 		if (!wild) {
 			unsigned int len = search.chain.len - 1;
-			if (len > search.chain_base) {
+			if (len > 0) {
 				NODE_UNLOCK(nlock, &nlocktype);
 				dns_qpchain_node(&search.chain, len - 1,
 						 (void **)&node, NULL);
-				dns_name_copy(&node->name, foundname);
+				RUNTIME_CHECK(
+					qpzone_name_fromrelative(
+						qpdb, &node->name, foundname) ==
+					ISC_R_SUCCESS);
 				goto partial_match;
 			}
 		}
@@ -4386,9 +4441,10 @@ dbiterator_first(dns_dbiterator_t *iterator DNS__DB_FLARG) {
 		 * NSEC3 follows after all non-nsec3 nodes, seek the NSEC3
 		 * origin node.
 		 */
-		result = dns_qp_lookup(qpdbiter->snap, &qpdb->common.origin,
-				       DNS_DBNAMESPACE_NSEC3, &qpdbiter->iter,
-				       NULL, (void **)&qpdbiter->node, NULL);
+		result = qpzone_qp_lookup(qpdbiter->snap, &qpdb->origin->name,
+					  DNS_DBNAMESPACE_NSEC3,
+					  &qpdbiter->iter, NULL,
+					  (void **)&qpdbiter->node, NULL);
 		if (result != ISC_R_SUCCESS ||
 		    QPDBITER_NSEC3_ORIGIN_NODE(qpdb, qpdbiter))
 		{
@@ -4404,6 +4460,7 @@ dbiterator_first(dns_dbiterator_t *iterator DNS__DB_FLARG) {
 
 	if (result == ISC_R_SUCCESS) {
 		reference_iter_node(qpdbiter DNS__DB_FLARG_PASS);
+		qpdbiter->neworigin = iterator->relative_names;
 	} else {
 		qpdbiter->node = NULL;
 	}
@@ -4475,9 +4532,9 @@ dbiterator_last(dns_dbiterator_t *iterator DNS__DB_FLARG) {
 		/*
 		 * The final non-nsec node is before the NSEC origin node.
 		 */
-		result = dns_qp_lookup(qpdbiter->snap, &qpdb->common.origin,
-				       DNS_DBNAMESPACE_NSEC, &qpdbiter->iter,
-				       NULL, (void **)&qpdbiter->node, NULL);
+		result = qpzone_qp_lookup(qpdbiter->snap, &qpdb->origin->name,
+					  DNS_DBNAMESPACE_NSEC, &qpdbiter->iter,
+					  NULL, (void **)&qpdbiter->node, NULL);
 		if (result == ISC_R_SUCCESS) {
 			INSIST(QPDBITER_NSEC_ORIGIN_NODE(qpdb, qpdbiter));
 			/* skip the NSEC origin node */
@@ -4504,6 +4561,7 @@ dbiterator_last(dns_dbiterator_t *iterator DNS__DB_FLARG) {
 
 	if (result == ISC_R_SUCCESS) {
 		reference_iter_node(qpdbiter DNS__DB_FLARG_PASS);
+		qpdbiter->neworigin = iterator->relative_names;
 	} else {
 		qpdbiter->node = NULL;
 	}
@@ -4527,26 +4585,34 @@ dbiterator_seek(dns_dbiterator_t *iterator,
 
 	dereference_iter_node(qpdbiter DNS__DB_FLARG_PASS);
 
+	dns_name_t relative = DNS_NAME_INITEMPTY;
+	result = qpzone_name_torelative((qpzonedb_t *)iterator->db, name,
+					&relative);
+	if (result != ISC_R_SUCCESS) {
+		qpdbiter->result = result;
+		return result;
+	}
+
 	switch (qpdbiter->nsec3mode) {
 	case nsec3only:
-		result = dns_qp_lookup(qpdbiter->snap, name,
-				       DNS_DBNAMESPACE_NSEC3, &qpdbiter->iter,
-				       NULL, (void **)&qpdbiter->node, NULL);
+		result = qpzone_qp_lookup(
+			qpdbiter->snap, &relative, DNS_DBNAMESPACE_NSEC3,
+			&qpdbiter->iter, NULL, (void **)&qpdbiter->node, NULL);
 		break;
 	case nonsec3:
-		result = dns_qp_lookup(qpdbiter->snap, name,
-				       DNS_DBNAMESPACE_NORMAL, &qpdbiter->iter,
-				       NULL, (void **)&qpdbiter->node, NULL);
+		result = qpzone_qp_lookup(
+			qpdbiter->snap, &relative, DNS_DBNAMESPACE_NORMAL,
+			&qpdbiter->iter, NULL, (void **)&qpdbiter->node, NULL);
 		break;
 	case full:
-		result = dns_qp_lookup(qpdbiter->snap, name,
-				       DNS_DBNAMESPACE_NORMAL, &qpdbiter->iter,
-				       NULL, (void **)&qpdbiter->node, NULL);
+		result = qpzone_qp_lookup(
+			qpdbiter->snap, &relative, DNS_DBNAMESPACE_NORMAL,
+			&qpdbiter->iter, NULL, (void **)&qpdbiter->node, NULL);
 		if (result != ISC_R_SUCCESS) {
-			tresult = dns_qp_lookup(qpdbiter->snap, name,
-						DNS_DBNAMESPACE_NSEC3,
-						&qpdbiter->iter, NULL,
-						(void **)&qpdbiter->node, NULL);
+			tresult = qpzone_qp_lookup(
+				qpdbiter->snap, &relative,
+				DNS_DBNAMESPACE_NSEC3, &qpdbiter->iter, NULL,
+				(void **)&qpdbiter->node, NULL);
 			if (tresult == ISC_R_SUCCESS) {
 				result = tresult;
 			}
@@ -4558,6 +4624,7 @@ dbiterator_seek(dns_dbiterator_t *iterator,
 
 	if (result == ISC_R_SUCCESS || result == DNS_R_PARTIALMATCH) {
 		reference_iter_node(qpdbiter DNS__DB_FLARG_PASS);
+		qpdbiter->neworigin = iterator->relative_names;
 	} else {
 		qpdbiter->node = NULL;
 	}
@@ -4587,9 +4654,17 @@ dbiterator_seek3(dns_dbiterator_t *iterator,
 
 	dereference_iter_node(qpdbiter DNS__DB_FLARG_PASS);
 
-	result = dns_qp_lookup(qpdbiter->snap, name, DNS_DBNAMESPACE_NSEC3,
-			       &qpdbiter->iter, NULL, (void **)&qpdbiter->node,
-			       NULL);
+	dns_name_t relative = DNS_NAME_INITEMPTY;
+	result = qpzone_name_torelative((qpzonedb_t *)iterator->db, name,
+					&relative);
+	if (result != ISC_R_SUCCESS) {
+		qpdbiter->result = result;
+		return result;
+	}
+
+	result = qpzone_qp_lookup(qpdbiter->snap, &relative,
+				  DNS_DBNAMESPACE_NSEC3, &qpdbiter->iter, NULL,
+				  (void **)&qpdbiter->node, NULL);
 
 	switch (result) {
 	case ISC_R_SUCCESS:
@@ -4609,6 +4684,9 @@ dbiterator_seek3(dns_dbiterator_t *iterator,
 		break;
 	}
 
+	if (result == ISC_R_SUCCESS) {
+		qpdbiter->neworigin = iterator->relative_names;
+	}
 	qpdbiter->result = result;
 
 	return qpdbiter->result;
@@ -4678,9 +4756,9 @@ dbiterator_prev(dns_dbiterator_t *iterator DNS__DB_FLARG) {
 		}
 
 		INSIST(qpdbiter->node->nspace == DNS_DBNAMESPACE_NSEC);
-		result = dns_qp_lookup(qpdbiter->snap, &qpdb->common.origin,
-				       DNS_DBNAMESPACE_NSEC, &qpdbiter->iter,
-				       NULL, (void **)&qpdbiter->node, NULL);
+		result = qpzone_qp_lookup(qpdbiter->snap, &qpdb->origin->name,
+					  DNS_DBNAMESPACE_NSEC, &qpdbiter->iter,
+					  NULL, (void **)&qpdbiter->node, NULL);
 
 		if (result == ISC_R_SUCCESS) {
 			INSIST(QPDBITER_NSEC_ORIGIN_NODE(qpdb, qpdbiter));
@@ -4784,9 +4862,10 @@ dbiterator_next(dns_dbiterator_t *iterator DNS__DB_FLARG) {
 		}
 		INSIST(qpdbiter->node->nspace == DNS_DBNAMESPACE_NSEC);
 
-		result = dns_qp_lookup(qpdbiter->snap, &qpdb->common.origin,
-				       DNS_DBNAMESPACE_NSEC3, &qpdbiter->iter,
-				       NULL, (void **)&qpdbiter->node, NULL);
+		result = qpzone_qp_lookup(qpdbiter->snap, &qpdb->origin->name,
+					  DNS_DBNAMESPACE_NSEC3,
+					  &qpdbiter->iter, NULL,
+					  (void **)&qpdbiter->node, NULL);
 		if (result != ISC_R_SUCCESS ||
 		    QPDBITER_NSEC3_ORIGIN_NODE(qpdb, qpdbiter))
 		{
@@ -4830,13 +4909,28 @@ dbiterator_current(dns_dbiterator_t *iterator, dns_dbnode_t **nodep,
 	REQUIRE(qpdbiter->node != NULL);
 
 	if (name != NULL) {
-		dns_name_copy(&qpdbiter->node->name, name);
+		qpzonedb_t *qpdb = (qpzonedb_t *)iterator->db;
+		isc_result_t result;
+		if (iterator->relative_names) {
+			dns_name_copy(&qpdbiter->node->name, name);
+			result = ISC_R_SUCCESS;
+		} else {
+			result = qpzone_name_fromrelative(
+				qpdb, &qpdbiter->node->name, name);
+		}
+		if (result != ISC_R_SUCCESS) {
+			return result;
+		}
 	}
 
 	qpznode_acquire(node DNS__DB_FLARG_PASS);
 
 	*nodep = (dns_dbnode_t *)qpdbiter->node;
 
+	if (name != NULL && qpdbiter->neworigin) {
+		qpdbiter->neworigin = false;
+		return DNS_R_NEWORIGIN;
+	}
 	return ISC_R_SUCCESS;
 }
 
@@ -4853,7 +4947,7 @@ dbiterator_origin(dns_dbiterator_t *iterator, dns_name_t *name) {
 		return qpdbiter->result;
 	}
 
-	dns_name_copy(dns_rootname, name);
+	dns_name_copy(&iterator->db->origin, name);
 	return ISC_R_SUCCESS;
 }
 
@@ -4872,6 +4966,7 @@ qpzone_createiterator(dns_db_t *db, unsigned int options,
 		.common.methods = &dbiterator_methods,
 		.common.relative_names = ((options & DNS_DB_RELATIVENAMES) !=
 					  0),
+		.neworigin = ((options & DNS_DB_RELATIVENAMES) != 0),
 	};
 
 	if ((options & DNS_DB_NSEC3ONLY) != 0) {
@@ -4896,9 +4991,9 @@ qpzone_createiterator(dns_db_t *db, unsigned int options,
 		 * NSEC3 follows after all non-nsec3 nodes,
 		 * seek the NSEC3 origin node.
 		 */
-		result = dns_qp_lookup(iter->snap, &qpdb->common.origin,
-				       DNS_DBNAMESPACE_NSEC3, &iter->iter, NULL,
-				       NULL, NULL);
+		result = qpzone_qp_lookup(iter->snap, &qpdb->origin->name,
+					  DNS_DBNAMESPACE_NSEC3, &iter->iter,
+					  NULL, NULL, NULL);
 		INSIST(result == ISC_R_SUCCESS);
 		break;
 	default:
@@ -4955,14 +5050,20 @@ qpzone_addrdataset_inner(qpzonedb_t *qpdb, qpznode_t *node,
 					   qpdb->maxrrperset);
 	if (result != ISC_R_SUCCESS) {
 		if (result == DNS_R_TOOMANYRECORDS) {
-			dns__db_logtoomanyrecords((dns_db_t *)qpdb, &node->name,
+			dns_fixedname_t ownerfn;
+			dns_name_t *owner = dns_fixedname_initname(&ownerfn);
+			RUNTIME_CHECK(qpzone_name_fromrelative(
+					      qpdb, &node->name, owner) ==
+				      ISC_R_SUCCESS);
+			dns__db_logtoomanyrecords((dns_db_t *)qpdb, owner,
 						  rdataset->type, "adding",
 						  qpdb->maxrrperset);
 		}
 		return result;
 	}
 
-	dns_name_copy(&node->name, name);
+	RUNTIME_CHECK(qpzone_name_fromrelative(qpdb, &node->name, name) ==
+		      ISC_R_SUCCESS);
 	dns_rdataset_getownercase(rdataset, name);
 
 	dns_vecheader_t *newheader = (dns_vecheader_t *)region.base;
@@ -5091,7 +5192,8 @@ qpzone_subtractrdataset(dns_db_t *db, dns_dbnode_t *dbnode,
 		 rdataset->type != dns_rdatatype_nsec3 &&
 		 rdataset->covers != dns_rdatatype_nsec3));
 
-	dns_name_copy(&node->name, nodename);
+	RUNTIME_CHECK(qpzone_name_fromrelative(qpdb, &node->name, nodename) ==
+		      ISC_R_SUCCESS);
 	result = dns_rdatavec_fromrdataset(rdataset, node->mctx, &region, 0);
 	if (result != ISC_R_SUCCESS) {
 		return result;
@@ -5278,7 +5380,8 @@ qpzone_deleterdataset(dns_db_t *db, dns_dbnode_t *dbnode,
 	newheader->ttl = 0;
 	newheader->serial = version->serial;
 
-	dns_name_copy(&node->name, nodename);
+	RUNTIME_CHECK(qpzone_name_fromrelative(qpdb, &node->name, nodename) ==
+		      ISC_R_SUCCESS);
 
 	nlock = qpzone_get_lock(node);
 	NODE_WRLOCK(nlock, &nlocktype);
@@ -5811,7 +5914,9 @@ destroy_qpznode(qpznode_t *node) {
 		dns_vectop_destroy(node->mctx, &top);
 	}
 
-	dns_name_free(&node->name, node->mctx);
+	if (dns_name_dynamic(&node->name)) {
+		dns_name_free(&node->name, node->mctx);
+	}
 	isc_mem_putanddetach(&node->mctx, node, sizeof(qpznode_t));
 }
 
@@ -5841,7 +5946,7 @@ static size_t
 qp_makekey(dns_qpkey_t key, void *uctx ISC_ATTR_UNUSED, void *pval,
 	   uint32_t ival ISC_ATTR_UNUSED) {
 	qpznode_t *data = pval;
-	return dns_qpkey_fromname(key, &data->name, data->nspace);
+	return qpzone_key_fromname(key, &data->name, data->nspace);
 }
 
 static void
