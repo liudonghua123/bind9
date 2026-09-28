@@ -3403,7 +3403,6 @@ again:
 		 * namespace, skipping any nodes that sort after it.
 		 */
 		result = wrap_nsec3(search, &node);
-
 		if (result == ISC_R_SUCCESS) {
 			wraps = false;
 			goto again;
@@ -3680,6 +3679,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	qpzonedb_t *qpdb = (qpzonedb_t *)db;
 	qpznode_t *node = NULL;
 	bool close_version = false;
+	bool exact_node_inactive = false;
 	bool wildcard_possible = false;
 	bool wild = false;
 	bool nsec3 = false;
@@ -3774,6 +3774,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		NODE_RDLOCK(nlock, &nlocktype);
 		exact_match = qpznode_find_answer(node, search.version, type,
 						  nsec3);
+		exact_node_inactive = !exact_match.active;
 		bool exact_nsec_found = dns_rdatatype_isnsec(type) &&
 					exact_match.result == ISC_R_SUCCESS;
 		if (no_ancestor_zonecut && !exact_nsec_found) {
@@ -3809,6 +3810,19 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	}
 	if (selected_match.result != ISC_R_NOTFOUND) {
 		CLEANUP(selected_match.result);
+	}
+
+	if (exact_node_inactive) {
+		/*
+		 * We found an exact physical node, but it has no active data in
+		 * this version. Treat it as a partial match, as older versions
+		 * did, so a later-version node is not returned in foundname.
+		 */
+		unsigned int len = dns_qpchain_length(&search.chain);
+		if (len > search.chain_base + 1) {
+			dns_qpchain_node(&search.chain, len - 2,
+					 (void **)&node, NULL);
+		}
 	}
 
 	if (wildcard_possible) {

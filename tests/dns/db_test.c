@@ -348,6 +348,32 @@ ISC_LOOP_TEST_IMPL(version) {
 			     &rdataset, NULL);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
+	/*
+	 * Add a node in a later committed version while 'ver' is still open.
+	 * It should not be returned as foundname when searching 'ver'.
+	 */
+	result = dns_db_newversion(db, &new);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	dns_test_namefromstring("newer.test.test.", &fname);
+	result = dns_db_findnode(db, name, true, &node);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	result = dns_db_addrdataset(db, node, new, 0, &rdataset, 0, NULL);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	dns_db_detachnode(&node);
+	dns_db_closeversion(db, &new, true);
+
+	dns_rdataset_disassociate(&rdataset);
+	dns_rdataset_init(&rdataset);
+	result = dns_db_find(db, name, ver, dns_rdatatype_a, 0, 0, foundname,
+			     &rdataset, NULL);
+	assert_int_equal(result, DNS_R_NXDOMAIN);
+	assert_true(dns_name_equal(foundname, dns_db_origin(db)));
+
+	dns_test_namefromstring("b.test.test.", &fname);
+	result = dns_db_find(db, name, ver, dns_rdatatype_a, 0, 0, foundname,
+			     &rdataset, NULL);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
 	/* Now we create a node with an empty parent */
 	result = dns_db_newversion(db, &new);
 	assert_int_equal(result, ISC_R_SUCCESS);
