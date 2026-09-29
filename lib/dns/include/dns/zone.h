@@ -332,9 +332,10 @@ dns_zone_asyncload(dns_zone_t *zone, unsigned int options,
 void
 dns_zone_cancelload(dns_zone_t *zone);
 /*%<
- * Cancel an asynchronous zone load that is in progress; the load
- * will terminate with #ISC_R_CANCELED.  Does nothing if no load
- * context is active.
+ * Cancel an asynchronous zone load that is in progress, or that
+ * dns_zone_asyncload() has scheduled but not started yet; its
+ * callback is then called with #ISC_R_CANCELED.  Does nothing if
+ * no load is in progress or scheduled.
  *
  * Require:
  *\li	'zone' to be a valid zone.

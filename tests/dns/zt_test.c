@@ -255,6 +255,61 @@ ISC_LOOP_TEST_IMPL(asyncload_zone) {
 	dns_zone_asyncload(zone, 0, load_done_first, zone);
 }
 
+static isc_result_t cancel_result = ISC_R_FAILURE;
+static bool cancel_loaded = true;
+
+static void
+load_done_canceled(void *uap, isc_result_t loadresult) {
+	dns_zone_t *zone = uap;
+
+	/* Recorded here and checked in teardown_asyncload_cancel */
+	cancel_result = loadresult;
+	cancel_loaded = dns_zone_getdb(zone, &db) == ISC_R_SUCCESS;
+	if (cancel_loaded) {
+		dns_db_detach(&db);
+	}
+
+	dns_test_closezonemgr();
+
+	dns_zone_detach(&zone);
+	dns_view_detach(&view);
+
+	isc_loopmgr_shutdown();
+}
+
+static int
+teardown_asyncload_cancel(void **state) {
+	/* See teardown_asyncload_zone */
+	int ret = teardown_test(state);
+
+	assert_int_equal(cancel_result, ISC_R_CANCELED);
+	assert_false(cancel_loaded);
+
+	return ret;
+}
+
+/* asynchronous zone load canceled before it could start */
+ISC_LOOP_TEST_IMPL(asyncload_cancel) {
+	dns_test_setupzonemgr();
+	isc_result_t result;
+	dns_zone_t *zone = NULL;
+
+	result = dns_test_makezone("foo", &zone, NULL, true);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	view = dns_zone_getview(zone);
+
+	dns_zone_setfile(zone, TESTS_DIR "/testdata/zt/zone1.db", NULL,
+			 dns_masterformat_text, &dns_master_style_default);
+
+	result = dns_zone_asyncload(zone, DNS_ZONELOAD_ASYNC,
+				    load_done_canceled, zone);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	/* The load is queued on the loop but has not started yet */
+	dns_zone_cancelload(zone);
+}
+
 dns_zone_t *zone1 = NULL, *zone2 = NULL, *zone3 = NULL;
 
 static isc_result_t
@@ -331,6 +386,8 @@ ISC_LOOP_TEST_IMPL(asyncload_zt) {
 ISC_TEST_LIST_START
 ISC_TEST_ENTRY_CUSTOM(apply, setup_managers, teardown_test)
 ISC_TEST_ENTRY_CUSTOM(asyncload_zone, setup_managers, teardown_asyncload_zone)
+ISC_TEST_ENTRY_CUSTOM(asyncload_cancel, setup_managers,
+		      teardown_asyncload_cancel)
 ISC_TEST_ENTRY_CUSTOM(asyncload_zt, setup_managers, teardown_test)
 ISC_TEST_LIST_END
 

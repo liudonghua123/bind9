@@ -1475,7 +1475,13 @@ zone_asyncload(void *arg) {
 	REQUIRE(DNS_ZONE_VALID(zone));
 
 	LOCK_ZONE(zone);
-	result = zone_load(zone, asl->flags, true);
+	if (DNS_ZONE_FLAG(zone, DNS_ZONEFLG_LOADCANCELED)) {
+		/* dns_zone_cancelload() was called before we got here */
+		DNS_ZONE_CLRFLAG(zone, DNS_ZONEFLG_LOADCANCELED);
+		result = ISC_R_CANCELED;
+	} else {
+		result = zone_load(zone, asl->flags, true);
+	}
 	if (result == DNS_R_CONTINUE) {
 		if (DNS_ZONE_FLAG(zone, DNS_ZONEFLG_LOADING) &&
 		    (asl->flags & DNS_ZONELOADFLAG_ASYNC) != 0)
@@ -1521,6 +1527,13 @@ dns_zone_cancelload(dns_zone_t *zone) {
 	LOCK_ZONE(zone);
 	if (zone->loadctx != NULL) {
 		dns_loadctx_cancel(zone->loadctx);
+	} else if (DNS_ZONE_FLAG(zone, DNS_ZONEFLG_LOADPENDING)) {
+		/*
+		 * The load has been scheduled by dns_zone_asyncload()
+		 * but has not started yet; zone_asyncload() will
+		 * report the cancellation instead of loading.
+		 */
+		DNS_ZONE_SETFLAG(zone, DNS_ZONEFLG_LOADCANCELED);
 	}
 	UNLOCK_ZONE(zone);
 }
@@ -1558,6 +1571,11 @@ dns_zone_asyncload(dns_zone_t *zone, unsigned int options,
 
 	zone_iattach(zone, &asl->zone);
 	DNS_ZONE_SETFLAG(zone, DNS_ZONEFLG_LOADPENDING);
+	/*
+	 * A cancellation requested while an earlier load was pending
+	 * but no longer cancelable must not affect this one.
+	 */
+	DNS_ZONE_CLRFLAG(zone, DNS_ZONEFLG_LOADCANCELED);
 	isc_async_run(zone->loop, zone_asyncload, asl);
 	UNLOCK_ZONE(zone);
 
