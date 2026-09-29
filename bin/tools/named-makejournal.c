@@ -128,7 +128,7 @@ loadjournal(dns_db_t *db, const char *file) {
  * Both zones have been loaded: apply the journal to the old zone,
  * compare the SOA serials, and write the differences to the journal.
  */
-static void
+static isc_result_t
 makejournal(void) {
 	isc_result_t result;
 	uint32_t s1, s2, s3;
@@ -136,15 +136,10 @@ makejournal(void) {
 	result = dns_db_getsoaserial(olddb, NULL, &s1);
 	if (result != ISC_R_SUCCESS) {
 		fprintf(stderr, "Error: %s: SOA lookup failed\n", file1);
-		finish(result);
-		return;
+		return result;
 	}
 
-	result = loadjournal(olddb, journal);
-	if (result != ISC_R_SUCCESS) {
-		finish(result);
-		return;
-	}
+	RETERR(loadjournal(olddb, journal));
 
 	result = dns_db_getsoaserial(olddb, NULL, &s2);
 	RUNTIME_CHECK(result == ISC_R_SUCCESS);
@@ -152,20 +147,17 @@ makejournal(void) {
 	result = dns_db_getsoaserial(newdb, NULL, &s3);
 	if (result != ISC_R_SUCCESS) {
 		fprintf(stderr, "Error: %s: SOA lookup failed\n", file2);
-		finish(result);
-		return;
+		return result;
 	}
 
 	if (isc_serial_eq(s1, s3)) {
 		fprintf(stderr,
 			"Error: SOA serial (%u) unchanged between files\n", s1);
-		finish(ISC_R_FAILURE);
-		return;
+		return ISC_R_FAILURE;
 	} else if (isc_serial_eq(s2, s3)) {
 		fprintf(stderr, "Journal %s already has serial %u\n", journal,
 			s3);
-		finish(ISC_R_SUCCESS);
-		return;
+		return ISC_R_SUCCESS;
 	}
 
 	result = dns_db_diff(isc_g_mctx, newdb, NULL, olddb, NULL, journal);
@@ -173,7 +165,7 @@ makejournal(void) {
 		fprintf(stderr, "Comparison failed: %s\n",
 			isc_result_totext(result));
 	}
-	finish(result);
+	return result;
 }
 
 static void
@@ -191,7 +183,17 @@ newzone_loaded(void *arg ISC_ATTR_UNUSED, isc_result_t result) {
 		return;
 	}
 
-	makejournal();
+	/*
+	 * The comparison runs synchronously on the event loop, which
+	 * cannot handle a signal until it is over: let SIGINT and SIGTERM
+	 * take their default action meanwhile, as before the zones were
+	 * loaded asynchronously, instead of being swallowed.
+	 */
+	isc_loopmgr_blocking();
+	result = makejournal();
+	isc_loopmgr_nonblocking();
+
+	finish(result);
 }
 
 static void

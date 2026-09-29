@@ -162,6 +162,14 @@ load_done(void *arg ISC_ATTR_UNUSED, isc_result_t result) {
 		      isc_result_totext(result));
 	}
 
+	/*
+	 * The verification runs synchronously on the event loop, which
+	 * cannot handle a signal until it is over: let SIGINT and SIGTERM
+	 * take their default action meanwhile, as before the zone was
+	 * loaded asynchronously, instead of being swallowed.
+	 */
+	isc_loopmgr_blocking();
+
 	if (journal != NULL) {
 		loadjournal(isc_g_mctx, gdb, journal);
 	}
@@ -178,6 +186,8 @@ load_done(void *arg ISC_ATTR_UNUSED, isc_result_t result) {
 
 	dns_db_closeversion(gdb, &gversion, false);
 	dns_db_detach(&gdb);
+
+	isc_loopmgr_nonblocking();
 
 	atomic_store(&completed, true);
 	isc_loopmgr_shutdown();

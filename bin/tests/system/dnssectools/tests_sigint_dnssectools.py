@@ -28,6 +28,7 @@ pytestmark = pytest.mark.extra_artifacts(
         # created by the tests below
         "Ksigint.example.*",
         "dsset-sigint.example.",
+        "sigint-apex.db",
         "sigint-new.db",
         "sigint.db",
         "sigint.fifo",
@@ -63,6 +64,11 @@ PIPE_SYNC_RECORDS = 65536
 # capacity, while keeping the signing time short.
 DUMP_RECORDS = 8192
 
+# Enough unsigned names that the verifier's per-name error output
+# exceeds any pipe capacity, so that a verification whose stderr is
+# not read is provably blocked in the middle of its work.
+VERIFY_RECORDS = 16384
+
 ZONE_HEADER = (
     "$TTL 300\n"
     "@ IN SOA ns root 1 300 300 300 300\n"
@@ -77,6 +83,21 @@ def record(i):
 
 def records(n):
     return "".join(record(i) for i in range(n))
+
+
+def generate_keys():
+    """
+    Generate a ZSK and a KSK for sigint.example in the current
+    directory, where dnssec-signzone -S finds them.
+    """
+    for keyflags in ([], ["-f", "KSK"]):
+        subprocess.run(
+            [isctest.vars.ALL["KEYGEN"], "-q", "-a", "ECDSAP256SHA256"]
+            + keyflags
+            + ["sigint.example"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
 
 
 def open_fifo_writer(path, proc, tool):
@@ -169,6 +190,64 @@ def test_verify_sigint_load():
     assert interrupt_load(args) == GRACEFUL_EXIT
 
 
+def test_verify_sigint_verify():
+    """
+    Interrupt dnssec-verify while it is verifying a zone.  The
+    verification runs synchronously on the event loop, which cannot
+    handle the interrupt until it is over, so the interrupt must
+    take its default action rather than be swallowed.
+
+    Only the apex is signed, so the verifier reports every unsigned
+    name to stderr, which is not read until after the interrupt: the
+    verification blocks once the pipe is full, so it cannot finish
+    early.  The first bytes on stderr show that the verification
+    phase has started.
+    """
+    generate_keys()
+    with open("sigint-apex.db", "w", encoding="ascii") as f:
+        f.write(ZONE_HEADER)
+    subprocess.run(
+        [
+            isctest.vars.ALL["SIGNER"],
+            "-q",
+            "-S",
+            "-o",
+            "sigint.example",
+            "-f",
+            "sigint.db",
+            "sigint-apex.db",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    with open("sigint.db", "a", encoding="ascii") as f:
+        for i in range(VERIFY_RECORDS):
+            f.write(f"host{i}.sigint.example. 300 IN A 10.0.0.1\n")
+
+    with subprocess.Popen(
+        [isctest.vars.ALL["VERIFY"], "-o", "sigint.example", "sigint.db"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    ) as proc:
+        ready, _, _ = select.select([proc.stderr], [], [], TIMEOUT)
+        if not ready or not proc.stderr.read(1):
+            proc.kill()
+            proc.communicate()
+            pytest.fail("the verification phase never started")
+
+        proc.send_signal(signal.SIGINT)
+
+        # Drain stderr so that a verification which survived the
+        # interrupt finishes instead of hanging the test.
+        try:
+            proc.communicate(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            pytest.fail("dnssec-verify did not exit after SIGINT")
+        assert proc.returncode == -signal.SIGINT
+
+
 def test_makejournal_sigint_load():
     """
     Interrupt named-makejournal while it is loading the old zone;
@@ -191,14 +270,7 @@ def test_signzone_sigint_dump():
     finish early.  The first bytes on stdout show that the dump phase
     has started.
     """
-    for keyflags in ([], ["-f", "KSK"]):
-        subprocess.run(
-            [isctest.vars.ALL["KEYGEN"], "-q", "-a", "ECDSAP256SHA256"]
-            + keyflags
-            + ["sigint.example"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
+    generate_keys()
     with open("sigint.db", "w", encoding="ascii") as f:
         f.write(ZONE_HEADER)
         f.write(records(DUMP_RECORDS))
