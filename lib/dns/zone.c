@@ -15975,6 +15975,12 @@ again:
 	DNS_ZONE_CLRFLAG(zone, DNS_ZONEFLG_THAW);
 	dns_asyncload_t *asl = zone->asyncload;
 	zone->asyncload = NULL;
+	/*
+	 * Take the load context away under the lock, so that
+	 * dns_zone_cancelload() cannot find it once it is released.
+	 */
+	dns_loadctx_t *loadctx = zone->loadctx;
+	zone->loadctx = NULL;
 
 	if (secure != NULL) {
 		UNLOCK_ZONE(secure);
@@ -15982,8 +15988,8 @@ again:
 	UNLOCK_ZONE(zone);
 
 	dns_db_detach(&load->db);
-	if (zone->loadctx != NULL) {
-		dns_loadctx_detach(&zone->loadctx);
+	if (loadctx != NULL) {
+		dns_loadctx_detach(&loadctx);
 	}
 	isc_mem_put(zone->mctx, load, sizeof(*load));
 
