@@ -873,7 +873,13 @@ main(int argc, char **argv) {
 			     &config));
 	CHECK(isccfg_check_namedconf(config, checkflags, isc_g_mctx));
 	if (load_zones || list_zones) {
-		CHECK(load_zones_fromconfig(config, list_zones));
+		/*
+		 * A zone that fails to configure must not keep the other
+		 * zones from being loaded and checked; it only fails the
+		 * run as a whole.
+		 */
+		isc_result_t zresult = load_zones_fromconfig(config,
+							     list_zones);
 		if (!ISC_LIST_EMPTY(zone_entries)) {
 			isc_managers_create(1);
 			isc_loopmgr_setup(start_zones, NULL);
@@ -881,8 +887,11 @@ main(int argc, char **argv) {
 			isc_loopmgr_run();
 			dns_zonemgr_destroy(&zonemgr);
 			isc_managers_destroy();
-			CHECK(zones_result);
+			if (zresult == ISC_R_SUCCESS) {
+				zresult = zones_result;
+			}
 		}
+		CHECK(zresult);
 	}
 
 	if (effective) {
