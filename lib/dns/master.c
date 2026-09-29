@@ -2675,7 +2675,8 @@ dns_master_loadfileasync(const char *master_file, dns_name_t *top,
 isc_result_t
 dns_master_loadstream(FILE *stream, dns_name_t *top, dns_name_t *origin,
 		      dns_rdataclass_t zclass, unsigned int options,
-		      dns_rdatacallbacks_t *callbacks, isc_mem_t *mctx) {
+		      dns_rdatacallbacks_t *callbacks, isc_mem_t *mctx,
+		      uint32_t maxttl) {
 	isc_result_t result;
 	dns_loadctx_t *lctx = NULL;
 
@@ -2683,6 +2684,7 @@ dns_master_loadstream(FILE *stream, dns_name_t *top, dns_name_t *origin,
 
 	loadctx_create(dns_masterformat_text, mctx, options, 0, top, zclass,
 		       origin, callbacks, NULL, NULL, NULL, NULL, NULL, &lctx);
+	lctx->maxttl = maxttl;
 
 	isc_lex_openstream(lctx->lex, stream);
 
@@ -2698,7 +2700,8 @@ dns_master_loadstreamasync(FILE *stream, dns_name_t *top, dns_name_t *origin,
 			   dns_rdataclass_t zclass, unsigned int options,
 			   dns_rdatacallbacks_t *callbacks, isc_loop_t *loop,
 			   dns_loaddonefunc_t done, void *done_arg,
-			   dns_loadctx_t **lctxp, isc_mem_t *mctx) {
+			   dns_loadctx_t **lctxp, isc_mem_t *mctx,
+			   uint32_t maxttl) {
 	dns_loadctx_t *lctx = NULL;
 
 	REQUIRE(stream != NULL);
@@ -2708,6 +2711,7 @@ dns_master_loadstreamasync(FILE *stream, dns_name_t *top, dns_name_t *origin,
 	loadctx_create(dns_masterformat_text, mctx, options, 0, top, zclass,
 		       origin, callbacks, done, done_arg, NULL, NULL, NULL,
 		       &lctx);
+	lctx->maxttl = maxttl;
 
 	isc_lex_openstream(lctx->lex, stream);
 

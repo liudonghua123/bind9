@@ -1773,7 +1773,7 @@ zone_startload(dns_db_t *db, dns_zone_t *zone, isc_time_t loadtime,
 				stream, dns_db_origin(db), dns_db_origin(db),
 				zone->rdclass, options, &load->callbacks,
 				zone->loop, zone_loaddone, load, &zone->loadctx,
-				zone->mctx));
+				zone->mctx, zone->maxttl));
 		} else {
 			CHECK(dns_master_loadfileasync(
 				zone->masterfile, dns_db_origin(db),
@@ -1789,7 +1789,7 @@ zone_startload(dns_db_t *db, dns_zone_t *zone, isc_time_t loadtime,
 		FILE *stream = UNCONST(zone->stream);
 		result = dns_master_loadstream(
 			stream, &zone->origin, &zone->origin, zone->rdclass,
-			options, &load->callbacks, zone->mctx);
+			options, &load->callbacks, zone->mctx, zone->maxttl);
 	} else {
 		result = dns_master_loadfile(
 			zone->masterfile, &zone->origin, &zone->origin,
