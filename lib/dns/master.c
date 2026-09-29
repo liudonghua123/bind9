@@ -2045,6 +2045,15 @@ load_text(dns_loadctx_t *lctx) {
 	}
 
 	/*
+	 * Honor a cancellation requested while the loader was waiting
+	 * for the input that turned out to be its end.
+	 */
+	if (atomic_load_acquire(&lctx->canceled)) {
+		result = ISC_R_CANCELED;
+		goto log_and_cleanup;
+	}
+
+	/*
 	 * Commit what has not yet been committed.
 	 */
 	result = commit(callbacks, lctx, &current_list, ictx->current, source,

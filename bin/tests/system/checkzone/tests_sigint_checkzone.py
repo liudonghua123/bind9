@@ -123,6 +123,50 @@ def test_checkzone_sigint():
     assert interrupt_load(args) == GRACEFUL_EXIT
 
 
+def test_checkzone_sigint_before_eof():
+    """
+    Interrupt named-checkzone while it is waiting for more of the
+    zone, then end the stream.  The load can only complete once the
+    tool has already started shutting down, so it must still exit
+    with status 1 instead of checking the zone as if it had never
+    been interrupted.
+    """
+    args = [isctest.vars.ALL["CHECKZONE"], "-q", "example", "-"]
+    with subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        try:
+            proc.stdin.write(ZONE_HEADER.encode("ascii"))
+            proc.stdin.write(records(PIPE_SYNC_RECORDS).encode("ascii"))
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            proc.wait()
+            pytest.fail("named-checkzone exited while the zone was being fed")
+
+        # Let the loader consume what the pipe still holds and block
+        # waiting for more, then let the interrupt reach the event
+        # loop while it is blocked, so that the end of the stream is
+        # what completes the load.
+        time.sleep(0.5)
+        proc.send_signal(signal.SIGINT)
+        time.sleep(0.5)
+        try:
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+
+        try:
+            status = proc.wait(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            pytest.fail("named-checkzone did not exit after SIGINT")
+        assert status == GRACEFUL_EXIT
+
+
 def test_checkconf_sigint():
     """
     Interrupt "named-checkconf -z" while it is loading a zone; it
