@@ -2337,6 +2337,11 @@ load_raw(dns_loadctx_t *lctx) {
 		size_t minlen, readlen;
 		bool sequential_read = false;
 
+		if (atomic_load_acquire(&lctx->canceled)) {
+			result = ISC_R_CANCELED;
+			goto cleanup;
+		}
+
 		/* Read the data length */
 		isc_buffer_clear(&target);
 		INSIST(isc_buffer_availablelength(&target) >= sizeof(totallen));
@@ -2525,6 +2530,15 @@ load_raw(dns_loadctx_t *lctx) {
 		if (result != ISC_R_SUCCESS) {
 			goto cleanup;
 		}
+	}
+
+	/*
+	 * Honor a cancellation requested while the loader was waiting
+	 * for the input that turned out to be its end.
+	 */
+	if (atomic_load_acquire(&lctx->canceled)) {
+		result = ISC_R_CANCELED;
+		goto cleanup;
 	}
 
 	if (result == ISC_R_SUCCESS && lctx->result != ISC_R_SUCCESS) {

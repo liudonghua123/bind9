@@ -9,6 +9,8 @@
 # See the COPYRIGHT file distributed with this work for additional
 # information regarding copyright ownership.
 
+import fcntl
+import os
 import select
 import signal
 import subprocess
@@ -26,6 +28,9 @@ pytestmark = pytest.mark.extra_artifacts(
         "zones/bad-tsig.db",
         # created by the tests below
         "sigint.conf",
+        "sigint.db",
+        "sigint.fifo",
+        "sigint.raw",
     ]
 )
 
@@ -112,6 +117,88 @@ def interrupt_load(args):
             proc.wait()
             pytest.fail(f"{args[0]} did not exit after SIGINT")
         return status
+
+
+def open_fifo_writer(path, proc, tool):
+    """
+    Open the write end of 'path' without blocking forever if
+    'proc' never opens the read end.
+    """
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+            break
+        except OSError:
+            if proc.poll() is not None:
+                pytest.fail(f"{tool} exited before opening the zone")
+            time.sleep(0.05)
+    else:
+        pytest.fail(f"{tool} never opened the zone file")
+    flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+    fcntl.fcntl(fd, fcntl.F_SETFL, flags & ~os.O_NONBLOCK)
+    return fd
+
+
+def test_checkzone_sigint_raw():
+    """
+    Interrupt named-checkzone while it is loading a raw-format zone
+    from a FIFO; it must cancel the load, clean up and exit with
+    status 1 even though the rest of the zone keeps arriving.
+    """
+    with open("sigint.db", "w", encoding="ascii") as f:
+        f.write(ZONE_HEADER)
+        f.write(records(PIPE_SYNC_RECORDS))
+    subprocess.run(
+        ["./named-compilezone", "-q", "-F", "raw", "-o", "sigint.raw"]
+        + ["example", "sigint.db"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    with open("sigint.raw", "rb") as f:
+        raw = f.read()
+
+    if os.path.exists("sigint.fifo"):
+        os.unlink("sigint.fifo")
+    os.mkfifo("sigint.fifo")
+    args = [isctest.vars.ALL["CHECKZONE"], "-q", "-f", "raw", "example"]
+    with subprocess.Popen(
+        args + ["sigint.fifo"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        fd = open_fifo_writer("sigint.fifo", proc, "named-checkzone")
+        # Keep back the tail of the zone so that the load cannot
+        # finish before the interrupt; once the write of the rest
+        # returns, more data than the pipe can hold has been consumed.
+        split = len(raw) // 2
+        try:
+            os.write(fd, raw[:split])
+        except OSError:
+            proc.wait()
+            pytest.fail("named-checkzone exited while the zone was being fed")
+
+        proc.send_signal(signal.SIGINT)
+
+        # Keep the rest of the zone flowing, so that the load either
+        # notices the cancellation between records or completes.
+        deadline = time.monotonic() + TIMEOUT
+        try:
+            while (
+                split < len(raw) and proc.poll() is None and time.monotonic() < deadline
+            ):
+                split += os.write(fd, raw[split : split + 4096])
+        except OSError:
+            pass
+        os.close(fd)
+
+        try:
+            status = proc.wait(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            pytest.fail("named-checkzone did not exit after SIGINT")
+        assert status == GRACEFUL_EXIT
 
 
 def test_checkzone_sigint():
