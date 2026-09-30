@@ -690,19 +690,58 @@ else
         )
     endif
 
-    config.set(
-        'HAVE_FIPS_MODE',
-        cc.has_function(
-            'FIPS_mode',
-            prefix: '#include <openssl/crypto.h>',
-            dependencies: openssl_dep,
-        ),
-    )
+endif
 
-    fips_opt.require(
-        config.get('HAVE_FIPS_MODE'),
-        error_message: 'OpenSSL FIPS mode requested but not available',
-    )
+## FIPS mode
+#
+# OpenSSL 3 toggles FIPS mode through the provider API, earlier versions
+# through FIPS_mode(), so probe both rather than only the one belonging to
+# the version in use.  HAVE_FIPS_MODE additionally guards code in
+# lib/isc/crypto/ossl1_1.c.
+have_fips_mode = cc.has_function(
+    'FIPS_mode',
+    prefix: '#include <openssl/crypto.h>',
+    dependencies: openssl_dep,
+)
+config.set('HAVE_FIPS_MODE', have_fips_mode)
+
+have_fips_properties = cc.has_function(
+    'EVP_default_properties_enable_fips',
+    prefix: '#include <openssl/evp.h>',
+    dependencies: openssl_dep,
+)
+
+if fips_opt
+    if not (have_fips_mode or have_fips_properties)
+        error('OpenSSL FIPS mode requested but not available')
+    endif
+    config.set('ENABLE_FIPS_MODE', 1)
+
+    # The symbols above only say that libcrypto can be asked to enter FIPS
+    # mode, not that this host can.  Warn rather than fail, because the host
+    # that builds BIND 9 need not be the one that runs it.
+    if meson.can_run_host_binaries()
+        fips_probe = cc.run(
+            '''
+            #include <openssl/crypto.h>
+            #if OPENSSL_VERSION_NUMBER >= 0x30000000L
+            #include <openssl/provider.h>
+            int main(void) { return OSSL_PROVIDER_load(NULL, "fips") == NULL; }
+            #else
+            int main(void) { return FIPS_mode_set(1) == 0; }
+            #endif
+            ''',
+            dependencies: openssl_dep,
+            name: 'OpenSSL FIPS mode can be entered',
+        )
+
+        if fips_probe.returncode() != 0
+            warning(
+                'OpenSSL cannot enter FIPS mode on this host, so programs '
+                + 'built with -Dfips=true will abort at startup here',
+            )
+        endif
+    endif
 endif
 
 # Hash and curve probe
