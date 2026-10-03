@@ -23,8 +23,8 @@ setup() {
   cp template.db.in "$zonefile"
 }
 
-for zn in nsec-to-nsec3 nsec3 nsec3-other nsec3-change nsec3-to-nsec \
-  nsec3-to-optout nsec3-from-optout nsec3-dynamic \
+for zn in nsec-to-nsec3 nsec-to-nsec3-offline nsec3 nsec3-other nsec3-change \
+  nsec3-to-nsec nsec3-to-optout nsec3-from-optout nsec3-dynamic \
   nsec3-dynamic-change nsec3-dynamic-to-inline \
   nsec3-inline-to-dynamic nsec3-dynamic-update-inline \
   nsec3-private-type-delete; do
