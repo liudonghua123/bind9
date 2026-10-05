@@ -282,6 +282,11 @@ typedef struct qpz_match {
 	dns_vecheader_t *header;
 	dns_vecheader_t *sigheader;
 	isc_result_t result;
+	/* Re-signing snapshots taken while holding the node lock. */
+	isc_stdtime_t resign;
+	isc_stdtime_t sigresign;
+	bool has_resign;
+	bool has_sigresign;
 	bool active;
 	bool wild;
 } qpz_match_t;
@@ -1192,7 +1197,7 @@ unref:
 /* Transfer a header reference only when an output rdataset is provided. */
 static void
 bindrdataset_move(qpzonedb_t *qpdb, dns_vecheader_t **headerp,
-		  dns_rdataset_t *rdataset) {
+		  bool has_resign, isc_stdtime_t resign, dns_rdataset_t *rdataset) {
 	if (rdataset == NULL) {
 		return;
 	}
@@ -1223,9 +1228,9 @@ bindrdataset_move(qpzonedb_t *qpdb, dns_vecheader_t **headerp,
 	/*
 	 * Copy out re-signing information.
 	 */
-	if (RESIGN(header)) {
+	if (has_resign) {
 		rdataset->attributes.resign = true;
-		rdataset->resign = header->resign;
+		rdataset->resign = resign;
 	} else {
 		rdataset->resign = 0;
 	}
@@ -1239,7 +1244,7 @@ bindrdataset(qpzonedb_t *qpdb, dns_vecheader_t *header,
 	}
 
 	dns_vecheader_ref(header);
-	bindrdataset_move(qpdb, &header, rdataset);
+	bindrdataset_move(qpdb, &header, RESIGN(header), header->resign, rdataset);
 }
 
 static bool
@@ -2793,8 +2798,8 @@ matchparams(dns_vecheader_t *header, qpz_version_t *version) {
 		if (nsec3.hash == version->hash &&
 		    nsec3.iterations == version->iterations &&
 		    nsec3.salt.length == version->salt_length &&
-		    memcmp(nsec3.salt.base, version->salt, nsec3.salt.length) ==
-			    0)
+		    memcmp(nsec3.salt.base, version->salt,
+			   nsec3.salt.length) == 0)
 		{
 			return true;
 		}
@@ -2835,9 +2840,13 @@ qpz_match_bind(isc_result_t result, qpznode_t *node, dns_vecheader_t *header,
 	match.result = result;
 	if (header != NULL) {
 		dns_vecheader_attach(header, &match.header);
+		match.has_resign = RESIGN(header);
+		match.resign = header->resign;
 	}
 	if (sigheader != NULL) {
 		dns_vecheader_attach(sigheader, &match.sigheader);
+		match.has_sigresign = RESIGN(sigheader);
+		match.sigresign = sigheader->resign;
 	}
 	match.active = true;
 
@@ -2869,8 +2878,7 @@ qpznode_find_rrset(qpznode_t *node, qpz_version_t *version,
 		}
 	}
 
-	/* Ignore the whole candidate, including its signature, on a mismatch.
-	 */
+	/* Ignore the whole candidate, including its signature, on a mismatch. */
 	if (typepair == DNS_TYPEPAIR(dns_rdatatype_nsec3) && found != NULL &&
 	    !matchparams(found, version))
 	{
@@ -3652,15 +3660,13 @@ bind_results(qpzonedb_t *qpdb, qpz_match_t *match, dns_rdatatype_t type,
 	foundname->attributes.wildcard = match->wild;
 
 	if (match->header != NULL && should_bind) {
-		isc_rwlock_t *nlock = qpzone_get_lock(match->node);
-		isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
-
-		NODE_RDLOCK(nlock, &nlocktype);
-		bindrdataset_move(qpdb, &match->header, rdataset);
+		bindrdataset_move(qpdb, &match->header, match->has_resign,
+				 match->resign, rdataset);
 		if (match->sigheader != NULL) {
-			bindrdataset_move(qpdb, &match->sigheader, sigrdataset);
+			bindrdataset_move(qpdb, &match->sigheader,
+					 match->has_sigresign, match->sigresign,
+					 sigrdataset);
 		}
-		NODE_UNLOCK(nlock, &nlocktype);
 	}
 
 	return result;
@@ -3753,8 +3759,8 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		dns_qpchain_node(&search.chain, i, (void **)&n, NULL);
 		nlock = qpzone_get_lock(n);
 		NODE_RDLOCK(nlock, &nlocktype);
-		candidate_zonecut = qpznode_find_zonecut(n, search.version,
-							 type, false);
+		candidate_zonecut = qpznode_find_zonecut(
+			n, search.version, type, false);
 		NODE_UNLOCK(nlock, &nlocktype);
 
 		if (qpz_match_found(&candidate_zonecut)) {
@@ -3770,6 +3776,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 
 	if (lookup_result == ISC_R_SUCCESS && (no_ancestor_zonecut || glueok)) {
 		qpz_match_t exact_match;
+
 		nlock = qpzone_get_lock(node);
 		NODE_RDLOCK(nlock, &nlocktype);
 		exact_match = qpznode_find_answer(node, search.version, type,
@@ -3784,7 +3791,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		NODE_UNLOCK(nlock, &nlocktype);
 
 		bool exact_wins_zonecut = exact_match.result == ISC_R_SUCCESS &&
-					  glueok;
+					   glueok;
 
 		if (exact_wins_zonecut) {
 			if (qpz_match_found(&zonecut_match)) {
@@ -3795,11 +3802,11 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 					exact_match.result = DNS_R_ZONECUT;
 				}
 			}
-			selected_match = qpz_match_coalesce(&exact_match,
-							    &zonecut_match);
+			selected_match = qpz_match_coalesce(
+				&exact_match, &zonecut_match);
 		} else {
-			selected_match = qpz_match_coalesce(&zonecut_match,
-							    &exact_match);
+			selected_match = qpz_match_coalesce(
+				&zonecut_match, &exact_match);
 		}
 	} else {
 		selected_match = qpz_match_move(&zonecut_match);
@@ -3834,10 +3841,11 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		result = find_wildcard(&search, &node, name, nspace);
 		if (result == ISC_R_SUCCESS) {
 			qpz_match_t wild_match;
+
 			nlock = qpzone_get_lock(node);
 			NODE_RDLOCK(nlock, &nlocktype);
 			wild_match = qpznode_find_answer(node, search.version,
-							 type, nsec3);
+							   type, nsec3);
 			if (!zone_uses_nsec && !qpz_match_found(&wild_match)) {
 				wild_match = qpz_match_bind(DNS_R_NXRRSET, node,
 							    NULL, NULL);
@@ -3852,9 +3860,9 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 				INSIST(qpz_match_found(&wild_match));
 				wild_match.wild = true;
 				selected_match = qpz_match_move(&wild_match);
-				CLEANUP(bind_results(qpdb, &selected_match,
-						     type, foundname, rdataset,
-						     sigrdataset));
+				CLEANUP(bind_results(
+					qpdb, &selected_match, type, foundname,
+					rdataset, sigrdataset));
 			}
 		} else if (result != ISC_R_NOTFOUND) {
 			CLEANUP(result);
@@ -3883,9 +3891,10 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 
 	if (nsec3_lookup || zone_uses_nsec) {
 		qpz_match_t nsec_match =
-			nsec3_lookup ? qpz_search_closest_nsec3(&search,
-								is_secure_zone)
-				     : qpz_search_closest_nsec(&search);
+			nsec3_lookup
+				? qpz_search_closest_nsec3(
+					  &search, is_secure_zone)
+				: qpz_search_closest_nsec(&search);
 
 		if (nsec_match.result == ISC_R_SUCCESS) {
 			INSIST(qpz_match_found(&nsec_match));
@@ -3903,11 +3912,6 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 cleanup:
 	dns_qpread_destroy(qpdb->tree, &search.qpr);
 
-	/*
-	 * If we found a zonecut but aren't going to use it, we have to
-	 * let go of it.
-	 */
-	qpz_match_release(&zonecut_match);
 	qpz_match_release(&selected_match);
 
 	if (close_version) {
