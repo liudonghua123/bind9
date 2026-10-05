@@ -258,22 +258,48 @@ struct qpzonedb {
  * Names in a qpzone QP trie are relative to the zone origin.  Keeping the
  * conversion here makes it harder to accidentally mix an absolute API name
  * with a relative trie key.
+ *
+ * 'relative' must point to fresh storage distinct from 'name'; this helper
+ * initializes it on success and borrows the name's wire data.
  */
 static isc_result_t
 qpzone_name_torelative(qpzonedb_t *qpdb, const dns_name_t *name,
 		       dns_name_t *relative) {
 	if (!dns_name_isabsolute(name)) {
+		dns_name_init(relative);
 		dns_name_clone(name, relative);
 		return ISC_R_SUCCESS;
 	}
 
-	if (!dns_name_issubdomain(name, &qpdb->common.origin)) {
+	const dns_name_t *origin = &qpdb->common.origin;
+	if (name->length < origin->length) {
 		return ISC_R_NOTFOUND;
 	}
 
-	unsigned int labels = dns_name_countlabels(name) -
-			      dns_name_countlabels(&qpdb->common.origin);
-	dns_name_getlabelsequence(name, 0, labels, relative);
+	unsigned int length = name->length - origin->length;
+	/* Label lengths are below 64, so ASCII case folding preserves them. */
+	if (!isc_ascii_lowerequal(name->ndata + length, origin->ndata,
+				  origin->length))
+	{
+		return ISC_R_NOTFOUND;
+	}
+
+	/* The matching suffix must not start inside a binary label. */
+	unsigned int offset = 0;
+	while (offset < length) {
+		offset += name->ndata[offset] + 1;
+	}
+	if (offset != length) {
+		return ISC_R_NOTFOUND;
+	}
+
+	*relative = (dns_name_t){
+		.magic = DNS_NAME_MAGIC,
+		.ndata = name->ndata,
+		.length = length,
+		.link = ISC_LINK_INITIALIZER,
+		.list = ISC_LIST_INITIALIZER,
+	};
 	return ISC_R_SUCCESS;
 }
 
@@ -307,7 +333,6 @@ qpzone_qp_getname(qpzonedb_t *qpdb, dns_qpreadable_t qpr,
 		  const dns_name_t *name, dns_namespace_t nspace, void **pval,
 		  uint32_t *ival) {
 	dns_name_t relative;
-	dns_name_init(&relative);
 	isc_result_t result = qpzone_name_torelative(qpdb, name, &relative);
 	if (result != ISC_R_SUCCESS) {
 		return result;
@@ -903,7 +928,6 @@ qpz_heap_destroy(qpz_heap_t *qpheap) {
 static qpznode_t *
 new_qpznode(qpzonedb_t *qpdb, const dns_name_t *name, dns_namespace_t nspace) {
 	dns_name_t relative;
-	dns_name_init(&relative);
 	RUNTIME_CHECK(qpzone_name_torelative(qpdb, name, &relative) ==
 		      ISC_R_SUCCESS);
 
@@ -2320,7 +2344,7 @@ loading_addrdataset(void *arg, const dns_name_t *name, dns_rdataset_t *rdataset,
 	isc_region_t region;
 	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
 	isc_rwlock_t *nlock = NULL;
-	dns_name_t relative = DNS_NAME_INITEMPTY;
+	dns_name_t relative;
 
 	REQUIRE(rdataset->rdclass == qpdb->common.rdclass);
 	REQUIRE(dns_name_isabsolute(name));
@@ -3637,7 +3661,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	       ((qpz_version_t *)version)->qpdb == (qpzonedb_t *)db);
 
 	/* Internal search helpers use relative names. */
-	dns_name_t relative = DNS_NAME_INITEMPTY;
+	dns_name_t relative;
 	result = qpzone_name_torelative(qpdb, name, &relative);
 	if (result != ISC_R_SUCCESS) {
 		return result;
@@ -4585,7 +4609,7 @@ dbiterator_seek(dns_dbiterator_t *iterator,
 
 	dereference_iter_node(qpdbiter DNS__DB_FLARG_PASS);
 
-	dns_name_t relative = DNS_NAME_INITEMPTY;
+	dns_name_t relative;
 	result = qpzone_name_torelative((qpzonedb_t *)iterator->db, name,
 					&relative);
 	if (result != ISC_R_SUCCESS) {
@@ -4654,7 +4678,7 @@ dbiterator_seek3(dns_dbiterator_t *iterator,
 
 	dereference_iter_node(qpdbiter DNS__DB_FLARG_PASS);
 
-	dns_name_t relative = DNS_NAME_INITEMPTY;
+	dns_name_t relative;
 	result = qpzone_name_torelative((qpzonedb_t *)iterator->db, name,
 					&relative);
 	if (result != ISC_R_SUCCESS) {

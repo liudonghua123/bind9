@@ -553,6 +553,55 @@ ISC_RUN_TEST_IMPL(diffop_add_sub) {
 	assert_null(db);
 }
 
+ISC_RUN_TEST_IMPL(name_torelative) {
+	const struct {
+		const char *origin;
+		const char *name;
+		const char *expected;
+	} cases[] = {
+		{ "example.org.", "www.example.org.", "www" },
+		{ "example.org.", "a.b.example.org.", "a.b" },
+		{ "example.org.", "WwW.ExAmPlE.OrG.", "WwW" },
+		{ "ExAmPlE.OrG.", "www.example.org.", "www" },
+		{ "example.org.", "example.org.", "" },
+		{ "example.org.", "www", "www" },
+		{ "example.org.", "\\000\\255.example.org.", "\\000\\255" },
+		{ ".", "www.example.org.", "www.example.org" },
+		{ ".", ".", "" },
+		{ "example.org.", "org.", NULL },
+		{ "example.org.", "www.example.net.", NULL },
+		{ "example.org.", "www.notexample.org.", NULL },
+		/* The origin's wire bytes occur inside the first label. */
+		{ "example.org.", "x\\007example.org.", NULL },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		dns_fixedname_t forigin, fname, fexpected;
+		dns_name_t relative;
+		dns_name_t *expected = dns_fixedname_initname(&fexpected);
+
+		dns_test_namefromstring(cases[i].origin, &forigin);
+		dns_test_namefromstring(cases[i].name, &fname);
+		qpzonedb_t qpdb = {
+			.common.origin = *dns_fixedname_name(&forigin),
+		};
+		dns_name_t *name = dns_fixedname_name(&fname);
+		isc_result_t result = qpzone_name_torelative(&qpdb, name,
+							     &relative);
+		if (cases[i].expected == NULL) {
+			assert_int_equal(result, ISC_R_NOTFOUND);
+			continue;
+		}
+		assert_int_equal(result, ISC_R_SUCCESS);
+		if (cases[i].expected[0] != '\0') {
+			dns_test_namefromstring(cases[i].expected, &fexpected);
+		}
+		assert_false(dns_name_isabsolute(&relative));
+		assert_true(dns_name_caseequal(&relative, expected));
+		assert_ptr_equal(relative.ndata, name->ndata);
+	}
+}
+
 ISC_RUN_TEST_IMPL(relative_names) {
 	isc_result_t result;
 	dns_db_t *db = NULL;
@@ -885,6 +934,7 @@ ISC_TEST_ENTRY(setownercase)
 ISC_TEST_ENTRY(resign_sooner_values)
 ISC_TEST_ENTRY(unscheduled_resign)
 ISC_TEST_ENTRY(diffop_add_sub)
+ISC_TEST_ENTRY(name_torelative)
 ISC_TEST_ENTRY(relative_names)
 ISC_TEST_ENTRY(wildcard_foundname)
 ISC_TEST_ENTRY(wildcard_delegation_foundname)
