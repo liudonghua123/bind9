@@ -158,7 +158,11 @@ def create_expected(data):
 
 
 def update_expected(expected, key, msg):
-    msg_len = len(msg.to_wire())
+    # Message.wire holds the exact octets sent or received, which is the
+    # size named counted; re-rendering with to_wire() could compress names
+    # differently.  dns.query records it when it sends a query, so requests
+    # must be sized after they have been sent.
+    msg_len = len(msg.wire)
     bucket_num = (msg_len // 16) * 16
     bucket = f"{bucket_num}-{bucket_num + 15}"
 
@@ -202,29 +206,29 @@ def test_traffic(fetch_traffic, **kwargs):
     exp = create_expected(data)
 
     msg = create_msg("short.example.", "TXT")
-    update_expected(exp, "dns-udp-requests-sizes-received-ipv4", msg)
     ans = isctest.query.udp(msg, statsip, attempts=1)
     isctest.check.noerror(ans)
+    update_expected(exp, "dns-udp-requests-sizes-received-ipv4", msg)
     update_expected(exp, "dns-udp-responses-sizes-sent-ipv4", ans)
     wait_for_traffic(fetch_traffic, statsip, statsport, exp)
 
     msg = create_msg("long.example.", "TXT")
-    update_expected(exp, "dns-udp-requests-sizes-received-ipv4", msg)
     ans = isctest.query.udp(msg, statsip, attempts=1)
     isctest.check.noerror(ans)
+    update_expected(exp, "dns-udp-requests-sizes-received-ipv4", msg)
     update_expected(exp, "dns-udp-responses-sizes-sent-ipv4", ans)
     wait_for_traffic(fetch_traffic, statsip, statsport, exp)
 
     msg = create_msg("short.example.", "TXT")
-    update_expected(exp, "dns-tcp-requests-sizes-received-ipv4", msg)
     ans = isctest.query.tcp(msg, statsip, attempts=1)
     isctest.check.noerror(ans)
+    update_expected(exp, "dns-tcp-requests-sizes-received-ipv4", msg)
     update_expected(exp, "dns-tcp-responses-sizes-sent-ipv4", ans)
     wait_for_traffic(fetch_traffic, statsip, statsport, exp)
 
     msg = create_msg("long.example.", "TXT")
-    update_expected(exp, "dns-tcp-requests-sizes-received-ipv4", msg)
     ans = isctest.query.tcp(msg, statsip, attempts=1)
     isctest.check.noerror(ans)
+    update_expected(exp, "dns-tcp-requests-sizes-received-ipv4", msg)
     update_expected(exp, "dns-tcp-responses-sizes-sent-ipv4", ans)
     wait_for_traffic(fetch_traffic, statsip, statsport, exp)
