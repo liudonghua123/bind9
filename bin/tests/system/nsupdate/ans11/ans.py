@@ -10,7 +10,6 @@
 # information regarding copyright ownership.
 
 import dns.rcode
-import dns.rdata
 import dns.rdataclass
 import dns.rdatatype
 import dns.rrset
@@ -36,20 +35,15 @@ def soa() -> dns.rrset.RRset:
     )
 
 
-def sig_rdata(covers: dns.rdatatype.RdataType, ttl: int) -> dns.rdata.Rdata:
-    """
-    dnspython cannot parse the legacy SIG (24) type from text; parse the
-    text as RRSIG (46), which shares its wire format, and re-wrap as SIG.
-    """
-    covered = dns.rdatatype.to_text(covers)
-    text = f"{covered} 6 2 {ttl} 20260331170000 20260318160000 21831 . 0000"
-    rrsig = dns.rdata.from_text(dns.rdataclass.IN, dns.rdatatype.RRSIG, text)
-    wire = rrsig.to_digestable()
-    return dns.rdata.from_wire(dns.rdataclass.IN, dns.rdatatype.SIG, wire, 0, len(wire))
-
-
 def sig(covers: dns.rdatatype.RdataType, ttl: int) -> dns.rrset.RRset:
-    return dns.rrset.from_rdata(HOST, ttl, sig_rdata(covers, ttl))
+    covered = dns.rdatatype.to_text(covers)
+    return dns.rrset.from_text(
+        HOST,
+        ttl,
+        dns.rdataclass.IN,
+        dns.rdatatype.SIG,
+        f"{covered} 6 2 {ttl} 20260331170000 20260318160000 21831 . 0000",
+    )
 
 
 class SoaHandler(StaticResponseHandler):
