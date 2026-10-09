@@ -24,6 +24,7 @@ import dns.name
 import dns.rdata
 import dns.rdataclass
 import dns.rdatatype
+import dns.rrset
 import dns.zone
 import pytest
 
@@ -106,30 +107,20 @@ def bootstrap():
                 tok=f"1 0 0 - {hashname} SOA NS A NSEC3PARAM DNSKEY RRSIG",
             )
             nsec3_owner = dns.name.from_text(f"{hashname}.{name}.")
-            node = zoneobj.find_node(nsec3_owner, create=True)
-            nsec3_rrset = node.find_rdataset(
-                rdclass=dns.rdataclass.IN, rdtype=dns.rdatatype.NSEC3, create=True
-            )
-            nsec3_rrset.ttl = 300
-            nsec3_rrset.add(nsec3rdata)
+            nsec3_rrset = dns.rrset.from_rdata(nsec3_owner, 300, nsec3rdata)
 
             inception = int(time.time()) - 30
             nsec3_sigdata = dns.dnssec.sign(
-                rrset=(nsec3_owner, nsec3_rrset),
+                rrset=nsec3_rrset,
                 private_key=ksk_private_key,
                 signer=origin,
                 dnskey=ksk_dnskey,
                 inception=inception,
                 lifetime=lifetime,
             )
-            nsec3_rrsig = node.find_rdataset(
-                rdclass=dns.rdataclass.IN,
-                rdtype=dns.rdatatype.RRSIG,
-                covers=dns.rdatatype.NSEC3,
-                create=True,
-            )
-            nsec3_rrsig.ttl = 300
-            nsec3_rrsig.add(nsec3_sigdata)
+            with zoneobj.writer() as txn:
+                txn.add(nsec3_rrset)
+                txn.add(nsec3_owner, 300, nsec3_sigdata)
 
         zoneobj.to_file(str(zone.path_signed))
 
