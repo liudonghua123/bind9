@@ -42,14 +42,12 @@ def _first_label(qctx: QueryContext) -> str:
 
 
 def _add_cookie(qctx: QueryContext) -> None:
-    for o in qctx.query.options:
-        if o.otype == dns.edns.OptionType.COOKIE:
-            cookie = o
-            if len(cookie.server) == 0:
-                cookie.server = cookie.client
+    for cookie in qctx.query.get_options(dns.edns.OptionType.COOKIE):
+        if len(cookie.server) == 0:
+            cookie.server = cookie.client
 
-            qctx.response.use_edns(options=[cookie])
-            return
+        qctx.response.use_edns(options=[cookie])
+        return
 
 
 def _tld(qctx: QueryContext) -> dns.name.Name:

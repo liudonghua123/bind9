@@ -43,11 +43,9 @@ class ExampleCookieHandler(ResponseHandler):
     matcher = Domain("example.")
 
     def _get_cookie(self, qctx: QueryContext) -> dns.edns.CookieOption | None:
-        for o in qctx.query.options:
-            if o.otype == dns.edns.OptionType.COOKIE:
-                cookie = o
-                cookie.server = b"\x11\x22\x33\x44\x55\x66\x77\x88"
-                return cookie
+        for cookie in qctx.query.get_options(dns.edns.OptionType.COOKIE):
+            cookie.server = b"\x11\x22\x33\x44\x55\x66\x77\x88"
+            return cookie
 
         return None
 
