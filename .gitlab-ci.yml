@@ -442,6 +442,12 @@ stages:
   - PYTEST="$(cat bin/tests/system/isctest/vars/.ac_vars/PYTEST)"
   - test -x "$PYTEST"
 
+.install_system_test_requirements: &install_system_test_requirements
+  - *find_python
+  - ( "$PYTHON" -m pip install --break-system-packages -r bin/tests/system/requirements.txt
+      || "$PYTHON" -m pip install -r bin/tests/system/requirements.txt
+      || "$PYTHON" -m pip install --user -r bin/tests/system/requirements.txt )
+
 .parse_tsan: &parse_tsan
     - *find_python
     - find -name 'tsan.*' -exec "$PYTHON" "$CI_PROJECT_DIR"/bind9-qa/ci/parse_tsan.py {} \;
@@ -585,6 +591,7 @@ stages:
   stage: system
   before_script:
     - test -n "${OUT_OF_TREE_WORKSPACE}" && cp -r bin/tests/system/* "${OUT_OF_TREE_WORKSPACE}/bin/tests/system/" && cd "${OUT_OF_TREE_WORKSPACE}"
+    - *install_system_test_requirements
     - *setup_interfaces
   # This script needs to: 1) fail if the system tests fail, 2) fail if
   # the junit.xml file is broken, 3) produce the junit.xml file even if
@@ -1582,6 +1589,7 @@ system:gcc:tarball:
   <<: *system_test_job
   before_script:
     - cd bind-*
+    - *install_system_test_requirements
     - *setup_interfaces
   after_script:
     - cd bind-*
