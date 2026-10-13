@@ -24,13 +24,6 @@
  */
 typedef struct {
 	/*
-	 * Defines the size of the delegation cache. Whenever the effective
-	 * cache size comes close to this size, least recently used cache
-	 * entries are discarded. Value `0` means there is no limitation.
-	 */
-	size_t dbsize;
-
-	/*
 	 * Confgure minimum and maximum TTL of a delegation. A value of 0 means
 	 * there is no limits.
 	 */

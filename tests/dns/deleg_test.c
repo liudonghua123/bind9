@@ -636,18 +636,23 @@ cleanuptests(ISC_ATTR_UNUSED void *arg) {
 	isc_stdtime_t now;
 	isc_result_t result;
 
+	dns_delegdb_create(&db);
+	assert_non_null(db);
+
+	/*
+	 * dns_g_mctx is shared by every test case in this process and the
+	 * delegdb is torn down via call_rcu(), so wait for the previous cases'
+	 * deferred frees before measuring memory use.
+	 */
+	rcu_barrier();
+
 	/*
 	 * hiwater is 4375000 = 5000000 - (5000000 >> 3)
 	 * lowater is 3750000 = 5000000 - (5000000 >> 2)
 	 */
-	dns_delegdb_config_t config = { .dbsize = 5000000 };
-
-	dns_delegdb_create(&db);
-	assert_non_null(db);
+	dns_cache_setcachesize(5000000);
 
 	now = isc_stdtime_now();
-
-	dns_delegdb_setconfig(db, &config);
 
 	/*
 	 * A valid record
@@ -666,13 +671,13 @@ cleanuptests(ISC_ATTR_UNUSED void *arg) {
 	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_DELEG_ADDRESSES,
 				&deleg);
 
-	assert_int_in_range(isc_mem_inuse(db->mctx), 500, 2000);
+	assert_int_in_range(isc_mem_inuse(dns_g_mctx), 500, 2500);
 
 	for (size_t i = 0; i < NENTRIES; i++) {
 		addipdeleg(AF_INET6, "1111::2222", delegset, deleg);
 	}
 
-	assert_int_in_range(isc_mem_inuse(db->mctx), ENTRIES_MEM(NENTRIES),
+	assert_int_in_range(isc_mem_inuse(dns_g_mctx), ENTRIES_MEM(NENTRIES),
 			    ENTRIES_MEM(NENTRIES) + 100000);
 
 	writedb(db, "stuff.", 10, &delegset, true);
@@ -695,7 +700,8 @@ cleanuptests(ISC_ATTR_UNUSED void *arg) {
 	 * with DB mem context) overmem conditions will be detected, and the
 	 * expired node will be removed
 	 */
-	assert_int_in_range(isc_mem_inuse(db->mctx), ENTRIES_MEM(2 * NENTRIES),
+	assert_int_in_range(isc_mem_inuse(dns_g_mctx),
+			    ENTRIES_MEM(2 * NENTRIES),
 			    ENTRIES_MEM(2 * NENTRIES) + 100000);
 	writedb(db, "bar.", 30, &delegset, true);
 	deleg = NULL;
@@ -708,7 +714,7 @@ cleanuptests(ISC_ATTR_UNUSED void *arg) {
 	 */
 	rcu_barrier();
 
-	assert_int_in_range(isc_mem_inuse(db->mctx), ENTRIES_MEM(NENTRIES),
+	assert_int_in_range(isc_mem_inuse(dns_g_mctx), ENTRIES_MEM(NENTRIES),
 			    ENTRIES_MEM(NENTRIES) + 100000);
 
 	/*
@@ -729,7 +735,8 @@ cleanuptests(ISC_ATTR_UNUSED void *arg) {
 	for (size_t i = 0; i < NENTRIES; i++) {
 		addipdeleg(AF_INET6, "1111::2222", delegset, deleg);
 	}
-	assert_int_in_range(isc_mem_inuse(db->mctx), ENTRIES_MEM(2 * NENTRIES),
+	assert_int_in_range(isc_mem_inuse(dns_g_mctx),
+			    ENTRIES_MEM(2 * NENTRIES),
 			    ENTRIES_MEM(2 * NENTRIES) + 100000);
 	writedb(db, "baz.", 30, &delegset, true);
 	deleg = NULL;
@@ -740,7 +747,8 @@ cleanuptests(ISC_ATTR_UNUSED void *arg) {
 	 */
 	rcu_barrier();
 
-	assert_int_in_range(isc_mem_inuse(db->mctx), ENTRIES_MEM(2 * NENTRIES),
+	assert_int_in_range(isc_mem_inuse(dns_g_mctx),
+			    ENTRIES_MEM(2 * NENTRIES),
 			    ENTRIES_MEM(2 * NENTRIES) + 100000);
 
 	/*
@@ -753,6 +761,9 @@ cleanuptests(ISC_ATTR_UNUSED void *arg) {
 
 	result = lookupdb(db, "bar.", now, 0, "bar.", &delegset);
 	assert_int_equal(result, ISC_R_NOTFOUND);
+
+	/* Remove the limit again so that the later cases are unaffected. */
+	isc_mem_clearwater(dns_g_mctx);
 
 	shutdowntest(&db);
 }
@@ -1020,6 +1031,49 @@ roothintsloadfailtests(ISC_ATTR_UNUSED void *arg) {
 	shutdowntest(&db);
 }
 
+static void
+teardowntests(ISC_ATTR_UNUSED void *arg) {
+	dns_delegdb_t *db = NULL;
+	dns_deleg_t *deleg = NULL;
+	dns_delegset_t *delegset = NULL;
+	qplru_t *qplru = NULL;
+
+	/* Finish teardown left by earlier test cases. */
+	rcu_barrier();
+
+	dns_delegdb_create(&db);
+	assert_non_null(db);
+
+	dns_delegset_allocset(db, &delegset);
+	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_NS_GLUES, &deleg);
+	addipdeleg(AF_INET, "192.0.2.1", delegset, deleg);
+	writedb(db, ".", 300, &delegset, true);
+
+	/*
+	 * Reproduce the part of delegdb_destroy() before its call_rcu(), then
+	 * explicitly complete the grace period and invoke the callback.
+	 */
+	db->magic = 0;
+	qplru = rcu_xchg_pointer(&db->qplru, NULL);
+	isc_mem_put(dns_g_mctx, db, sizeof(*db));
+	db = NULL;
+	synchronize_rcu();
+
+	/*
+	 * A read-side critical section prevents a nested QP callback from
+	 * running.  qplru_shutdown_rcu() must nevertheless finish freeing the
+	 * delegation before the global memory context is detached.
+	 */
+	rcu_read_lock();
+	qplru_shutdown_rcu(&qplru->rcu_head);
+	dns__cache_shutdown();
+	rcu_read_unlock();
+
+	rcu_barrier();
+	dns__cache_initialize();
+	shutdownloop(NULL);
+}
+
 ISC_RUN_TEST_IMPL(dns_deleg_basictests) { rundelegtest(basictests); }
 ISC_RUN_TEST_IMPL(dns_deleg_ttltests) { rundelegtest(ttltests); }
 ISC_RUN_TEST_IMPL(dns_deleg_noexacttests) { rundelegtest(noexacttests); }
@@ -1031,6 +1085,7 @@ ISC_RUN_TEST_IMPL(dns_deleg_roothintsload) { rundelegtest(roothintsloadtests); }
 ISC_RUN_TEST_IMPL(dns_deleg_roothintsloadfail) {
 	rundelegtest(roothintsloadfailtests);
 }
+ISC_RUN_TEST_IMPL(dns_deleg_teardown) { rundelegtest(teardowntests); }
 
 ISC_TEST_LIST_START
 ISC_TEST_ENTRY(dns_deleg_basictests)
@@ -1042,6 +1097,7 @@ ISC_TEST_ENTRY(dns_deleg_longnametests)
 ISC_TEST_ENTRY(dns_deleg_roothints)
 ISC_TEST_ENTRY(dns_deleg_roothintsload)
 ISC_TEST_ENTRY(dns_deleg_roothintsloadfail)
+ISC_TEST_ENTRY(dns_deleg_teardown)
 ISC_TEST_LIST_END
 
 ISC_TEST_MAIN

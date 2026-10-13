@@ -18,6 +18,7 @@
 #include <isc/urcu.h>
 #include <isc/uv.h>
 
+#include <dns/cache.h>
 #include <dns/callbacks.h>
 #include <dns/deleg.h>
 #include <dns/name.h>
@@ -32,12 +33,9 @@
 #define DELEGDB_MAGIC	  ISC_MAGIC('D', 'e', 'G', 'D')
 #define VALID_DELEGDB(db) ISC_MAGIC_VALID(db, DELEGDB_MAGIC)
 
-#define DELEGDB_MINSIZE (1024 * 1024) /* 1MiB */
-
 typedef struct delegdb_node delegdb_node_t;
 
 typedef struct qplru {
-	isc_mem_t *mctx;
 	isc_refcount_t references;
 	dns_qpmulti_t *nodes;
 	ISC_SIEVE(delegdb_node_t) lru;
@@ -63,11 +61,6 @@ ISC_REFCOUNT_STATIC_IMPL(qplru, qplru_destroy);
 struct dns_delegdb {
 	unsigned int magic;
 
-	/*
-	 * The DB uses its own memory context in order to easily enforce
-	 * overmem policies based on allocations made from this memory context.
-	 */
-	isc_mem_t *mctx;
 	isc_refcount_t references;
 
 	qplru_t *qplru;
@@ -95,7 +88,7 @@ delegdb_destroy(dns_delegdb_t *delegdb) {
 
 	LIBDNS_DELEGDB_SHUTDOWN(delegdb);
 
-	isc_mem_putanddetach(&delegdb->mctx, delegdb, sizeof(*delegdb));
+	isc_mem_put(dns_g_mctx, delegdb, sizeof(*delegdb));
 }
 
 ISC_REFCOUNT_IMPL(dns_delegdb, delegdb_destroy);
@@ -142,7 +135,7 @@ delegdb_node_destroy(delegdb_node_t *node) {
 
 	dns_delegset_detach(&node->delegset);
 
-	isc_mem_put(qplru->mctx, node, delegdb_node_size(node));
+	isc_mem_put(dns_g_mctx, node, delegdb_node_size(node));
 
 	qplru_detach(&qplru);
 }
@@ -200,27 +193,22 @@ static dns_qpmethods_t qpmethods = { .attach = dbnode_attach,
 
 void
 dns_delegdb_create(dns_delegdb_t **delegdbp) {
-	isc_mem_t *mctx = NULL;
 	dns_delegdb_t *delegdb = NULL;
 
 	REQUIRE(delegdbp != NULL && *delegdbp == NULL);
 
-	isc_mem_create("dns_delegdb", &mctx);
-	isc_mem_setdestroycheck(mctx, true);
-
-	delegdb = isc_mem_get(mctx, sizeof(*delegdb));
+	delegdb = isc_mem_get(dns_g_mctx, sizeof(*delegdb));
 	*delegdb = (dns_delegdb_t){ .magic = DELEGDB_MAGIC,
-				    .mctx = mctx,
 				    .references = ISC_REFCOUNT_INITIALIZER(1),
 				    .config = {} };
 
-	qplru_t *qplru = isc_mem_get(mctx, sizeof(*qplru));
+	qplru_t *qplru = isc_mem_get(dns_g_mctx, sizeof(*qplru));
 	*qplru = (qplru_t){
-		.mctx = isc_mem_ref(mctx),
 		.references = ISC_REFCOUNT_INITIALIZER(1),
 	};
 
-	dns_qpmulti_create(mctx, &qpmethods, &qplru->nodes, &qplru->nodes);
+	dns_qpmulti_create(dns_g_mctx, &qpmethods, &qplru->nodes,
+			   &qplru->nodes);
 	ISC_SIEVE_INIT(qplru->lru);
 
 	delegdb->qplru = MOVE_OWNERSHIP(qplru);
@@ -232,7 +220,7 @@ dns_delegdb_create(dns_delegdb_t **delegdbp) {
 
 static void
 qplru_destroy(qplru_t *qplru) {
-	isc_mem_putanddetach(&qplru->mctx, qplru, sizeof(*qplru));
+	isc_mem_put(dns_g_mctx, qplru, sizeof(*qplru));
 }
 
 inline static bool
@@ -391,14 +379,13 @@ dns_delegset_allocset(dns_delegdb_t *delegdb, dns_delegset_t **delegsetp) {
 	REQUIRE(VALID_DELEGDB(delegdb));
 	REQUIRE(delegsetp != NULL && *delegsetp == NULL);
 
-	dns_delegset_t *delegset = isc_mem_get(delegdb->mctx,
-					       sizeof(*delegset));
+	dns_delegset_t *delegset = isc_mem_get(dns_g_mctx, sizeof(*delegset));
 	*delegset = (dns_delegset_t){
 		.magic = DNS_DELEGSET_MAGIC,
 		.references = ISC_REFCOUNT_INITIALIZER(1),
 		.delegs = ISC_LIST_INITIALIZER,
 	};
-	isc_mem_attach(delegdb->mctx, &delegset->mctx);
+	isc_mem_attach(dns_g_mctx, &delegset->mctx);
 
 	*delegsetp = delegset;
 }
@@ -495,7 +482,7 @@ delegdb_cleanup(dns_delegdb_t *delegdb, dns_qp_t *qp, size_t requested) {
 	delegdb_node_t *node = NULL;
 	size_t reclaimed = 0;
 
-	if (!isc_mem_isovermem(delegdb->mctx)) {
+	if (!isc_mem_isovermem(dns_g_mctx)) {
 		return;
 	}
 
@@ -577,7 +564,7 @@ delegdb_node_prepare(dns_delegdb_t *delegdb, isc_stdtime_t now, dns_ttl_t ttl,
 	isc_region_t zonecut_r = { 0 };
 	dns_name_toregion(zonecut, &zonecut_r);
 
-	delegdb_node_t *node = isc_mem_get(delegdb->qplru->mctx,
+	delegdb_node_t *node = isc_mem_get(dns_g_mctx,
 					   sizeof(*node) + zonecut_r.length);
 	*node = (delegdb_node_t){
 
@@ -638,7 +625,7 @@ dns_delegset_insert(dns_delegdb_t *delegdb, const dns_name_t *zonecut,
 	 * the delegdb. This exclude transient delegset built from rdataset (see
 	 * dns_delegset_fromrdataset()).
 	 */
-	REQUIRE(delegset->mctx == delegdb->mctx);
+	REQUIRE(delegset->mctx == dns_g_mctx);
 
 	if (LIBDNS_DELEGDB_INSERT_START_ENABLED() ||
 	    LIBDNS_DELEGDB_INSERT_DONE_ENABLED())
@@ -1096,35 +1083,13 @@ qplru_shutdown_rcu(struct rcu_head *rcu_head) {
 		delegdb_node_detach(&node);
 	}
 
-	dns_qpmulti_destroy(&qplru->nodes);
+	/*
+	 * The qplru is unreachable and this callback runs after an RCU grace
+	 * period, so the QP-trie no longer needs a second deferred teardown.
+	 */
+	dns__qpmulti_destroy_after_grace_period(&qplru->nodes);
 
 	qplru_detach(&qplru);
-}
-
-static void
-delegdb_setsize(dns_delegdb_t *delegdb, size_t size) {
-	size_t lowater;
-	size_t hiwater;
-
-	REQUIRE(VALID_DELEGDB(delegdb));
-
-	if (size != 0 && size < DELEGDB_MINSIZE) {
-		size = DELEGDB_MINSIZE;
-	}
-
-	hiwater = size - (size >> 3); /* Approximately 7/8ths. */
-	lowater = size - (size >> 2); /* Approximately 3/4ths. */
-
-	if (size == 0 || hiwater == 0 || lowater == 0) {
-		isc_mem_clearwater(delegdb->mctx);
-
-		/*
-		 * TODO: Is it worth a warning if size > 0? Sounds like
-		 * implicit overmem bypass, so the user should be warned...
-		 */
-	} else {
-		isc_mem_setwater(delegdb->mctx, hiwater, lowater);
-	}
 }
 
 dns_delegdb_config_t
@@ -1140,8 +1105,6 @@ dns_delegdb_setconfig(dns_delegdb_t *delegdb,
 	REQUIRE(VALID_DELEGDB(delegdb));
 
 	delegdb->config = *config;
-
-	delegdb_setsize(delegdb, delegdb->config.dbsize);
 }
 
 typedef struct {
@@ -1236,7 +1199,7 @@ dns_delegdb_rootns_prepare(dns_delegdb_t *db, dns_rdatacallbacks_t *callbacks) {
 
 	callbacks->update = delegdb_rootns_update;
 
-	delegdb_rootns_ctx_t *ctx = isc_mem_cget(db->mctx, 1, sizeof(*ctx));
+	delegdb_rootns_ctx_t *ctx = isc_mem_cget(dns_g_mctx, 1, sizeof(*ctx));
 	dns_delegdb_attach(db, &ctx->db);
 	dns_delegset_allocset(db, &ctx->delegset);
 	dns_delegset_allocdeleg(ctx->delegset, DNS_DELEGTYPE_NS_GLUES,
@@ -1290,7 +1253,7 @@ dns_delegdb_rootns_cleanup(dns_rdatacallbacks_t *callbacks) {
 	dns_delegdb_attach(ctx->db, &db);
 	dns_delegset_detach(&ctx->delegset);
 	dns_delegdb_detach(&ctx->db);
-	isc_mem_cput(db->mctx, ctx, 1, sizeof(*ctx));
+	isc_mem_cput(dns_g_mctx, ctx, 1, sizeof(*ctx));
 	callbacks->add_private = NULL;
 	dns_delegdb_detach(&db);
 }

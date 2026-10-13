@@ -83,8 +83,6 @@
 #define DNS_ADBADDRINFO_MAGIC	 ISC_MAGIC('a', 'd', 'A', 'I')
 #define DNS_ADBADDRINFO_VALID(x) ISC_MAGIC_VALID(x, DNS_ADBADDRINFO_MAGIC)
 
-#define DNS_ADB_MINADBSIZE UINT64_C(1024 * 1024) /*%< 1 MB */
-
 /***
  *** TYPES
  ***/
@@ -241,7 +239,7 @@ struct dns_adbaddrinfo {
  ****/
 
 void
-dns_adb_create(isc_mem_t *mem, dns_view_t *view, dns_adb_t **newadb);
+dns_adb_create(dns_view_t *view, dns_adb_t **newadb);
 /*%<
  * Create a new ADB.
  *
@@ -251,8 +249,6 @@ dns_adb_create(isc_mem_t *mem, dns_view_t *view, dns_adb_t **newadb);
  *	should instead call dns_view_createresolver().
  *
  * Requires:
- *
- *\li	'mem' must be a valid memory context.
  *
  *\li	'view' be a pointer to a valid view.
  *
@@ -598,19 +594,6 @@ dns_adb_flush(dns_adb_t *adb);
  *
  * Requires:
  *\li 	adb is valid.
- */
-
-void
-dns_adb_setadbsize(dns_adb_t *adb, size_t size);
-/*%<
- * Set a target memory size.  If memory usage exceeds the target
- * size entries will be removed before they would have expired on
- * a random basis.
- *
- * If 'size' is 0 then memory usage is unlimited.
- *
- * Requires:
- *\li	'adb' is valid.
  */
 
 void
