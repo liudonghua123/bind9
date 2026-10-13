@@ -613,7 +613,10 @@ matching_sigs(keyinfo_t *keytbl, dns_rdataset_t *rdataset,
 		/*
 		 * Replay attack protection: check against current age limit
 		 */
-		if (isc_serial_lt(sig.timesigned, notbefore)) {
+		if ((sig.covered == dns_rdatatype_cds ||
+		     sig.covered == dns_rdatatype_cdnskey) &&
+		    isc_serial_lt(sig.timesigned, notbefore))
+		{
 			vbprintf(1, "skip RRSIG by key %d: too old\n",
 				 sig.keyid);
 			continue;
