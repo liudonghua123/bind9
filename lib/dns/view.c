@@ -1863,7 +1863,6 @@ dns_view_setviewrevert(dns_view_t *view) {
 bool
 dns_view_staleanswerenabled(dns_view_t *view) {
 	uint32_t stale_ttl = 0;
-	bool result = false;
 
 	REQUIRE(DNS_VIEW_VALID(view));
 
@@ -1871,15 +1870,19 @@ dns_view_staleanswerenabled(dns_view_t *view) {
 	{
 		return false;
 	}
-	if (stale_ttl > 0) {
-		if (view->staleanswersok == dns_stale_answer_yes) {
-			result = true;
-		} else if (view->staleanswersok == dns_stale_answer_conf) {
-			result = view->staleanswersenable;
-		}
+	if (stale_ttl == 0) {
+		return false;
 	}
 
-	return result;
+	switch (dns_view_getstaleanswersok(view)) {
+	case dns_stale_answer_yes:
+		return true;
+	case dns_stale_answer_conf:
+		return view->staleanswersenable;
+	case dns_stale_answer_no:
+		return false;
+	}
+	UNREACHABLE();
 }
 
 void
@@ -2075,4 +2078,17 @@ dns_view_setmaxdelegationservers(dns_view_t *view, uint32_t max_servers) {
 	view->max_delegation_servers = max_servers;
 
 	return ISC_R_SUCCESS;
+}
+
+void
+dns_view_setstaleanswersok(dns_view_t *view,
+			   dns_stale_answer_t staleanswersok) {
+	REQUIRE(DNS_VIEW_VALID(view));
+	CMM_STORE_SHARED(view->staleanswersok, staleanswersok);
+}
+
+dns_stale_answer_t
+dns_view_getstaleanswersok(dns_view_t *view) {
+	REQUIRE(DNS_VIEW_VALID(view));
+	return CMM_LOAD_SHARED(view->staleanswersok);
 }

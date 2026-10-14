@@ -4198,10 +4198,11 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 	result = dns_viewlist_find(&named_g_server->viewlist, view->name,
 				   view->rdclass, &pview);
 	if (result == ISC_R_SUCCESS) {
-		view->staleanswersok = pview->staleanswersok;
+		dns_view_setstaleanswersok(view,
+					   dns_view_getstaleanswersok(pview));
 		dns_view_detach(&pview);
 	} else {
-		view->staleanswersok = dns_stale_answer_conf;
+		dns_view_setstaleanswersok(view, dns_stale_answer_conf);
 	}
 
 	obj = NULL;
@@ -14886,8 +14887,6 @@ named_server_servestale(named_server_t *server, isc_lex_t *lex,
 		}
 	}
 
-	isc_loopmgr_pause();
-
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
 		dns_ttl_t stale_ttl = 0;
 		uint32_t stale_refresh = 0;
@@ -14902,7 +14901,7 @@ named_server_servestale(named_server_t *server, isc_lex_t *lex,
 		}
 
 		if (!wantstatus) {
-			view->staleanswersok = staleanswersok;
+			dns_view_setstaleanswersok(view, staleanswersok);
 			found = true;
 			continue;
 		}
@@ -14917,7 +14916,7 @@ named_server_servestale(named_server_t *server, isc_lex_t *lex,
 		}
 		CHECK(putstr(text, view->name));
 		CHECK(putstr(text, ": "));
-		switch (view->staleanswersok) {
+		switch (dns_view_getstaleanswersok(view)) {
 		case dns_stale_answer_yes:
 			if (stale_ttl > 0) {
 				CHECK(putstr(text, "stale cache "
@@ -14973,8 +14972,6 @@ named_server_servestale(named_server_t *server, isc_lex_t *lex,
 	}
 
 cleanup:
-	isc_loopmgr_resume();
-
 	if (isc_buffer_usedlength(text) > 0) {
 		(void)putnull(text);
 	}

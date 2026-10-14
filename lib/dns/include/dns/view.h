@@ -1265,3 +1265,11 @@ dns_view_setmaxdelegationservers(dns_view_t *view, uint32_t max_servers);
  * Set the maximum number of delegation nameservers processed when looking up
  * their IP addresses.
  */
+
+void
+dns_view_setstaleanswersok(dns_view_t *view, dns_stale_answer_t staleanswersok);
+dns_stale_answer_t
+dns_view_getstaleanswersok(dns_view_t *view);
+/*%
+ * Set/get the staleanswersok flag on the view.
+ */
