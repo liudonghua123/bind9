@@ -16,6 +16,8 @@
 *.ipch # vscode/intellisense precompiled header
 *~
 __pycache__/
+.nox/
+.venv/
 .ccache/
 .cproject
 .deps/
@@ -101,3 +103,4 @@ TAGS
 \.dir-locals-2.el
 /emacs.desktop
 /emacs.desktop-lock
+/bind9-qa/

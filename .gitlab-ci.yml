@@ -16,7 +16,7 @@ variables:
   GIT_COMMITTER_NAME: "$GIT_AUTHOR_NAME"
   GIT_COMMITTER_EMAIL: "$GIT_AUTHOR_EMAIL"
 
-  CI_REGISTRY_IMAGE: registry.gitlab.isc.org/isc-projects/images/bind9
+  CI_REGISTRY_IMAGE: registry.gitlab.isc.org/isc-projects/images/bind9-staging
 
   GIT_DEPTH: 1
   GIT_CLEAN_FLAGS: -ffdxq
@@ -48,6 +48,13 @@ variables:
   PYTEST_ADDOPTS: "-p no:cacheprovider"
 
   HYPOTHESIS_PROFILE: "ci"
+
+  # The nox sessions (see noxfile.py) use the BIND build from the build
+  # job as it is and reuse the Python packages the image already
+  # provides, downloading only those whose pinned version differs.
+  NOX_BUILD_DIR: build
+  NOX_SKIP_BUILD: 1
+  NOX_SYSTEM_SITE_PACKAGES: 1
 
   # Some jobs may clean up the build artifacts unless this is set to 0.
   CLEAN_BUILD_ARTIFACTS_ON_SUCCESS: 1
@@ -289,6 +296,9 @@ stages:
   - if: '$CI_MERGE_REQUEST_DIFF_BASE_SHA != null'
     changes:
       - '**/*.py'
+      - 'pyproject.toml'
+      - 'requirements-lint.txt'
+      - 'bin/tests/system/requirements.txt'
 
 .rule_mr_system_tests: &rule_mr_system_tests
   - if: '$CI_MERGE_REQUEST_DIFF_BASE_SHA != null'
@@ -475,10 +485,6 @@ stages:
 .oom_check: &oom_check
     - sh "$CI_PROJECT_DIR"/util/oom-check.sh || true
 
-.display_pytest_failures: &display_pytest_failures
-    - awk '/^=+ FAILURES =+/{flag=1;next}/^=+.*=+$/{flag=0}flag' bin/tests/system/pytest.out.txt || true
-    - awk '/^=+ ERRORS =+/{flag=1;next}/^=+.*=+$/{flag=0}flag' bin/tests/system/pytest.out.txt || true
-
 .shotgun: &shotgun_job
   <<: *base_image
   stage: performance
@@ -533,32 +539,18 @@ stages:
 .system_test_common: &system_test_job
   <<: *default_triggering_rules
   stage: system
-  before_script:
-    - *setup_interfaces
-  # This script needs to: 1) fail if the system tests fail, 2) fail if
-  # the junit.xml file is broken, 3) produce the junit.xml file even if
-  # the system tests fail.  Therefore, $RET is used to "cache" the
-  # result of running pytest as interrupting the script immediately when
-  # system tests fail would make checking the contents of the junit.xml
-  # file impossible (GitLab Runner uses "set -o pipefail").
   script:
     - *fips_feature_test
-    - *find_pytest
     - *find_python
-    - *git_clone_bind9-qa
     - ( if [ "${CI_DISPOSABLE_ENVIRONMENT}" = "true" ]; then sleep 3000; "$PYTHON" "${CI_PROJECT_DIR}/bind9-qa/ci/get_running_system_tests.py"; fi ) &
-    - cd bin/tests/system
-    - RET=0
-    - >
-      ("$PYTEST" --junit-xml="$CI_PROJECT_DIR"/junit_pytest.xml -n "$TEST_PARALLEL_JOBS" | tee pytest.out.txt) || RET=1
-    - sh "$CI_PROJECT_DIR"/util/oom-check.sh || RET=1
-    - >
-      "$PYTHON" "$CI_PROJECT_DIR"/bind9-qa/ci/postprocess_junit_files.py "$CI_PROJECT_DIR"/junit_pytest.xml --output "$CI_PROJECT_DIR"/junit.xml
-    - (exit $RET)
-    - '( ! grep -F "grep: warning:" pytest.out.txt )'
-    - test "$CLEAN_BUILD_ARTIFACTS_ON_SUCCESS" -eq 0 || ( cd ../../.. && ninja -C build clean >/dev/null 2>&1 )
+    # The whole job (loopback interfaces, bind9-qa checkout, pytest with
+    # the pinned Python packages, OOM check, JUnit post-processing) is the
+    # ci_system_tests nox session (see noxfile.py), so that developers can
+    # run the same thing.  nox runs from the current directory so that the
+    # tarball job tests the extracted tree.
+    - nox -s ci_system_tests
+    - test "$CLEAN_BUILD_ARTIFACTS_ON_SUCCESS" -eq 0 || ninja -C build clean >/dev/null 2>&1
   after_script:
-    - *display_pytest_failures
     - *oom_check
   artifacts:
     untracked: true
@@ -571,7 +563,6 @@ stages:
 .system_test_tsan: &system_test_tsan_job
   <<: *system_test_job
   after_script:
-    - *display_pytest_failures
     - *oom_check
     - *parse_tsan
 
@@ -627,16 +618,16 @@ stages:
   after_script:
     - *parse_tsan
 
+# The documentation is built through nox (see noxfile.py) with the Sphinx
+# pinned in doc/arm/requirements.txt, in the build-docs directory, so that
+# developers can run the same thing.  The docs session only warns when
+# mandoc is missing; CI has to lint the manual pages.
 .docs: &docs_job
   stage: docs
   script:
-    - *configure
-    - test -z "${DOC_CHECK_MISC_CHANGE}" || ninja -C build doc-misc
-    - test -z "${DOC_CHECK_MISC_CHANGE}" || cp build/doc/misc/options build/doc/misc/rndc.grammar build/doc/misc/*.zoneopt doc/misc/
-    - test -z "${DOC_CHECK_MISC_CHANGE}" || git diff > doc-misc.patch
-    - test -z "${DOC_CHECK_MISC_CHANGE}" || if test "$(git status --porcelain --untracked-files=no | wc -l)" -gt "0"; then git status --short; exit 1; fi
-    - meson compile -C build arm arm-epub man
-    - find build/man/ -maxdepth 2 -name "*.[0-9]" -exec mandoc -T lint "{}" \; | ( ! grep -v -e "skipping paragraph macro. sp after" -e "unknown font, skipping request. ft C" -e "input text line longer than 80 bytes" )
+    - command -v mandoc
+    - test -z "${DOC_CHECK_MISC_CHANGE}" || nox -s doc_misc || { git diff -- doc/misc > doc-misc.patch; exit 1; }
+    - nox -s docs
 
 .respdiff: &respdiff_job
   <<: *code_triggering_rules
@@ -681,7 +672,7 @@ black:
   <<: *quick_checks_job
   <<: *python_triggering_rules
   script:
-    - black $(git ls-files '*.py')
+    - nox -s black_fix
     - git diff > black.patch
     - if test "$(git status --porcelain | grep -Ev '\?\?' | wc -l)" -gt "0"; then git status --short; exit 1; fi
   artifacts:
@@ -694,7 +685,7 @@ vulture:
   <<: *quick_checks_job
   <<: *python_triggering_rules
   script:
-    - vulture
+    - nox -s vulture
 
 ci-variables:
   <<: *quick_checks_job
@@ -733,7 +724,7 @@ clang-format:
     - *rule_source_other_than_mr
     - *rule_branch_after_autorebase
   script:
-    - if [ -r .clang-format ]; then "${CLANG_FORMAT}" -i -style=file $(git ls-files '*.c' '*.h'); fi
+    - if [ -r .clang-format ]; then nox -s clang_format_fix; fi
     - git diff > clang-format.patch
     - if test "$(git status --porcelain | grep -Ev '\?\?' | wc -l)" -gt "0"; then git status --short; exit 1; fi
   artifacts:
@@ -764,26 +755,15 @@ meson-format:
 
 doctest:
   <<: *quick_checks_job
-  # This script needs to: 1) fail if the doctest fails, 2) fail if
-  # the junit.xml file is broken, 3) produce the junit.xml file even if
-  # the doctest fails.  Therefore, $RET is used to "cache" the
-  # result of running pytest as interrupting the script immediately when
-  # a doctest fails would make checking the contents of the junit.xml
-  # file impossible (GitLab Runner uses "set -o pipefail").
+  variables:
+    # no build job to take the build directory from: the session
+    # configures it (the doctests need no compiled BIND)
+    NOX_SKIP_BUILD: 0
   script:
-    - *configure
-    - meson compile -C build system-test-init
-    - *find_python
-    - *find_pytest
-    - cd bin/tests/system/isctest
-    - RET=0
-    # The tests/ directories hold system tests, run by the system test jobs.
-    - >
-      "$PYTEST" --noconftest --doctest-modules --ignore=tests --ignore-glob='*/tests' --junit-xml="$CI_PROJECT_DIR/junit_doctest.xml" || RET=1
-    - *git_clone_bind9-qa
-    - >
-      "$PYTHON" "$CI_PROJECT_DIR"/bind9-qa/ci/postprocess_junit_files.py "$CI_PROJECT_DIR/junit_doctest.xml" --output "$CI_PROJECT_DIR/junit.xml"
-    - (exit $RET)
+    # The whole job (build directory, pytest with the pinned Python
+    # packages, JUnit post-processing) is the ci_doctest nox session (see
+    # noxfile.py), so that developers can run the same thing.
+    - nox -s ci_doctest
   artifacts:
     reports:
       junit:
@@ -793,13 +773,13 @@ pylint:
   <<: *quick_checks_job
   <<: *python_triggering_rules
   script:
-    - pylint $(git ls-files '*.py')
+    - nox -s pylint
 
 ruff:
   <<: *quick_checks_job
   <<: *python_triggering_rules
   script:
-    - ruff check
+    - nox -s ruff
 
 reuse:
   <<: *quick_checks_job
@@ -837,7 +817,7 @@ mypy:
   <<: *quick_checks_job
   <<: *python_triggering_rules
   script:
-    - mypy "bin/tests/system/isctest/"
+    - nox -s mypy
 
 linkcheck:
   <<: *quick_checks_job
@@ -1444,14 +1424,19 @@ system:gcc:tarball:
   <<: *system_test_job
   before_script:
     - cd bind-*
-    - *setup_interfaces
   after_script:
     - cd bind-*
-    - *display_pytest_failures
     - *oom_check
   needs:
     - job: gcc:tarball
       artifacts: true
+  artifacts:
+    untracked: true
+    exclude:
+      - "**/__pycache__/**/*"
+    when: always
+    reports:
+      junit: bind-*/junit.xml
 
 unit:gcc:tarball:
   <<: *base_image
@@ -1596,11 +1581,27 @@ unit:gcc:resolute:amd64:
 
 # Jobs for ASAN builds on Fedora 44 (amd64)
 
+# The ASAN builds run through the build_asan nox session (see noxfile.py),
+# which applies the machine files for the platform it runs on, so that
+# developers get the same build.  The session builds into NOX_ASAN_BUILD_DIR,
+# build here, for the test jobs that take the build directory from the
+# artifacts.
+.build_asan: &build_asan_job
+  <<: *build_job
+  script:
+    - nox -s build_asan
+    - *find_python
+    # Check that embedded sanitizer flags are in sync with the `meson.build` file.
+    - $PYTHON ${CI_PROJECT_DIR}/ci/sanitizer_default_check.py build
+    - build/named -V
+    - *fips_feature_test
+
 gcc:asan:
   variables:
-    EXTRA_SETUP_FILES: "--native-file ci/asan.ini"
+    NOX_SKIP_BUILD: 0
+    NOX_ASAN_BUILD_DIR: build
   <<: *fedora_44_amd64_image
-  <<: *build_job
+  <<: *build_asan_job
 
 system:gcc:asan:
   variables:
@@ -1620,9 +1621,11 @@ unit:gcc:asan:
 
 clang:asan:
   variables:
-    EXTRA_SETUP_FILES: "--native-file ci/asan.ini --native-file ci/clang-trixie.ini --native-file ci/clang-sanitizer.ini"
+    NOX_SKIP_BUILD: 0
+    NOX_ASAN_BUILD_DIR: build
+    NOX_CC: clang
   <<: *base_image
-  <<: *build_job
+  <<: *build_asan_job
 
 system:clang:asan:
   variables:
@@ -1857,8 +1860,8 @@ release:
     - pushd "${RELEASE_DIRECTORY}"
     - mv "../build/meson-dist/${BIND_VERSION}.tar.xz" .
     - tar --extract --file="${BIND_VERSION}.tar.xz" --strip-components=1 "${BIND_VERSION}"/{COPYRIGHT,LICENSE,README.md,srcid}
-    - mv ../build/arm/ doc/arm/html/
-    - mv ../build/arm-epub/Bv9ARM.epub doc/arm/
+    - mv ../build-docs/arm/ doc/arm/html/
+    - mv ../build-docs/arm-epub/Bv9ARM.epub doc/arm/
     - echo '<!DOCTYPE HTML><html lang="en"><meta http-equiv="refresh" content="0; url=doc/arm/html/notes.html"><title>Redirect</title></html>' > "RELEASE-NOTES-${BIND_VERSION}.html"
     - echo '<!DOCTYPE HTML><html lang="en"><meta http-equiv="refresh" content="0; url=doc/arm/html/changelog.html"><title>Redirect</title></html>' > "CHANGELOG-${BIND_VERSION}.html"
     - popd

@@ -9,6 +9,32 @@
 # See the COPYRIGHT file distributed with this work for additional
 # information regarding copyright ownership.
 
+[dependency-groups]
+test = [
+  "dnspython>=2.8.0",
+  "cryptography",
+  "flaky",
+  "gssapi",
+  "h2",
+  "hypothesis>=4.41.2",
+  "jinja2>=3.0.0",
+  "pytest>=7.0.0",
+  "pytest-xdist",
+  "pyyaml",
+  "requests",
+]
+lint = [
+  # pylint and mypy import the test code, so they need its dependencies
+  {include-group = "test"},
+  "nox",
+  # the linters are pinned to the versions installed in the CI images
+  "black==26.5.1",
+  "mypy==2.3.1",
+  "pylint==4.0.7",
+  "ruff==0.16.3",
+  "vulture==2.16",
+]
+
 [tool.pylint.basic]
 good-names-rgxs = [
   # Allow names from KASP tests
@@ -75,6 +101,8 @@ exclude = [
   "doc/arm/conf.py",
   "doc/man/conf.py",
   "isctest",
+  # nox sessions are invoked by name, never referenced from Python
+  "noxfile.py",
   "re_compile_checker.py",
   "dns_import_checker.py",
   "docstring_format_checker.py",
@@ -97,6 +125,8 @@ ignore_names = [
 
 [tool.ruff]
 target-version = "py310"
+# the noxfile passes the tracked files explicitly; keep the excludes
+force-exclude = true
 lint.select = [
   # import order
   "I",
