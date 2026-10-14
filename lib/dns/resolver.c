@@ -5181,7 +5181,7 @@ fctx__create(dns_resolver_t *res, isc_loop_t *loop, const dns_name_t *name,
 		result = ISC_R_SHUTTINGDOWN;
 		goto cleanup_adb;
 	}
-	dns_db_attach(res->view->cachedb, &fctx->cache);
+	fctx->cache = dns_view_getcachedb(res->view);
 
 	ISC_LIST_INIT(fctx->resps);
 	fctx->magic = FCTX_MAGIC;

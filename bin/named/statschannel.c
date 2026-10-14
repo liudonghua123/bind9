@@ -189,8 +189,9 @@ static const char *queryrttoutstats_xmldesc[dns_queryrttcounter_in_max];
 #define TRY0(a)                       \
 	do {                          \
 		xmlrc = (a);          \
-		if (xmlrc < 0)        \
+		if (xmlrc < 0) {      \
 			goto cleanup; \
+		}                     \
 	} while (0)
 
 /*%
@@ -1863,7 +1864,8 @@ generatexml(named_server_t *server, uint32_t flags, int *buflen,
 	int xmlrc;
 	dns_view_t *view;
 	stats_dumparg_t dumparg;
-	dns_stats_t *cacherrstats;
+	dns_db_t *cachedb = NULL;
+	dns_stats_t *cacherrstats = NULL;
 	uint64_t nsstat_values[ns_statscounter_max];
 	uint64_t resstat_values[dns_resstatscounter_max];
 	uint64_t adbstat_values[dns_adbstats_max];
@@ -2206,7 +2208,8 @@ generatexml(named_server_t *server, uint32_t flags, int *buflen,
 		isc_stats_detach(&istats);
 		TRY0(xmlTextWriterEndElement(writer)); /* </resstats> */
 
-		cacherrstats = dns_db_getrrsetstats(view->cachedb);
+		cachedb = dns_view_getcachedb(view);
+		cacherrstats = dns_db_getrrsetstats(cachedb);
 		if (cacherrstats != NULL) {
 			TRY0(xmlTextWriterStartElement(writer,
 						       ISC_XMLCHAR "cache"));
@@ -2219,6 +2222,7 @@ generatexml(named_server_t *server, uint32_t flags, int *buflen,
 			CHECK(dumparg.result);
 			TRY0(xmlTextWriterEndElement(writer)); /* cache */
 		}
+		dns_db_detach(&cachedb);
 
 		/* <adbstats> */
 		TRY0(xmlTextWriterStartElement(writer, ISC_XMLCHAR "counters"));
@@ -2304,6 +2308,9 @@ generatexml(named_server_t *server, uint32_t flags, int *buflen,
 cleanup:
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 		      ISC_LOG_ERROR, "failed generating XML response");
+	if (cachedb != NULL) {
+		dns_db_detach(&cachedb);
+	}
 	if (writer != NULL) {
 		xmlFreeTextWriter(writer);
 	}
@@ -2963,6 +2970,7 @@ generatejson(named_server_t *server, size_t *msglen, const char **msg,
 	json_object *tcpreq4 = NULL, *tcpresp4 = NULL;
 	json_object *udpreq6 = NULL, *udpresp6 = NULL;
 	json_object *tcpreq6 = NULL, *tcpresp6 = NULL;
+	dns_db_t *cachedb = NULL;
 	uint64_t nsstat_values[ns_statscounter_max];
 	uint64_t resstat_values[dns_resstatscounter_max];
 	uint64_t adbstat_values[dns_adbstats_max];
@@ -3282,8 +3290,9 @@ generatejson(named_server_t *server, size_t *msglen, const char **msg,
 					isc_statsmulti_detach(&dstats);
 				}
 
+				cachedb = dns_view_getcachedb(view);
 				dns_stats_t *rrsetstats =
-					dns_db_getrrsetstats(view->cachedb);
+					dns_db_getrrsetstats(cachedb);
 				if (rrsetstats != NULL) {
 					counters = json_object_new_object();
 					CHECKMEM(counters);
@@ -3295,13 +3304,13 @@ generatejson(named_server_t *server, size_t *msglen, const char **msg,
 						&dumparg, 0);
 					if (dumparg.result != ISC_R_SUCCESS) {
 						json_object_put(counters);
-						result = dumparg.result;
-						goto cleanup;
+						CHECK(dumparg.result);
+					} else {
+						json_object_object_add(
+							res, "cache", counters);
 					}
-
-					json_object_object_add(res, "cache",
-							       counters);
 				}
+				dns_db_detach(&cachedb);
 
 				counters = json_object_new_object();
 				CHECKMEM(counters);
@@ -3540,6 +3549,9 @@ generatejson(named_server_t *server, size_t *msglen, const char **msg,
 	result = ISC_R_SUCCESS;
 
 cleanup:
+	if (cachedb != NULL) {
+		dns_db_detach(&cachedb);
+	}
 	if (udpreq4 != NULL) {
 		json_object_put(udpreq4);
 	}
@@ -4288,11 +4300,10 @@ named_stats_dump(named_server_t *server, FILE *fp) {
 
 	fprintf(fp, "++ Cache DB RRsets ++\n");
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
-		dns_stats_t *cacherrstats;
-
-		cacherrstats = dns_db_getrrsetstats(view->cachedb);
+		dns_db_t *cachedb = dns_view_getcachedb(view);
+		dns_stats_t *cacherrstats = dns_db_getrrsetstats(cachedb);
 		if (cacherrstats == NULL) {
-			continue;
+			goto next;
 		}
 		if (strcmp(view->name, "_default") == 0) {
 			fprintf(fp, "[View: default]\n");
@@ -4305,10 +4316,12 @@ named_stats_dump(named_server_t *server, FILE *fp) {
 			 * Avoid dumping redundant statistics when the cache is
 			 * shared.
 			 */
-			continue;
+			goto next;
 		}
 		dns_rdatasetstats_dump(cacherrstats, rdatasetstats_dump,
 				       &dumparg, 0);
+	next:
+		dns_db_detach(&cachedb);
 	}
 
 	fprintf(fp, "++ ADB stats ++\n");

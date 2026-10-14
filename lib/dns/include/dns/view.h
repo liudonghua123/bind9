@@ -1273,3 +1273,43 @@ dns_view_getstaleanswersok(dns_view_t *view);
 /*%
  * Set/get the staleanswersok flag on the view.
  */
+
+dns_db_t *
+dns_view_getcachedb(dns_view_t *view);
+/*%<
+ * Get a reference to the view's cache database.  The cache database may
+ * be replaced at any time by dns_view_flushcache(), so callers must use
+ * this function instead of reading the pointer directly.
+ *
+ * Requires:
+ *\li	'view' is a valid view.
+ *
+ * Returns:
+ *\li	A new reference to the cache database, which the caller must
+ *	release with dns_db_detach(), or NULL if the view has no cache.
+ */
+
+bool
+dns_view_recursionenabled(dns_view_t *view);
+/*%<
+ * Check whether the view has recursion enabled and a cache database to
+ * recurse into.
+ *
+ * Requires:
+ *\li	'view' is a valid view.
+ */
+
+isc_result_t
+dns_view_getservestalerefresh(dns_view_t *view, uint32_t *stale_refresh);
+/*%<
+ * Get the stale-refresh-time interval of the view's cache database; see
+ * dns_db_getservestalerefresh().
+ *
+ * Requires:
+ *\li	'view' is a valid view with a cache database.
+ *\li	'stale_refresh' is non-NULL.
+ *
+ * Returns:
+ *\li	#ISC_R_SUCCESS
+ *\li	#ISC_R_NOTIMPLEMENTED - Not supported by the cache database.
+ */

@@ -1412,7 +1412,7 @@ query_getcachedb(ns_client_t *client, const dns_name_t *name,
 		return DNS_R_REFUSED;
 	}
 
-	dns_db_attach(client->inner.view->cachedb, &db);
+	db = dns_view_getcachedb(client->inner.view);
 
 	result = query_checkcacheaccess(client, name, qtype, options);
 	if (result != ISC_R_SUCCESS) {
@@ -2491,7 +2491,7 @@ stale_refresh_aftermath(ns_client_t *client, isc_result_t result) {
 		dboptions |= DNS_DBFIND_STALEOK;
 		dboptions |= DNS_DBFIND_STALESTART;
 
-		dns_db_attach(qctx.client->inner.view->cachedb, &db);
+		db = dns_view_getcachedb(client->inner.view);
 		(void)dns_db_findext(db, qctx.client->query.qname, NULL,
 				     qctx.client->query.qtype, dboptions,
 				     qctx.client->inner.now,
@@ -2923,7 +2923,7 @@ rpz_rrset_find(ns_client_t *client, dns_name_t *name, dns_rdatatype_t type,
 		 * enabled.
 		 */
 		rpz_clean(NULL, dbp, rdatasetp);
-		dns_db_attach(client->inner.view->cachedb, dbp);
+		*dbp = dns_view_getcachedb(client->inner.view);
 		result = dns_db_findext(*dbp, name, NULL, type, 0,
 					client->inner.now, found, &cm, &ci,
 					*rdatasetp, NULL);
@@ -5591,8 +5591,7 @@ query_lookup(query_ctx_t *qctx) {
 		qctx->client->query.dboptions |= DNS_DBFIND_STALETIMEOUT;
 	}
 
-	(void)dns_db_getservestalerefresh(qctx->client->inner.view->cachedb,
-					  &stale_refresh);
+	dns_view_getservestalerefresh(qctx->client->inner.view, &stale_refresh);
 	if (stale_refresh > 0 &&
 	    dns_view_staleanswerenabled(qctx->client->inner.view))
 	{
@@ -5756,8 +5755,8 @@ query_lookup(query_ctx_t *qctx) {
 			{
 				qctx_clean(qctx);
 				qctx_freedata(qctx);
-				dns_db_attach(qctx->client->inner.view->cachedb,
-					      &qctx->db);
+				qctx->db = dns_view_getcachedb(
+					qctx->client->inner.view);
 				qctx->options.stalefirst = false;
 				if (FETCH_RECTYPE_NORMAL(qctx->client) != NULL)
 				{
@@ -5816,9 +5815,7 @@ fetch_callback(void *arg) {
 	 * We are resuming from recursion. Reset any attributes, options
 	 * that a lookup due to stale-answer-client-timeout may have set.
 	 */
-	if (client->inner.view->cachedb != NULL &&
-	    client->inner.view->recursion)
-	{
+	if (dns_view_recursionenabled(client->inner.view)) {
 		client->query.recursionok = true;
 	}
 	client->query.dboptions &= ~DNS_DBFIND_STALETIMEOUT;
@@ -8297,7 +8294,7 @@ query_zone_delegation(query_ctx_t *qctx) {
 		qctx->zversion = MOVE_OWNERSHIP(qctx->version);
 		qctx->zrdataset = MOVE_OWNERSHIP(qctx->rdataset);
 		qctx->zsigrdataset = MOVE_OWNERSHIP(qctx->sigrdataset);
-		dns_db_attach(qctx->view->cachedb, &qctx->db);
+		qctx->db = dns_view_getcachedb(qctx->view);
 		qctx->is_zone = false;
 
 		/*
@@ -10423,7 +10420,7 @@ query_addbestns(query_ctx_t *qctx) {
 			if (!client->query.cacheok) {
 				goto cleanup;
 			}
-			dns_db_attach(client->inner.view->cachedb, &db);
+			db = dns_view_getcachedb(client->inner.view);
 			is_zone = false;
 		}
 		break;
@@ -10463,7 +10460,7 @@ db_find:
 			zrdataset = MOVE_OWNERSHIP(rdataset);
 			zsigrdataset = MOVE_OWNERSHIP(sigrdataset);
 			version = NULL;
-			dns_db_attach(client->inner.view->cachedb, &db);
+			db = dns_view_getcachedb(client->inner.view);
 			is_zone = false;
 			goto db_find;
 		}
@@ -11253,9 +11250,7 @@ ns_query_start(ns_client_t *client, isc_nmhandle_t *handle) {
 		break;
 	}
 
-	if (client->inner.view->cachedb == NULL ||
-	    !client->inner.view->recursion)
-	{
+	if (!dns_view_recursionenabled(client->inner.view)) {
 		/*
 		 * We don't have a cache.  Turn off cache support and
 		 * recursion.

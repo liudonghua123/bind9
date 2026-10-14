@@ -792,18 +792,22 @@ dns_view_find(dns_view_t *view, const dns_name_t *name, dns_rdatatype_t type,
 	}
 	if (result == ISC_R_SUCCESS || result == DNS_R_PARTIALMATCH) {
 		result = dns_zone_getdb(zone, &db);
-		if (result != ISC_R_SUCCESS && view->cachedb != NULL) {
-			dns_db_attach(view->cachedb, &db);
-		} else if (result != ISC_R_SUCCESS) {
-			goto cleanup;
+		if (result != ISC_R_SUCCESS) {
+			db = dns_view_getcachedb(view);
+			if (db == NULL) {
+				goto cleanup;
+			}
 		}
 		if (dns_zone_gettype(zone) == dns_zone_staticstub &&
 		    dns_name_equal(name, dns_zone_getorigin(zone)))
 		{
 			is_staticstub_zone = true;
 		}
-	} else if (result == ISC_R_NOTFOUND && view->cachedb != NULL) {
-		dns_db_attach(view->cachedb, &db);
+	} else if (result == ISC_R_NOTFOUND) {
+		db = dns_view_getcachedb(view);
+		if (db == NULL) {
+			goto cleanup;
+		}
 	} else {
 		goto cleanup;
 	}
@@ -822,17 +826,21 @@ db_find:
 		dns_rdataset_cleanup(sigrdataset);
 		if (!is_cache) {
 			dns_db_detach(&db);
-			if (view->cachedb != NULL && !is_staticstub_zone) {
-				/*
-				 * Either the answer is in the cache, or we
-				 * don't know it.
-				 * Note that if the result comes from a
-				 * static-stub zone we stop the search here
-				 * (see the function description in view.h).
-				 */
-				is_cache = true;
-				dns_db_attach(view->cachedb, &db);
-				goto db_find;
+			if (!is_staticstub_zone) {
+				db = dns_view_getcachedb(view);
+				if (db != NULL) {
+					/*
+					 * Either the answer is in the cache, or
+					 * we don't know it.
+					 *
+					 * Note that if the result comes from a
+					 * static-stub zone we stop the search
+					 * here (see the function description in
+					 * view.h).
+					 */
+					is_cache = true;
+					goto db_find;
+				}
 			}
 		} else {
 			/*
@@ -1251,18 +1259,20 @@ dns_view_checksig(dns_view_t *view, isc_buffer_t *source, dns_message_t *msg) {
 
 isc_result_t
 dns_view_flushcache(dns_view_t *view, bool fixuponly) {
-	dns_adb_t *adb = NULL;
+	dns_db_t *olddb = NULL, *newdb = NULL;
 
 	REQUIRE(DNS_VIEW_VALID(view));
 
-	if (view->cachedb == NULL) {
+	if (rcu_dereference(view->cachedb) == NULL) {
 		return ISC_R_SUCCESS;
 	}
 	if (!fixuponly) {
 		RETERR(dns_cache_flush(view->cache));
 	}
-	dns_db_detach(&view->cachedb);
-	dns_cache_attachdb(view->cache, &view->cachedb);
+
+	dns_cache_attachdb(view->cache, &newdb);
+	olddb = rcu_xchg_pointer(&view->cachedb, newdb);
+
 	if (view->failcache != NULL) {
 		dns_badcache_flush(view->failcache);
 	}
@@ -1271,11 +1281,16 @@ dns_view_flushcache(dns_view_t *view, bool fixuponly) {
 	}
 
 	rcu_read_lock();
-	adb = rcu_dereference(view->adb);
+	dns_adb_t *adb = rcu_dereference(view->adb);
 	if (adb != NULL) {
 		dns_adb_flush(adb);
 	}
 	rcu_read_unlock();
+
+	if (olddb != NULL) {
+		synchronize_rcu();
+		dns_db_detach(&olddb);
+	}
 
 	return ISC_R_SUCCESS;
 }
@@ -1862,15 +1877,17 @@ dns_view_setviewrevert(dns_view_t *view) {
 
 bool
 dns_view_staleanswerenabled(dns_view_t *view) {
-	uint32_t stale_ttl = 0;
-
 	REQUIRE(DNS_VIEW_VALID(view));
 
-	if (dns_db_getservestalettl(view->cachedb, &stale_ttl) != ISC_R_SUCCESS)
-	{
-		return false;
-	}
-	if (stale_ttl == 0) {
+	rcu_read_lock();
+
+	uint32_t stale_ttl = 0;
+	dns_db_t *cachedb = rcu_dereference(view->cachedb);
+	isc_result_t result = dns_db_getservestalettl(cachedb, &stale_ttl);
+
+	rcu_read_unlock();
+
+	if (result != ISC_R_SUCCESS || stale_ttl == 0) {
 		return false;
 	}
 
@@ -2091,4 +2108,37 @@ dns_stale_answer_t
 dns_view_getstaleanswersok(dns_view_t *view) {
 	REQUIRE(DNS_VIEW_VALID(view));
 	return CMM_LOAD_SHARED(view->staleanswersok);
+}
+
+dns_db_t *
+dns_view_getcachedb(dns_view_t *view) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	rcu_read_lock();
+	dns_db_t *cachedb = rcu_dereference(view->cachedb);
+	if (cachedb != NULL) {
+		dns_db_ref(cachedb);
+	}
+	rcu_read_unlock();
+
+	return cachedb;
+}
+
+bool
+dns_view_recursionenabled(dns_view_t *view) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	return view->recursion && rcu_dereference(view->cachedb) != NULL;
+}
+
+isc_result_t
+dns_view_getservestalerefresh(dns_view_t *view, uint32_t *stale_refresh) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	rcu_read_lock();
+	dns_db_t *cachedb = rcu_dereference(view->cachedb);
+	isc_result_t result = dns_db_getservestalerefresh(cachedb,
+							  stale_refresh);
+	rcu_read_unlock();
+	return result;
 }

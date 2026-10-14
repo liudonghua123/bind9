@@ -10899,9 +10899,7 @@ resume:
 			style = &dns_master_style_cache;
 		}
 		/* start cache dump */
-		if (dctx->view->view->cachedb != NULL) {
-			dns_db_attach(dctx->view->view->cachedb, &dctx->cache);
-		}
+		dctx->cache = dns_view_getcachedb(dctx->view->view);
 		if (dctx->cache != NULL) {
 			fprintf(dctx->fp,
 				";\n; Cache dump of view '%s' (cache %s)\n;\n",
@@ -10922,10 +10920,8 @@ resume:
 		}
 	}
 
-	if ((dctx->dumpadb || dctx->dumpfail) && dctx->cache == NULL &&
-	    dctx->view->view->cachedb != NULL)
-	{
-		dns_db_attach(dctx->view->view->cachedb, &dctx->cache);
+	if ((dctx->dumpadb || dctx->dumpfail) && dctx->cache == NULL) {
+		dctx->cache = dns_view_getcachedb(dctx->view->view);
 	}
 
 	if (dctx->dumpdeleg) {
@@ -11664,7 +11660,6 @@ named_server_flushnode(named_server_t *server, isc_lex_t *lex, bool tree) {
 	/* Look for the view name. */
 	viewname = next_token(lex, NULL);
 
-	isc_loopmgr_pause();
 	found = false;
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
 		if (viewname != NULL && strcasecmp(viewname, view->name) != 0) {
@@ -11703,7 +11698,7 @@ named_server_flushnode(named_server_t *server, isc_lex_t *lex, bool tree) {
 		}
 		result = ISC_R_FAILURE;
 	}
-	isc_loopmgr_resume();
+
 	return result;
 }
 
@@ -14906,8 +14901,7 @@ named_server_servestale(named_server_t *server, isc_lex_t *lex,
 			continue;
 		}
 
-		db = NULL;
-		dns_db_attach(view->cachedb, &db);
+		db = dns_view_getcachedb(view);
 		(void)dns_db_getservestalettl(db, &stale_ttl);
 		(void)dns_db_getservestalerefresh(db, &stale_refresh);
 		dns_db_detach(&db);
