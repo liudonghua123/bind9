@@ -646,7 +646,26 @@ isc_tlsctx_load_dhparams(isc_tlsctx_t *ctx, const char *dhparams_file) {
 
 		if (dh == NULL) {
 			return false;
-		} else if (DH_check(dh, &check) != 1 || check != 0) {
+		}
+
+		if (DH_check(dh, &check) != 1) {
+			DH_free(dh);
+			return false;
+		}
+
+#if OPENSSL_VERSION_NUMBER < 0x10100000L
+		/*
+		 * Without q, OpenSSL < 1.1.0 accepts g = 2 only if
+		 * p mod 24 == 11.  That rejects the RFC 7919 FFDHE groups
+		 * (p mod 24 == 23), for which g = 2 generates the
+		 * prime-order subgroup.  Later versions dropped this check.
+		 */
+		if (dh->q == NULL && BN_is_word(dh->g, DH_GENERATOR_2)) {
+			check &= ~DH_NOT_SUITABLE_GENERATOR;
+		}
+#endif /* OPENSSL_VERSION_NUMBER < 0x10100000L */
+
+		if (check != 0) {
 			DH_free(dh);
 			return false;
 		}
