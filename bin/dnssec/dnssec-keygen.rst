@@ -88,9 +88,6 @@ Options
    Key), KSK (Key-Signing Key), ADT (Authoritative Delegation Types), and
    REVOKE.
 
-   Prepending a flag with a minus sign (``-``) negates the flag. This can
-   be used to turn off the ADT flag, which is on by default.
-
    Flags are case-insensitive and can be abbreviated to a single letter.
    Note that only one flag can be specified per ``-f`` option. For example,
    ``-f-a -fk`` sets KSK and unsets ADT, but ``-fk-a`` only sets KSK and

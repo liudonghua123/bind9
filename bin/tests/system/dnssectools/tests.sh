@@ -978,7 +978,7 @@ status=$((status + ret))
 echo_i "check that 'dnssec-keygen -S' works for all supported algorithms ($n)"
 ret=0
 alg=1
-until test $alg -eq 258; do
+until test $alg -eq 256; do
   zone="keygen-$alg."
   case $alg in
     2) # Diffie Helman

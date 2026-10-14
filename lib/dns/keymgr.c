@@ -493,7 +493,7 @@ keymgr_createkey(dns_kasp_key_t *kkey, const dns_name_t *origin,
 		 dst_key_t **dst_key) {
 	isc_result_t result = ISC_R_SUCCESS;
 	bool conflict = false;
-	int flags = DNS_KEYOWNER_ZONE | DNS_KEYFLAG_ADT;
+	int flags = DNS_KEYOWNER_ZONE;
 	dst_key_t *newkey = NULL;
 	uint32_t alg = dns_kasp_key_algorithm(kkey);
 	dns_keystore_t *keystore = dns_kasp_key_keystore(kkey);

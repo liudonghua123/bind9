@@ -744,7 +744,6 @@ main(int argc, char **argv) {
 		.options = DST_TYPE_PRIVATE | DST_TYPE_PUBLIC,
 		.prepub = -1,
 		.size = -1,
-		.wantadt = true,
 		.now = isc_stdtime_now(),
 	};
 
@@ -785,7 +784,6 @@ main(int argc, char **argv) {
 	isc_commandline_reset = true;
 
 	while ((ch = isc_commandline_parse(argc, argv, CMDLINE_FLAGS)) != -1) {
-		bool val = true;
 		switch (ch) {
 		case '3':
 			ctx.use_nsec3 = true;
@@ -814,18 +812,14 @@ main(int argc, char **argv) {
 			break;
 		case 'f':
 			c = (uint8_t)(isc_commandline_argument[0]);
-			if (c == '-') {
-				val = false;
-				c = (uint8_t)(isc_commandline_argument[1]);
-			}
 			if (toupper(c) == 'K') {
-				ctx.wantksk = val;
+				ctx.wantksk = true;
 			} else if (toupper(c) == 'Z') {
-				ctx.wantzsk = val;
+				ctx.wantzsk = true;
 			} else if (toupper(c) == 'R') {
-				ctx.wantrev = val;
+				ctx.wantrev = true;
 			} else if (toupper(c) == 'A') {
-				ctx.wantadt = val;
+				ctx.wantadt = true;
 			} else {
 				fatal("unknown flag '%s'",
 				      isc_commandline_argument);
@@ -841,8 +835,6 @@ main(int argc, char **argv) {
 			break;
 		case 'k':
 			ctx.policy = isc_commandline_argument;
-			/* KASP keys always use the ADT flag */
-			ctx.wantadt = true;
 			break;
 		case 'L':
 			ctx.ttl = strtottl(isc_commandline_argument);

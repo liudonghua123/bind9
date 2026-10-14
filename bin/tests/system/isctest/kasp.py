@@ -195,7 +195,7 @@ class KeyProperties:
         legacy: bool = False,
         role: str = "csk",
         ttl: int = 3600,
-        flags: int = KeyFlags.SEP | KeyFlags.ZONE | KeyFlags.ADT,
+        flags: int = KeyFlags.SEP | KeyFlags.ZONE,
         keytag_min: int = 0,
         keytag_max: int = 65535,
         offset: timedelta | int = 0,
@@ -1636,7 +1636,7 @@ def policy_to_properties(ttl, keys: list[str]) -> list[KeyProperties]:
     - "missing", set if the private key file for this key is not available.
     - "offset", an offset for testing key rollover timings
     - "tag-range", followed by <min>-<max> to test key tag ranges
-    - "noadt", set if the key does not have the ADT flag
+    - "adt", set if the key has the ADT flag
     """
     proplist = []
     count = 0
@@ -1655,11 +1655,11 @@ def policy_to_properties(ttl, keys: list[str]) -> list[KeyProperties]:
 
         role = line[0]
         if role == "zsk":
-            flags = KeyFlags.ZONE | KeyFlags.ADT
+            flags = KeyFlags.ZONE
             metadata["ZSK"] = "yes"
             metadata["KSK"] = "no"
         else:
-            flags = KeyFlags.SEP | KeyFlags.ZONE | KeyFlags.ADT
+            flags = KeyFlags.SEP | KeyFlags.ZONE
             metadata["ZSK"] = "yes" if role == "csk" else "no"
             metadata["KSK"] = "yes"
 
@@ -1696,8 +1696,8 @@ def policy_to_properties(ttl, keys: list[str]) -> list[KeyProperties]:
                 keytag_max = int(tagrange[1])
             elif line[i] == "missing":
                 private = False
-            elif line[i] == "noadt":
-                flags &= ~KeyFlags.ADT
+            elif line[i] == "adt":
+                flags |= KeyFlags.ADT
             else:
                 assert False, f"undefined optional data {line[i]}"
 
