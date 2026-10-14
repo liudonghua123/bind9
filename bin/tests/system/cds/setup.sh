@@ -92,6 +92,13 @@ sign() {
     -O full -o $Z -f sig.$1 db.$1 $keyz $key1 $key2
 }
 
+sign3() {
+  cat >db.$1
+  cat $keyz.key $key1.key $key2.key >>db.$1
+  $SIGNER >/dev/null \
+    -3 - -O full -o $Z -f sig.$1 db.$1 $keyz $key1 $key2
+}
+
 sign null <<EOF
 \$TTL 1h
 @	SOA	localhost.	root.localhost. (
@@ -106,7 +113,40 @@ sign null <<EOF
 ;
 EOF
 
+$mangle '\s+IN\s+RRSIG\s+NSEC .* '$idz' '$Z'\. ' \
+  <sig.null >brk.rrsig.nsec.zsk
+
 cat sig.null CDS.1 >brk.unsigned-cds
+cat sig.null CDNSKEY.1 >brk.unsigned-cdnskey
+
+# Add CDS to apex NSEC
+awk '$4 == "NSEC" { print $0, "CDS" ; next } { print }' sig.null >sig.null.nsec+CDS
+# re-sign with the modified NSEC
+$SIGNER >/dev/null -Z nonsecify -P -O full -o $Z -f sig.null.nsec+CDS sig.null.nsec+CDS $keyz $key1 $key2
+
+# Add CDNSKEY to apex NSEC
+awk '$4 == "NSEC" { print $0, "CDNSKEY" ; next } { print }' sig.null >sig.null.nsec+CDNSKEY
+# re-sign with the modified NSEC
+$SIGNER >/dev/null -Z nonsecify -P -O full -o $Z -f sig.null.nsec+CDNSKEY sig.null.nsec+CDNSKEY $keyz $key1 $key2
+
+cat db.null | sign3 null.nsec3
+
+$mangle '\s+IN\s+RRSIG\s+NSEC3 .* '$idz' '$Z'\. ' \
+  <sig.null.nsec3 >brk.rrsig.nsec3.zsk
+
+sed -e 's/TATTDJ62PK2FV4AE70DVLE65OT9N06E9/TATTDJ62PK2FV4AE70DVLE65OT9N06E8/g' <sig.null.nsec3 >sig.null.nsec3.no-apex
+# re-sign with the modified NSEC3 owner
+$SIGNER >/dev/null -Z nonsecify -P -O full -o $Z -f sig.null.nsec3.no-apex sig.null.nsec3.no-apex $keyz $key1 $key2
+
+# Add CDS to apex NSEC3
+awk '$4 == "NSEC3" { print $0, "CDS" ; next } { print }' sig.null.nsec3 >sig.null.nsec3+CDS
+# re-sign with the modified NSEC3
+$SIGNER >/dev/null -Z nonsecify -P -O full -o $Z -f sig.null.nsec3+CDS sig.null.nsec3+CDS $keyz $key1 $key2
+
+# Add CDNSKEY to apex NSEC3
+awk '$4 == "NSEC3" { print $0, "CDNSKEY" ; next } { print }' sig.null.nsec3 >sig.null.nsec3+CDNSKEY
+# re-sign with the modified NSEC3
+$SIGNER >/dev/null -Z nonsecify -P -O full -o $Z -f sig.null.nsec3+CDNSKEY sig.null.nsec3+CDNSKEY $keyz $key1 $key2
 
 cat db.null CDS.1 | sign cds.1
 cat db.null CDS.2 | sign cds.2
@@ -114,9 +154,15 @@ cat db.null CDS.1 CDS.2 | sign cds.both
 
 tac <sig.cds.1 >sig.cds.rev1
 
+cat db.null CDNSKEY.1 | sign cdnskey.1
 cat db.null CDNSKEY.2 | sign cdnskey.2
 cat db.null CDS.2 CDNSKEY.2 | sign cds.cdnskey.2
 cat db.null CDS.1 CDNSKEY.2 | sign cds1.cdnskey2
+
+$mangle '\s+IN\s+RRSIG\s+CDNSKEY .* '$idz' '$Z'\. ' \
+  <sig.cdnskey.1 >brk.rrsig.cdnskey.zsk
+$mangle '\s+IN\s+RRSIG\s+CDNSKEY .* '$id1' '$Z'\. ' \
+  <sig.cdnskey.1 >brk.rrsig.cdnskey.ksk
 
 cat db.null CDS.2-1 | sign cds.2.sha1
 cat db.null CDS.2-1 CDNSKEY.2 | sign cds.cdnskey.2.sha1

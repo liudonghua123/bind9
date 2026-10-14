@@ -67,11 +67,41 @@ check_stdout() {
   fail
 }
 
+testversion() {
+  n=$((n + 1))
+  echo_i "$name ($n)"
+  expect=$1
+  shift
+  result=$(runcmd "$@")
+  check_version
+  check_stderr
+  if [ "$expect" -ne "$result" ]; then
+    echo_d "exit status does not match $expect"
+    fail
+  fi
+  unset name err out
+}
+
+check_version() {
+  if [ -n "${out:=}" ]; then
+    grep -E "$out" out.$n >/dev/null && return 0
+    echo_d "stdout did not match '$out'"
+  else
+    [ -s out.$n ] || return 0
+  fi
+  cat out.$n | cat_d
+  fail
+}
+
 Z=cds.test
 
 name='usage'
 err='Usage'
 testcase 1 $CDS
+
+name='version'
+out='dnssec-cds 9'
+testversion 0 $CDS -V
 
 name='need a DS file'
 err='DS pathname'
@@ -94,12 +124,12 @@ err='could not find signed DNSKEY RRset'
 testcase 1 $CDS -f db.null -d DS.1 $Z
 
 name='sigs too old'
-err='could not validate child DNSKEY RRset'
-testcase 1 $CDS -f sig.null -d DS.1 $Z
+err='could not validate child CDS RRset'
+testcase 1 $CDS -f sig.cds.both -d DS.1 $Z
 
 name='sigs too old, verbosely'
 err='skip RRSIG by key [0-9]+: too old'
-testcase 1 $CDS -v1 -f sig.null -d DS.1 $Z
+testcase 1 $CDS -v1 -f sig.cds.both -d DS.1 $Z
 
 name='old sigs are allowed'
 err='found RRSIG by key'
@@ -115,9 +145,42 @@ err='has neither CDS nor CDNSKEY records'
 out=DS.1
 testcase 0 $CDS -v1 -s -7200 -f sig.null -d DS.1 $Z
 
+name='no CDS/CDNSKEY records (nsec3)'
+out=DS.1
+testcase 0 $CDS -s -7200 -f sig.null.nsec3 -d DS.1 $Z
+
+name='no child records, verbosely (nsec3)'
+err='has neither CDS nor CDNSKEY records'
+out=DS.1
+testcase 0 $CDS -v1 -s -7200 -f sig.null.nsec3 -d DS.1 $Z
+
+name='no CDS/CDNSKEY records (no apex nsec3)'
+err='Unable to prove non-existence of CDNSKEY'
+testcase 1 $CDS -s -7200 -f sig.null.nsec3.no-apex -d DS.1 $Z
+
+name='no CDS/CDNSKEY records (multi-signer: nsec + nsec)'
+out=DS.1
+testcase 0 $CDS -s -7200 -f sig.null -f sig.null -d DS.1 $Z
+
+name='no CDS/CDNSKEY records (multi-signer: nsec3 + nsec3)'
+out=DS.1
+testcase 0 $CDS -s -7200 -f sig.null.nsec3 -f sig.null.nsec3 -d DS.1 $Z
+
+name='no CDS/CDNSKEY records (multi-signer: nsec + nsec3)'
+out=DS.1
+testcase 0 $CDS -s -7200 -f sig.null -f sig.null.nsec3 -d DS.1 $Z
+
 name='unsigned CDS'
 err='missing RRSIG CDS records'
 testcase 1 $CDS -f brk.unsigned-cds -d DS.1 $Z
+
+name='unsigned CDNSKEY'
+err='missing RRSIG CDNSKEY records'
+testcase 1 $CDS -f brk.unsigned-cdnskey -d DS.1 $Z
+
+name='multi-signer: unsigned CDS + signed CDS'
+err='missing RRSIG CDS records'
+testcase 1 $CDS -f brk.unsigned-cds -f sig.cds.1 -d DS.1 $Z
 
 name='correct signature inception time'
 $CDS -v3 -s -7200 -f sig.cds.1 -d DS.1 $Z 1>xout 2>xerr
@@ -160,6 +223,15 @@ testcase 0 $CDS -v1 -a1 -a2 -s -7200 -f brk.rrsig.cds.zsk -d DS.1 $Z
 name='mangle RRSIG CDS by KSK'
 err='could not validate child CDS RRset'
 testcase 1 $CDS -v1 -s -7200 -f brk.rrsig.cds.ksk -d DS.1 $Z
+
+name='mangle RRSIG CDNSKEY by ZSK'
+err='found RRSIG by key'
+out=DS.1
+testcase 0 $CDS -v1 -a1 -a2 -s -7200 -f brk.rrsig.cdnskey.zsk -d DS.1 $Z
+
+name='mangle RRSIG CDNSKEY by KSK'
+err='could not validate child CDNSKEY RRset'
+testcase 1 $CDS -v1 -s -7200 -f brk.rrsig.cdnskey.ksk -d DS.1 $Z
 
 name='mangle CDS 1'
 err='could not validate child DNSKEY RRset with new DS records'
@@ -223,13 +295,25 @@ name='CDNSKEY default algorithm'
 out=DS.2-2
 testcase 0 $CDS -s -7200 -f sig.cdnskey.2 -d DS.1 $Z
 
+name='CDNSKEY default algorithm (multi-signer)'
+out=DS.2-2
+testcase 0 $CDS -s -7200 -f sig.cdnskey.2 -f sig.cdnskey.2 -d DS.1 $Z
+
 name='CDNSKEY SHA1'
 out=DS.2-1
 testcase 0 $CDS -a SHA1 -s -7200 -f sig.cdnskey.2 -d DS.1 $Z
 
+name='CDNSKEY SHA1 (multi-signer)'
+out=DS.2-1
+testcase 0 $CDS -a SHA1 -s -7200 -f sig.cdnskey.2 -f sig.cdnskey.2 -d DS.1 $Z
+
 name='CDNSKEY two algorithms'
 out=DS.2
 testcase 0 $CDS -a SHA1 -a SHA256 -s -7200 -f sig.cdnskey.2 -d DS.1 $Z
+
+name='CDNSKEY two algorithms (multi-signer)'
+out=DS.2
+testcase 0 $CDS -a SHA1 -a SHA256 -s -7200 -f sig.cdnskey.2 -f sig.cdnskey.2 -d DS.1 $Z
 
 name='CDNSKEY two algorithms, reversed'
 out=DS.2
@@ -238,6 +322,10 @@ testcase 0 $CDS -a SHA256 -a SHA1 -s -7200 -f sig.cdnskey.2 -d DS.1 $Z
 name='CDNSKEY and CDS'
 out=DS.2
 testcase 0 $CDS -a1 -a2 -s -7200 -f sig.cds.cdnskey.2 -d DS.1 $Z
+
+name='CDNSKEY and CDS (multi-signer)'
+out=DS.2
+testcase 0 $CDS -a1 -a2 -s -7200 -f sig.cds.cdnskey.2 -f sig.cds.cdnskey.2 -d DS.1 $Z
 
 name='prefer CDNSKEY'
 out=DS.2-2
@@ -259,6 +347,46 @@ name='CDS algorithm unavailable, use CDNSKEY'
 err='using CDNSKEY instead'
 out=DS.2-2
 testcase 0 $CDS -v1 -a SHA256 -s -7200 -f sig.cds.cdnskey.2.sha1 -d DS.1 $Z
+
+name='multi-signer: inconsistent CDS'
+err='CDS RRsets are not consistent'
+testcase 1 $CDS -s -7200 -f sig.cds.2 -f sig.cds.1 -d DS.1 $Z
+
+name='multi-signer: inconsistent CDNSKEY'
+err='CDNSKEY RRsets are not consistent'
+testcase 1 $CDS -s -7200 -f sig.cdnskey.2 -f sig.cdnskey.1 -d DS.1 $Z
+
+name='multi-signer: inconsistent CDS'
+err='CDS RRsets are not consistent'
+testcase 1 $CDS -s -7200 -f sig.cds.cdnskey.2 -f sig.cdnskey.1 -d DS.1 $Z
+
+name='multi-signer: inconsistent CDNSKEY'
+err='CDNSKEY RRsets are not consistent'
+testcase 1 $CDS -s -7200 -f sig.cds.cdnskey.2 -f sig.cds.1 -d DS.1 $Z
+
+name='No records with NSEC saying CDS should exist'
+err='CDS should exist \(NSEC\)'
+testcase 1 $CDS -s -7200 -f sig.null.nsec+CDS -d DS.1 $Z
+
+name='No records with NSEC saying CDNSKEY should exist'
+err='CDNSKEY should exist \(NSEC\)'
+testcase 1 $CDS -s -7200 -f sig.null.nsec+CDNSKEY -d DS.1 $Z
+
+name='No records with NSEC3 saying CDS should exist'
+err='CDS should exist \(NSEC3\)'
+testcase 1 $CDS -s -7200 -f sig.null.nsec3+CDS -d DS.1 $Z
+
+name='No records with NSEC3 saying CDNSKEY should exist'
+err='CDNSKEY should exist \(NSEC3\)'
+testcase 1 $CDS -s -7200 -f sig.null.nsec3+CDNSKEY -d DS.1 $Z
+
+name='mangle RRSIG NSEC by ZSK'
+err='could not validate child NSEC RRset'
+testcase 1 $CDS -v1 -a1 -a2 -s -7200 -f brk.rrsig.nsec.zsk -d DS.1 $Z
+
+name='mangle RRSIG NSEC3 by ZSK'
+err='could not validate child NSEC3 RRset'
+testcase 1 $CDS -v1 -a1 -a2 -s -7200 -f brk.rrsig.nsec3.zsk -d DS.1 $Z
 
 echo_i "exit status: $status"
 [ $status -eq 0 ] || exit 1
