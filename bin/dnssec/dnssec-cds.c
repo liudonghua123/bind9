@@ -1256,7 +1256,13 @@ main(int argc, char *argv[]) {
 	{
 		vbprintf(1, "%s has neither CDS nor CDNSKEY records\n",
 			 namestr);
-		write_parent_set(ds_path, inplace, nsupdate, &old_ds_set);
+
+		if (inplace != NULL) {
+			/* Do not re-write the old DS set. */
+			goto cleanup;
+		}
+		/* Write the old DS set to stdout. */
+		write_parent_set(ds_path, NULL, nsupdate, &old_ds_set);
 		goto cleanup;
 	}
 
