@@ -419,10 +419,22 @@ dns_delegset_allocdeleg(dns_delegset_t *delegset, dns_deleg_type_t type,
 	REQUIRE(type != DNS_DELEGTYPE_UNDEFINED);
 
 	deleg = isc_mem_get(delegset->mctx, sizeof(*deleg));
-	*deleg = (dns_deleg_t){ .addresses = ISC_LIST_INITIALIZER,
-				.names = ISC_LIST_INITIALIZER,
-				.type = type,
-				.link = ISC_LINK_INITIALIZER };
+	*deleg = (dns_deleg_t){ .type = type, .link = ISC_LINK_INITIALIZER };
+
+	switch (type) {
+	case DNS_DELEGTYPE_NS_GLUES:
+	case DNS_DELEGTYPE_DELEG_ADDRESSES:
+		ISC_LIST_INIT(deleg->addresses);
+		break;
+	case DNS_DELEGTYPE_DELEG_PARAMS:
+	case DNS_DELEGTYPE_DELEG_NAMES:
+	case DNS_DELEGTYPE_NS_NAMES:
+		ISC_LIST_INIT(deleg->names);
+		break;
+	case DNS_DELEGTYPE_UNDEFINED:
+		UNREACHABLE();
+		break;
+	}
 
 	ISC_LIST_APPEND(delegset->delegs, deleg, link);
 	*delegp = deleg;
@@ -531,11 +543,23 @@ delegset_size(dns_delegset_t *delegset) {
 	sz += sizeof(*delegset);
 	ISC_LIST_FOREACH(delegset->delegs, deleg, link) {
 		sz += sizeof(*deleg);
-		ISC_LIST_FOREACH(deleg->addresses, address, link) {
-			sz += sizeof(*address);
-		}
-		ISC_LIST_FOREACH(deleg->names, name, link) {
-			sz += sizeof(*name) + dns_name_size(name);
+		switch (deleg->type) {
+		case DNS_DELEGTYPE_NS_GLUES:
+		case DNS_DELEGTYPE_DELEG_ADDRESSES:
+			ISC_LIST_FOREACH(deleg->addresses, address, link) {
+				sz += sizeof(*address);
+			}
+			break;
+		case DNS_DELEGTYPE_DELEG_PARAMS:
+		case DNS_DELEGTYPE_DELEG_NAMES:
+		case DNS_DELEGTYPE_NS_NAMES:
+			ISC_LIST_FOREACH(deleg->names, name, link) {
+				sz += sizeof(*name) + dns_name_size(name);
+			}
+			break;
+		case DNS_DELEGTYPE_UNDEFINED:
+			UNREACHABLE();
+			break;
 		}
 	}
 
@@ -709,22 +733,34 @@ delegset_destroy(dns_delegset_t *delegset) {
 
 	delegset->magic = 0;
 	ISC_LIST_FOREACH(delegset->delegs, deleg, link) {
-		deleg->type = DNS_DELEGTYPE_UNDEFINED;
-
 		ISC_LIST_UNLINK(delegset->delegs, deleg, link);
 
-		ISC_LIST_FOREACH(deleg->addresses, address, link) {
-			ISC_LIST_UNLINK(deleg->addresses, address, link);
-			isc_mem_put(delegset->mctx, address, sizeof(*address));
+		switch (deleg->type) {
+		case DNS_DELEGTYPE_NS_GLUES:
+		case DNS_DELEGTYPE_DELEG_ADDRESSES:
+			ISC_LIST_FOREACH(deleg->addresses, address, link) {
+				ISC_LIST_UNLINK(deleg->addresses, address,
+						link);
+				isc_mem_put(delegset->mctx, address,
+					    sizeof(*address));
+			}
+			break;
+		case DNS_DELEGTYPE_DELEG_PARAMS:
+		case DNS_DELEGTYPE_DELEG_NAMES:
+		case DNS_DELEGTYPE_NS_NAMES:
+			ISC_LIST_FOREACH(deleg->names, nameserver, link) {
+				ISC_LIST_UNLINK(deleg->names, nameserver, link);
+				dns_linkedname_free(nameserver, delegset->mctx);
+				isc_mem_put(delegset->mctx, nameserver,
+					    sizeof(*nameserver));
+			}
+			break;
+		case DNS_DELEGTYPE_UNDEFINED:
+			UNREACHABLE();
+			break;
 		}
 
-		ISC_LIST_FOREACH(deleg->names, nameserver, link) {
-			ISC_LIST_UNLINK(deleg->names, nameserver, link);
-			dns_linkedname_free(nameserver, delegset->mctx);
-			isc_mem_put(delegset->mctx, nameserver,
-				    sizeof(*nameserver));
-		}
-
+		deleg->type = DNS_DELEGTYPE_UNDEFINED;
 		isc_mem_put(delegset->mctx, deleg, sizeof(*deleg));
 	}
 
@@ -1125,18 +1161,25 @@ dns_delegset_copy(dns_delegset_t *src, dns_delegdb_t *db,
 
 		dns_delegset_allocdeleg(delegset, srcdeleg->type, &deleg);
 
-		/*
-		 * Only one of these two loops will actually run; this
-		 * avoids having to do conditional checks depending on the
-		 * type.
-		 */
-		ISC_LIST_FOREACH(srcdeleg->addresses, addr, link) {
-			dns_delegset_addaddr(delegset, deleg, &addr->addr);
-		}
-
-		ISC_LIST_FOREACH(srcdeleg->names, name, link) {
-			dns_delegset_addname(delegset, deleg,
-					     dns_linkedname_name(name));
+		switch (srcdeleg->type) {
+		case DNS_DELEGTYPE_NS_GLUES:
+		case DNS_DELEGTYPE_DELEG_ADDRESSES:
+			ISC_LIST_FOREACH(srcdeleg->addresses, addr, link) {
+				dns_delegset_addaddr(delegset, deleg,
+						     &addr->addr);
+			}
+			break;
+		case DNS_DELEGTYPE_DELEG_PARAMS:
+		case DNS_DELEGTYPE_DELEG_NAMES:
+		case DNS_DELEGTYPE_NS_NAMES:
+			ISC_LIST_FOREACH(srcdeleg->names, name, link) {
+				dns_delegset_addname(delegset, deleg,
+						     dns_linkedname_name(name));
+			}
+			break;
+		case DNS_DELEGTYPE_UNDEFINED:
+			UNREACHABLE();
+			break;
 		}
 	}
 

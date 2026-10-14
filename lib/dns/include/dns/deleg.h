@@ -66,9 +66,11 @@ typedef enum {
 } dns_deleg_type_t;
 
 struct dns_deleg {
-	isc_netaddrlist_t addresses;
-	dns_namelist_t	  names;
-	dns_deleg_type_t  type;
+	union {
+		isc_netaddrlist_t addresses;
+		dns_namelist_t	  names;
+	};
+	dns_deleg_type_t type;
 	ISC_LINK(dns_deleg_t) link;
 };
 

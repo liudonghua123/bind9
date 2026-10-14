@@ -663,7 +663,8 @@ cleanuptests(ISC_ATTR_UNUSED void *arg) {
 	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_DELEG_ADDRESSES,
 				&deleg);
 
-	assert_int_in_range(isc_mem_inuse(db->mctx), 500, 2000);
+	assert_int_in_range(isc_mem_inuse(db->mctx), delegset_size(delegset),
+			    2000);
 
 	for (size_t i = 0; i < NENTRIES; i++) {
 		addipdeleg(AF_INET6, "1111::2222", delegset, deleg);
