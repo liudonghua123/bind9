@@ -3736,8 +3736,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	    dns_rdatatype_t type, unsigned int options,
 	    isc_stdtime_t now ISC_ATTR_UNUSED, dns_name_t *foundname,
 	    dns_clientinfomethods_t *methods ISC_ATTR_UNUSED,
-	    dns_clientinfo_t *clientinfo ISC_ATTR_UNUSED,
-	    dns_rdataset_t *rdataset,
+	    dns_clientinfo_t *clientinfo, dns_rdataset_t *rdataset,
 	    dns_rdataset_t *sigrdataset DNS__DB_FLARG) {
 	isc_result_t result;
 	isc_result_t lookup_result;
@@ -3857,6 +3856,13 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		selected_match = qpz_match_move(&zonecut_match);
 	}
 	if (qpz_match_found(&selected_match)) {
+		if (selected_match.deleg_only &&
+		    (selected_match.result == DNS_R_NXRRSET ||
+		     selected_match.result == DNS_R_NXDOMAIN) &&
+		    clientinfo != NULL && clientinfo->edectx != NULL)
+		{
+			dns_ede_add(clientinfo->edectx, DNS_EDE_DELEGONLY, NULL);
+		}
 		CLEANUP(bind_results(qpdb, &selected_match, type, foundname,
 				     rdataset, sigrdataset));
 	}

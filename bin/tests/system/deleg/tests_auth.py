@@ -209,6 +209,13 @@ def test_zonecut_answers(name, zone, qtype, do, de):
     res = isctest.query.tcp(msg, "10.53.0.1")
     isctest.check.noerror(res)
 
+    # check that we get the EDE response for DELEG-only referrals if !DE
+    if has_deleg and not has_ns and qtype != 61440 and qtype != "nsec":
+        if not de:
+            isctest.check.ede(res, 34)
+        else:
+            isctest.check.noede(res)
+
     # we don't treat deleg as an atparent type if the client is
     # deleg-unaware or there's an NS that can override it.
     atparent = qtype == "nsec" or (qtype == 61440 and (de or not has_ns))

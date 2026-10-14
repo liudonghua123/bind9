@@ -1468,7 +1468,7 @@ query_getdb(ns_client_t *client, dns_name_t *name, dns_rdatatype_t qtype,
 		isc_result_t tresult;
 
 		dns_clientinfomethods_init(&cm, ns_client_sourceip);
-		dns_clientinfo_init(&ci, client, NULL);
+		dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 		dns_clientinfo_setecs(&ci, &client->inner.ecs);
 
 		tdbp = NULL;
@@ -1605,7 +1605,7 @@ query_additionalauthfind(dns_db_t *db, dns_dbversion_t *version,
 	isc_result_t result;
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
+	dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 
 	/*
 	 * Since we are looking for authoritative data, we do not set
@@ -1745,7 +1745,7 @@ query_additional_cb(void *arg, const dns_name_t *name, dns_rdatatype_t qtype,
 	}
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
+	dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 
 	/*
 	 * We treat type A additional section processing as if it
@@ -2165,7 +2165,7 @@ query_additional(query_ctx_t *qctx, dns_name_t *name,
 		}
 
 		dns_clientinfomethods_init(&cm, ns_client_sourceip);
-		dns_clientinfo_init(&ci, client, NULL);
+		dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 
 		dns_db_addglue(qctx->db, dbversion->version, name, rdataset,
 			       client->message, &cm, &ci);
@@ -2330,7 +2330,7 @@ query_zone_delegation_rrset(query_ctx_t *qctx, dns_linkedname_t **namep,
 
 	if (rdataset->type == dns_rdatatype_ns) {
 		dns_clientinfomethods_init(&cm, ns_client_sourceip);
-		dns_clientinfo_init(&ci, client, NULL);
+		dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 		dns_db_addglue(qctx->db, qctx->version, dns_name(mname),
 			       rdataset, client->message, &cm, &ci);
 	}
@@ -2485,7 +2485,8 @@ stale_refresh_aftermath(ns_client_t *client, isc_result_t result) {
 		qctx_init(client, NULL, 0, &qctx);
 
 		dns_clientinfomethods_init(&cm, ns_client_sourceip);
-		dns_clientinfo_init(&ci, qctx.client, NULL);
+		dns_clientinfo_init(&ci, qctx.client, NULL,
+				    &qctx.client->edectx);
 		if (qctx.client->inner.haveecs) {
 			dns_clientinfo_setecs(&ci, &qctx.client->inner.ecs);
 		}
@@ -2915,7 +2916,7 @@ rpz_rrset_find(ns_client_t *client, dns_name_t *name, dns_rdatatype_t type,
 	}
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
+	dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 	result = dns_db_findext(*dbp, name, version, type, options,
 				client->inner.now, found, &cm, &ci, *rdatasetp,
 				NULL);
@@ -3071,7 +3072,7 @@ rpz_find_p(ns_client_t *client, dns_name_t *self_name, dns_rdatatype_t qtype,
 	REQUIRE(foundname != NULL);
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
+	dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 
 	/*
 	 * Try to find either a CNAME or the type of record demanded by the
@@ -4256,7 +4257,7 @@ query_findclosestnsec3(dns_name_t *qname, dns_db_t *db,
 	dns_name_clone(qname, &name);
 	labels = dns_name_countlabels(&name);
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
+	dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 
 	/*
 	 * Map unknown algorithm to known value.
@@ -4445,7 +4446,7 @@ redirect(ns_client_t *client, dns_name_t *name, dns_rdataset_t *rdataset,
 	found = dns_fixedname_initname(&fixed);
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
+	dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 	dns_clientinfo_setecs(&ci, &client->inner.ecs);
 
 	if (client->inner.wantdnssec && dns_db_iszone(*dbp) &&
@@ -4577,7 +4578,7 @@ redirect2(ns_client_t *client, dns_name_t *name, dns_rdataset_t *rdataset,
 	found = dns_fixedname_initname(&fixed);
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
+	dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 	dns_clientinfo_setecs(&ci, &client->inner.ecs);
 
 	if (client->inner.wantdnssec && dns_db_iszone(*dbp) &&
@@ -5561,7 +5562,7 @@ query_lookup(query_ctx_t *qctx) {
 	CALL_HOOK(NS_QUERY_LOOKUP_BEGIN, qctx);
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, qctx->client, NULL);
+	dns_clientinfo_init(&ci, qctx->client, NULL, &qctx->client->edectx);
 	if (qctx->client->inner.haveecs) {
 		dns_clientinfo_setecs(&ci, &qctx->client->inner.ecs);
 	}
@@ -7349,7 +7350,7 @@ query_respond_any(query_ctx_t *qctx) {
 	}
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, qctx->client, NULL);
+	dns_clientinfo_init(&ci, qctx->client, NULL, &qctx->client->edectx);
 	if (qctx->client->inner.haveecs) {
 		dns_clientinfo_setecs(&ci, &qctx->client->inner.ecs);
 	}
@@ -8472,7 +8473,7 @@ query_addds(query_ctx_t *qctx) {
 	lookupname = qctx_has_foundname(qctx) ? qctx_get_foundname(qctx) : name;
 	foundname = dns_fixedname_initname(&foundfixed);
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
+	dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 	if (client->inner.haveecs) {
 		dns_clientinfo_setecs(&ci, &client->inner.ecs);
 	}
@@ -9472,7 +9473,7 @@ query_coveringnsec(query_ctx_t *qctx) {
 	nowild = dns_fixedname_initname(&fnowild);
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, qctx->client, NULL);
+	dns_clientinfo_init(&ci, qctx->client, NULL, &qctx->client->edectx);
 
 	/*
 	 * All signer names must be the same to accept.
@@ -10185,7 +10186,7 @@ query_addsoa(query_ctx_t *qctx, unsigned int override_ttl,
 	CTRACE(ISC_LOG_DEBUG(3), "query_addsoa");
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
+	dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 
 	/*
 	 * Don't add the SOA record for test which set "-T nosoa".
@@ -10322,7 +10323,7 @@ query_addns(query_ctx_t *qctx) {
 	fname = dns_fixedname_initname(&foundname);
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
+	dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 
 	/*
 	 * Get resources and make 'name' be the database origin.
@@ -10406,7 +10407,7 @@ query_addbestns(query_ctx_t *qctx) {
 	CTRACE(ISC_LOG_DEBUG(3), "query_addbestns");
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
+	dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 
 	dns_name_init(&qname);
 	dns_name_clone(client->query.qname, &qname);
@@ -10592,7 +10593,7 @@ query_addwildcardproof(query_ctx_t *qctx, dns_name_t *name, bool ispositive,
 	REQUIRE(name != NULL);
 
 	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
+	dns_clientinfo_init(&ci, client, NULL, &client->edectx);
 
 	/*
 	 * Get the NOQNAME proof then if !ispositive
