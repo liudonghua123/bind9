@@ -90,9 +90,6 @@ stop_proxyudp_child_job(void *arg);
 static void
 stop_proxyudp_child(isc_nm_proxyudplistener_t *listener, isc_tid_t tid);
 
-static void
-proxyudp_clear_proxy_header_data(isc_nmsocket_t *sock);
-
 static proxyudp_send_req_t *
 proxyudp_get_send_req(isc_mem_t *mctx, isc_nmsocket_t *sock,
 		      isc_nmhandle_t *proxyhandle, isc_region_t *client_data,
@@ -259,12 +256,14 @@ proxyudp_sock_new(isc__networker_t *worker, isc_sockaddr_t *addr,
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
 	isc__nmsocket_init(sock, worker, isc_nm_proxyudpsocket, addr, NULL);
+	sock->proxy = isc_mem_get(worker->mctx, sizeof(*sock->proxy));
+	*sock->proxy = (isc__nmsocket_proxy_t){ 0 };
 	sock->result = ISC_R_UNSET;
 	sock->read_timeout = isc_nm_getinitialtimeout();
 	sock->client = !is_server;
 	sock->connecting = !is_server;
 	if (!is_server) {
-		isc_buffer_allocate(worker->mctx, &sock->proxy.proxy2.outbuf,
+		isc_buffer_allocate(worker->mctx, &sock->proxy->proxy2.outbuf,
 				    ISC_NM_PROXY2_DEFAULT_BUFFER_SIZE);
 	}
 
@@ -442,7 +441,7 @@ proxyudp_call_connect_cb(isc_nmsocket_t *sock, isc_nmhandle_t *handle,
 static void
 proxyudp_try_close_unused(isc_nmsocket_t *sock) {
 	/* try to close unused socket */
-	if (sock->statichandle == NULL && sock->proxy.nsending == 0) {
+	if (sock->statichandle == NULL && sock->proxy->nsending == 0) {
 		if (sock->client) {
 			isc__nmsocket_prep_destroy(sock);
 		} else if (sock->outerhandle) {
@@ -469,7 +468,11 @@ proxyudp_connect_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 	sock->iface = isc_nmhandle_localaddr(handle);
 	sock->peer = isc_nmhandle_peeraddr(handle);
 	isc_nmhandle_attach(handle, &sock->outerhandle);
-	handle->sock->proxy.sock = sock;
+	handle->sock->proxy = isc_mem_get(handle->sock->worker->mctx,
+					  sizeof(*handle->sock->proxy));
+	*handle->sock->proxy = (isc__nmsocket_proxy_t){
+		.sock = sock,
+	};
 	sock->active = true;
 	sock->connected = true;
 	sock->connecting = false;
@@ -480,7 +483,7 @@ proxyudp_connect_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 
 	proxyudp_try_close_unused(sock);
 
-	isc__nmsocket_detach(&handle->sock->proxy.sock);
+	isc__nmsocket_detach(&handle->sock->proxy->sock);
 
 	return;
 error:
@@ -511,17 +514,17 @@ isc_nm_proxyudpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
 	nsock->connecting = true;
 
 	if (proxy_info == NULL) {
-		result = isc_proxy2_make_header(nsock->proxy.proxy2.outbuf,
+		result = isc_proxy2_make_header(nsock->proxy->proxy2.outbuf,
 						ISC_PROXY2_CMD_LOCAL, 0, NULL,
 						NULL, NULL);
 	} else if (proxy_info->complete) {
-		isc_buffer_putmem(nsock->proxy.proxy2.outbuf,
+		isc_buffer_putmem(nsock->proxy->proxy2.outbuf,
 				  proxy_info->complete_header.base,
 				  proxy_info->complete_header.length);
 		result = ISC_R_SUCCESS;
 	} else if (!proxy_info->complete) {
 		result = isc_proxy2_make_header(
-			nsock->proxy.proxy2.outbuf, ISC_PROXY2_CMD_PROXY,
+			nsock->proxy->proxy2.outbuf, ISC_PROXY2_CMD_PROXY,
 			SOCK_DGRAM, &proxy_info->proxy_info.src_addr,
 			&proxy_info->proxy_info.dst_addr,
 			&proxy_info->proxy_info.tlv_data);
@@ -596,26 +599,20 @@ isc_nm_proxyudplistener_stop(isc_nm_proxyudplistener_t *listener) {
 	stop_proxyudp_child(listener, 0);
 }
 
-static void
-proxyudp_clear_proxy_header_data(isc_nmsocket_t *sock) {
-	if (sock->client && sock->proxy.proxy2.outbuf != NULL) {
-		isc_buffer_free(&sock->proxy.proxy2.outbuf);
-	}
-}
-
 void
 isc__nm_proxyudp_cleanup_data(isc_nmsocket_t *sock) {
 	switch (sock->type) {
 	case isc_nm_proxyudpsocket:
-		if (sock->proxy.send_req != NULL) {
+		if (sock->proxy->send_req != NULL) {
 			proxyudp_put_send_req(sock->worker->mctx,
-					      sock->proxy.send_req, true);
+					      sock->proxy->send_req, true);
 		}
-
-		proxyudp_clear_proxy_header_data(sock);
+		if (sock->client && sock->proxy->proxy2.outbuf != NULL) {
+			isc_buffer_free(&sock->proxy->proxy2.outbuf);
+		}
 		break;
 	case isc_nm_udpsocket:
-		INSIST(sock->proxy.sock == NULL);
+		INSIST(sock->proxy == NULL || sock->proxy->sock == NULL);
 		break;
 	default:
 		break;
@@ -726,8 +723,8 @@ isc__nm_proxyudp_close(isc_nmsocket_t *sock) {
 		isc_nmhandle_detach(&sock->outerhandle);
 	}
 
-	if (sock->proxy.sock != NULL) {
-		isc__nmsocket_detach(&sock->proxy.sock);
+	if (sock->proxy->sock != NULL) {
+		isc__nmsocket_detach(&sock->proxy->sock);
 	}
 
 	/* Further cleanup performed in isc__nm_proxyudp_cleanup_data() */
@@ -768,13 +765,13 @@ proxyudp_get_send_req(isc_mem_t *mctx, isc_nmsocket_t *sock,
 		      isc_nm_cb_t cb, void *cbarg) {
 	proxyudp_send_req_t *send_req = NULL;
 
-	if (sock->proxy.send_req != NULL) {
+	if (sock->proxy->send_req != NULL) {
 		/*
 		 * We have a previously allocated object - let's use that.
 		 * That should help reducing stress on the memory allocator.
 		 */
-		send_req = (proxyudp_send_req_t *)sock->proxy.send_req;
-		sock->proxy.send_req = NULL;
+		send_req = (proxyudp_send_req_t *)sock->proxy->send_req;
+		sock->proxy->send_req = NULL;
 	} else {
 		/* Allocate a new object. */
 		send_req = isc_mem_get(mctx, sizeof(*send_req));
@@ -789,9 +786,9 @@ proxyudp_get_send_req(isc_mem_t *mctx, isc_nmsocket_t *sock,
 	if (client_data != NULL) {
 		isc_region_t header_region = { 0 };
 		INSIST(sock->client);
-		INSIST(sock->proxy.proxy2.outbuf != NULL);
+		INSIST(sock->proxy->proxy2.outbuf != NULL);
 
-		isc_buffer_usedregion(sock->proxy.proxy2.outbuf,
+		isc_buffer_usedregion(sock->proxy->proxy2.outbuf,
 				      &header_region);
 
 		INSIST(header_region.length > 0);
@@ -809,7 +806,7 @@ proxyudp_get_send_req(isc_mem_t *mctx, isc_nmsocket_t *sock,
 				  client_data->length);
 	}
 
-	sock->proxy.nsending++;
+	sock->proxy->nsending++;
 
 	return send_req;
 }
@@ -827,10 +824,10 @@ proxyudp_put_send_req(isc_mem_t *mctx, proxyudp_send_req_t *send_req,
 	 */
 	if (!force_destroy) {
 		isc_nmsocket_t *sock = send_req->proxyhandle->sock;
-		sock->proxy.nsending--;
+		sock->proxy->nsending--;
 		isc_nmhandle_detach(&send_req->proxyhandle);
-		if (sock->proxy.send_req == NULL) {
-			sock->proxy.send_req = send_req;
+		if (sock->proxy->send_req == NULL) {
+			sock->proxy->send_req = send_req;
 			/*
 			 * An object has been recycled,
 			 * if not - we are going to destroy it.

@@ -512,6 +512,12 @@ nmsocket_cleanup(void *arg) {
 	isc__nm_proxystream_cleanup_data(sock);
 	isc__nm_proxyudp_cleanup_data(sock);
 
+	if (sock->proxy != NULL) {
+		isc_mem_put(sock->worker->mctx, sock->proxy,
+			    sizeof(*sock->proxy));
+		sock->proxy = NULL;
+	}
+
 	if (sock->barriers_initialised) {
 		isc_barrier_destroy(&sock->listen_barrier);
 		isc_barrier_destroy(&sock->stop_barrier);

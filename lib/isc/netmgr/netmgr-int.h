@@ -510,6 +510,19 @@ typedef struct isc_nmsocket_h2 {
 } isc_nmsocket_h2_t;
 #endif /* HAVE_LIBNGHTTP2 */
 
+typedef struct isc__nmsocket_proxy {
+	isc_nmsocket_t *sock;
+	bool reading;
+	size_t nsending;
+	void *send_req;
+	union {
+		isc_proxy2_handler_t *handler; /* server */
+		isc_buffer_t *outbuf;	       /* client */
+	} proxy2;
+	bool header_processed;
+	bool extra_processed; /* data arrived past header processed */
+} isc__nmsocket_proxy_t;
+
 typedef void (*isc_nm_closehandlecb_t)(void *arg);
 /*%<
  * Opaque callback function, used for isc_nmhandle 'reset' and 'free'
@@ -573,18 +586,7 @@ struct isc_nmsocket {
 		const char *tls_verify_error;
 	} streamdns;
 
-	struct {
-		isc_nmsocket_t *sock;
-		bool reading;
-		size_t nsending;
-		void *send_req;
-		union {
-			isc_proxy2_handler_t *handler; /* server */
-			isc_buffer_t *outbuf;	       /* client */
-		} proxy2;
-		bool header_processed;
-		bool extra_processed; /* data arrived past header processed */
-	} proxy;
+	isc__nmsocket_proxy_t *proxy;
 
 	/*%
 	 * pquota is a non-attached pointer to the TCP client quota, stored in
