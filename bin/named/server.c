@@ -14148,7 +14148,6 @@ named_server_nta(named_server_t *server, isc_lex_t *lex, bool readonly,
 
 	now = isc_stdtime_now();
 
-	isc_loopmgr_pause();
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
 		if (viewname != NULL && strcmp(view->name, viewname) != 0) {
 			continue;
@@ -14216,7 +14215,7 @@ named_server_nta(named_server_t *server, isc_lex_t *lex, bool readonly,
 			} else if (result == ISC_R_NOTFOUND) {
 				wasremoved = false;
 			} else {
-				goto cleanup_exclusive;
+				goto cleanup;
 			}
 
 			if (!first) {
@@ -14256,9 +14255,6 @@ named_server_nta(named_server_t *server, isc_lex_t *lex, bool readonly,
 	} else {
 		(void)putnull(text);
 	}
-
-cleanup_exclusive:
-	isc_loopmgr_resume();
 
 cleanup:
 
