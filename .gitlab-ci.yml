@@ -124,7 +124,7 @@ stages:
   - system
   - performance
   - docs
-  - pkg
+  - packages
   - postmerge
   - release
 
@@ -1074,7 +1074,7 @@ tarball-create:
   EXTRA_CFLAGS: ""
 
 .rpms: &rpms_job
-  stage: pkg
+  stage: packages
   image: registry.gitlab.isc.org/isc-projects/images/packager:rpm
   tags:
     - amd64
