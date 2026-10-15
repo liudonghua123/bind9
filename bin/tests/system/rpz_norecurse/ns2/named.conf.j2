@@ -1,0 +1,14 @@
+/*
+ * The server the zones of ns1 and ns3 delegate to.  Its query log shows
+ * which queries they send out on behalf of their clients.
+ */
+
+options {
+	{% include_indented "_common/options.conf.j2" %}
+	recursion no;
+	dnssec-validation no;
+	querylog yes;
+};
+
+{% include "_common/controls.conf.j2" %}
+{% include "_common/zones.conf.j2" %}

@@ -1,0 +1,18 @@
+; Copyright (C) Internet Systems Consortium, Inc. ("ISC")
+;
+; SPDX-License-Identifier: MPL-2.0
+;
+; This Source Code Form is subject to the terms of the Mozilla Public
+; License, v. 2.0.  If a copy of the MPL was not distributed with this
+; file, you can obtain one at https://mozilla.org/MPL/2.0/.
+;
+; See the COPYRIGHT file distributed with this work for additional
+; information regarding copyright ownership.
+
+$TTL 300
+rpz.			IN SOA	ns1.example. hostmaster.example. 1 600 600 1200 600
+rpz.			NS	ns1.example.
+; NSDNAME and NSIP triggers that match nothing in the test; their mere
+; presence makes named look up the NS RRsets for every query name
+ns.blocked.example.rpz-nsdname.rpz.	CNAME	.
+32.1.2.0.192.rpz-nsip.rpz.		CNAME	.
