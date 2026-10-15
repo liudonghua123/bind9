@@ -1067,12 +1067,6 @@ tarball-create:
 # Each of these jobs downloads several hundred megabytes from external
 # services, which is why they only run automatically in scheduled pipelines.
 
-.rpms-variables: &rpms_variables
-  BIND_EDITION: bind
-  # Empty for the editions built from this branch; the subscription branches
-  # build their packages with extra compiler flags and set this accordingly.
-  EXTRA_CFLAGS: ""
-
 .rpms: &rpms_job
   <<: *linux_amd64
   stage: packages
@@ -1095,11 +1089,9 @@ tarball-create:
     - git clone --branch mnowak/shared-mock-rpm-makefile --depth 1 https://gitlab.isc.org/isc-packages/rpms/bind.git bind-rpms
     - >
       make -C bind-rpms rpms/${TARGET_OS} check/${TARGET_OS}
-      BIND_EDITION="${BIND_EDITION}"
       SOURCE_URL="$(readlink -e bind-*.tar.xz)"
       PACKAGE_REVISION="$(date --utc --date "${CI_PIPELINE_CREATED_AT}" +%Y%m%d%H%M%S)git${CI_COMMIT_SHORT_SHA}"
-      DEPENDENCY_REPO_URL="https://download.copr.fedorainfracloud.org/results/isc/${BIND_EDITION}/${TARGET_OS#alma+}/"
-      ${EXTRA_CFLAGS:+EXTRA_CFLAGS="${EXTRA_CFLAGS}"}
+      DEPENDENCY_REPO_URL="https://download.copr.fedorainfracloud.org/results/isc/bind/${TARGET_OS#alma+}/"
   artifacts:
     paths:
       - bind-rpms/${TARGET_OS}/
@@ -1112,19 +1104,16 @@ tarball-create:
 rpms:el8:amd64:
   <<: *rpms_job
   variables:
-    <<: *rpms_variables
     TARGET_OS: alma+epel-8-x86_64
 
 rpms:el9:amd64:
   <<: *rpms_job
   variables:
-    <<: *rpms_variables
     TARGET_OS: alma+epel-9-x86_64
 
 rpms:el10:amd64:
   <<: *rpms_job
   variables:
-    <<: *rpms_variables
     TARGET_OS: alma+epel-10-x86_64
 
 # Jobs for doc builds on Debian 13 "trixie" (amd64)
