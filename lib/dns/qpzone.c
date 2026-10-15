@@ -581,7 +581,8 @@ free_db_rcu(struct rcu_head *rcu_head) {
 	qpdb->common.impmagic = 0;
 
 	if (qpdb->common.update_listeners != NULL) {
-		INSIST(!cds_lfht_destroy(qpdb->common.update_listeners, NULL));
+		RUNTIME_CHECK(
+			!cds_lfht_destroy(qpdb->common.update_listeners, NULL));
 	}
 
 	isc_mem_putanddetachx(&qpdb->common.mctx, qpdb, sizeof(*qpdb),
@@ -1554,8 +1555,9 @@ closeversion(dns_db_t *db, dns_dbversion_t **versionp,
 			 * case where we need to increment the counter from
 			 * zero and need to use isc_refcount_increment0().
 			 */
-			INSIST(isc_refcount_increment0(&version->references) ==
-			       0);
+			uint_fast32_t refs =
+				isc_refcount_increment0(&version->references);
+			INSIST(refs == 0);
 			ISC_LIST_PREPEND(qpdb->open_versions,
 					 qpdb->current_version, link);
 			resigned_list = version->resigned_list;
