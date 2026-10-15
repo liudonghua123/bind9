@@ -1342,3 +1342,20 @@ dns_view_updatecachestats(dns_view_t *view, isc_result_t result);
  * Requires:
  *\li	'view' is a valid view.
  */
+
+void
+dns_view_enablevalidation(dns_view_t *view, bool enablevalidation);
+/*%<
+ * Enable or disable DNSSEC validation for 'view'.  The setting is read
+ * lock-free by the query and resolver code, so it can be changed while
+ * the server is running.
+ *
+ * Requires:
+ *\li	'view' is a valid view.
+ */
+
+bool
+dns_view_validationenabled(dns_view_t *view);
+/*%<
+ * Return whether DNSSEC validation is enabled for 'view'.
+ */

@@ -2550,7 +2550,7 @@ resquery_send(resquery_t *query) {
 		 * the same server.
 		 */
 		fctx->qmessage->flags |= DNS_MESSAGEFLAG_CD;
-	} else if (res->view->enablevalidation &&
+	} else if (dns_view_validationenabled(res->view) &&
 		   ((fctx->qmessage->flags & DNS_MESSAGEFLAG_RD) != 0))
 	{
 		/*

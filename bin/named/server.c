@@ -1686,7 +1686,8 @@ cache_reusable(dns_view_t *originview, dns_view_t *view,
 	if (originview->rdclass != view->rdclass ||
 	    originview->checknames != view->checknames ||
 	    originview->acceptexpired != view->acceptexpired ||
-	    originview->enablevalidation != view->enablevalidation ||
+	    dns_view_validationenabled(originview) !=
+		    dns_view_validationenabled(view) ||
 	    originview->maxcachettl != view->maxcachettl ||
 	    originview->maxncachettl != view->maxncachettl ||
 	    originview->resolver == NULL ||
@@ -4147,13 +4148,13 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 	result = named_config_get(maps, "dnssec-validation", &obj);
 	INSIST(result == ISC_R_SUCCESS);
 	if (cfg_obj_isboolean(obj)) {
-		view->enablevalidation = cfg_obj_asboolean(obj);
+		dns_view_enablevalidation(view, cfg_obj_asboolean(obj));
 	} else {
 		/*
 		 * If dnssec-validation is set but not boolean,
 		 * then it must be "auto"
 		 */
-		view->enablevalidation = true;
+		dns_view_enablevalidation(view, true);
 		auto_root = true;
 	}
 
@@ -6714,7 +6715,9 @@ tat_timer_tick(void *arg) {
 	dns_keytable_t *secroots = NULL;
 
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
-		if (!view->trust_anchor_telemetry || !view->enablevalidation) {
+		if (!view->trust_anchor_telemetry ||
+		    !dns_view_validationenabled(view))
+		{
 			continue;
 		}
 
@@ -11358,7 +11361,6 @@ named_server_validation(named_server_t *server, isc_lex_t *lex,
 	/* Look for the view name. */
 	ptr = next_token(lex, text);
 
-	isc_loopmgr_pause();
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
 		if ((ptr != NULL && strcasecmp(ptr, view->name) != 0) ||
 		    strcasecmp("_bind", view->name) == 0)
@@ -11367,15 +11369,15 @@ named_server_validation(named_server_t *server, isc_lex_t *lex,
 		}
 
 		if (set) {
+			dns_view_enablevalidation(view, enable);
 			CHECK(dns_view_flushcache(view, false));
-			view->enablevalidation = enable;
 			changed = true;
 		} else {
 			if (!first) {
 				CHECK(putstr(text, "\n"));
 			}
 			CHECK(putstr(text, "DNSSEC validation is "));
-			CHECK(putstr(text, view->enablevalidation
+			CHECK(putstr(text, dns_view_validationenabled(view)
 						   ? "enabled"
 						   : "disabled"));
 			CHECK(putstr(text, " (view "));
@@ -11394,7 +11396,6 @@ named_server_validation(named_server_t *server, isc_lex_t *lex,
 		result = ISC_R_FAILURE;
 	}
 cleanup:
-	isc_loopmgr_resume();
 	return result;
 }
 

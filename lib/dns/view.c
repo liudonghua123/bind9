@@ -1398,7 +1398,9 @@ dns_view_issecuredomain(dns_view_t *view, const dns_name_t *name,
 
 	REQUIRE(DNS_VIEW_VALID(view));
 
-	if (!view->enablevalidation || view->secroots_priv == NULL) {
+	if (!CMM_LOAD_SHARED(view->enablevalidation) ||
+	    view->secroots_priv == NULL)
+	{
 		return false;
 	}
 
@@ -2165,4 +2167,16 @@ dns_view_updatecachestats(dns_view_t *view, isc_result_t result) {
 	if (view->cache != NULL) {
 		dns_cache_updatestats(view->cache, result);
 	}
+}
+
+void
+dns_view_enablevalidation(dns_view_t *view, bool enablevalidation) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	CMM_STORE_SHARED(view->enablevalidation, enablevalidation);
+}
+
+bool
+dns_view_validationenabled(dns_view_t *view) {
+	return CMM_LOAD_SHARED(view->enablevalidation);
 }
