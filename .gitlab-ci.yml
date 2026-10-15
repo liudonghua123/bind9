@@ -1079,7 +1079,7 @@ tarball-create:
   image: registry.gitlab.isc.org/isc-projects/images/packager:rpm
   rules:
     - *rule_mr_manual
-    - if: '$CI_PIPELINE_SOURCE == "schedule" && $REBASE_ONLY != "1"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
     - if: '$CI_PIPELINE_SOURCE =~ /^(api|pipeline|trigger|web)$/ && $REBASE_ONLY != "1"'
       when: manual
       allow_failure: true
