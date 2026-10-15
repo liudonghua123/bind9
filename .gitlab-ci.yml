@@ -1074,12 +1074,9 @@ tarball-create:
   EXTRA_CFLAGS: ""
 
 .rpms: &rpms_job
+  <<: *linux_amd64
   stage: packages
   image: registry.gitlab.isc.org/isc-projects/images/packager:rpm
-  tags:
-    - amd64
-    - docker
-    - linux
   rules:
     - *rule_mr_manual
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $REBASE_ONLY != "1"'
