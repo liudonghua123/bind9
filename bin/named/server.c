@@ -11441,8 +11441,8 @@ flush_delegdb(dns_view_t *view) {
 isc_result_t
 named_server_flushcache(named_server_t *server, isc_lex_t *lex) {
 	char *ptr = NULL;
-	bool flushed;
-	bool found;
+	bool flushed = true;
+	bool found = false;
 	isc_result_t result;
 
 	/* Skip the command name. */
@@ -11453,10 +11453,6 @@ named_server_flushcache(named_server_t *server, isc_lex_t *lex) {
 
 	/* Look for the view name. */
 	ptr = next_token(lex, NULL);
-
-	isc_loopmgr_pause();
-	flushed = true;
-	found = false;
 
 	/*
 	 * Flushing a cache is tricky when caches are shared by multiple views.
@@ -11567,7 +11563,7 @@ named_server_flushcache(named_server_t *server, isc_lex_t *lex) {
 			result = ISC_R_FAILURE;
 		}
 	}
-	isc_loopmgr_resume();
+
 	return result;
 }
 
