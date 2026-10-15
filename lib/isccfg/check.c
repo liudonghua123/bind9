@@ -73,6 +73,11 @@
 
 #define NAMED_CONTROL_PORT 953
 
+enum {
+	zonetype_hint = 1,
+	zonetype_other = 2,
+};
+
 static in_port_t dnsport = 53;
 
 static isc_result_t
@@ -3413,19 +3418,14 @@ isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 			ztype = CFG_ZONE_HINT;
 		} else if (strcasecmp(typestr, "redirect") == 0) {
 			cfg_obj_log(obj, ISC_LOG_WARNING,
-				    "zone '%s': type 'redirect' is deprecated",
+				    "zone '%s': type 'redirect' is obsolete "
+				    "and should be removed: ignoring zone",
 				    znamestr);
-			ztype = CFG_ZONE_REDIRECT;
+			return ISC_R_SUCCESS;
 		} else {
 			cfg_obj_log(obj, ISC_LOG_ERROR,
 				    "zone '%s': invalid type %s", znamestr,
 				    typestr);
-			return ISC_R_FAILURE;
-		}
-
-		if (ztype == CFG_ZONE_REDIRECT && strcmp(znamestr, ".") != 0) {
-			cfg_obj_log(zconfig, ISC_LOG_ERROR,
-				    "redirect zones must be called \".\"");
 			return ISC_R_FAILURE;
 		}
 	}
@@ -3482,9 +3482,7 @@ isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 
 		tresult = exists(
 			zconfig, namebuf,
-			ztype == CFG_ZONE_HINT	     ? 1
-			: ztype == CFG_ZONE_REDIRECT ? 2
-						     : 3,
+			ztype == CFG_ZONE_HINT ? zonetype_hint : zonetype_other,
 			symtab,
 			"zone '%s': already exists previous definition: %s:%u",
 			mctx);
@@ -3517,7 +3515,6 @@ isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 			break;
 
 		case CFG_ZONE_FORWARD:
-		case CFG_ZONE_REDIRECT:
 			break;
 
 		case CFG_ZONE_PRIMARY:
@@ -5530,7 +5527,8 @@ check_rpz_catz(const char *rpz_catz, const cfg_obj_t *rpz_obj,
 			continue;
 		}
 		dns_name_format(name, namebuf, sizeof(namebuf));
-		tresult = isc_symtab_lookup(symtab, namebuf, 3, &value);
+		tresult = isc_symtab_lookup(symtab, namebuf, zonetype_other,
+					    &value);
 		if (tresult == ISC_R_SUCCESS) {
 			obj = NULL;
 			zoneobj = value.as_cpointer;
