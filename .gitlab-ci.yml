@@ -1097,7 +1097,7 @@ tarball-create:
       make -C bind-rpms rpms/${TARGET_OS} check/${TARGET_OS}
       BIND_EDITION="${BIND_EDITION}"
       SOURCE_URL="$(readlink -e bind-*.tar.xz)"
-      PACKAGE_REVISION="$(date --utc --date "${CI_PIPELINE_CREATED_AT}" +%Y%m%d%H%M%S).${CI_COMMIT_SHORT_SHA}"
+      PACKAGE_REVISION="$(date --utc --date "${CI_PIPELINE_CREATED_AT}" +%Y%m%d%H%M%S)git${CI_COMMIT_SHORT_SHA}"
       DEPENDENCY_REPO_URL="https://download.copr.fedorainfracloud.org/results/isc/${BIND_EDITION}/${TARGET_OS#alma+}/"
       ${EXTRA_CFLAGS:+EXTRA_CFLAGS="${EXTRA_CFLAGS}"}
   artifacts:
