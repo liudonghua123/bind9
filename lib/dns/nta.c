@@ -682,5 +682,5 @@ qp_makekey(dns_qpkey_t key, void *uctx ISC_ATTR_UNUSED, void *pval,
 static void
 qp_triename(void *uctx, char *buf, size_t size) {
 	dns_view_t *view = uctx;
-	snprintf(buf, size, "view %s forwarder table", view->name);
+	snprintf(buf, size, "view %s nta table", view->name);
 }
