@@ -64,9 +64,14 @@ recommended. On older systems an updated ``libuv`` package needs to be
 installed from sources, such as EPEL, PPA, or other native sources. The other
 option is to build and install ``libuv`` from source.
 
-OpenSSL 1.1.1 or newer is required. If the OpenSSL library is installed
-in a nonstandard location adjust ``PKG_CONFIG_PATH`` or use the option
+OpenSSL 1.1.1 or newer, or AWS-LC 5.0.0 or newer
+(https://github.com/aws/aws-lc), an OpenSSL-compatible cryptographic
+library, is required. If the library is installed in a nonstandard
+location adjust ``PKG_CONFIG_PATH`` or use the option
 ``--pkg-config-path``.
+
+Note that AWS-LC only generates RSA keys whose size is a multiple of 128
+bits; generating a key of any other size fails.
 
 To use a PKCS#11 hardware service module for cryptographic operations,
 PKCS#11 Provider (https://github.com/openssl-projects/pkcs11-provider/tree/main)
