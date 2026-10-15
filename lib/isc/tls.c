@@ -1298,7 +1298,16 @@ isc_tlsctx_client_session_cache_keep(isc_tlsctx_client_session_cache_t *cache,
 		return;
 	}
 
+	/*
+	 * OpenSSL marks the session as not resumable when the SSL object is
+	 * freed after an abrupt connection close, so the SSL object must be
+	 * disassociated from the session that is going to be cached.  AWS-LC
+	 * does not do that, and it aborts if SSL_set_session() is called
+	 * after the handshake has begun, so the call must be skipped there.
+	 */
+#if __has_include(<openssl/is_awslc.h>)
 	SSL_set_session(tls, NULL);
+#endif /* __has_include(<openssl/is_awslc.h>) */
 
 	isc_mutex_lock(&cache->lock);
 
