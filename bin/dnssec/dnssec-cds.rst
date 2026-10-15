@@ -219,6 +219,12 @@ consistent.
        dnssec-cds -i -f /dev/stdin -d $f $d
    done
 
+.. warning:
+   This only works if the child zones are being signed by a single
+   signer.  Use the script below for the more general case which
+   queries all servers for the zone and runs :iscman:`dnssec-cds`
+   over the reults.
+
 When the parent zone is automatically signed by :iscman:`named`,
 :program:`dnssec-cds` can be used with :iscman:`nsupdate` to maintain a delegation as follows.
 The ``dsset-`` file allows the script to avoid having to fetch and
@@ -231,6 +237,11 @@ protection time.
    dnssec-cds -u -i -f /dev/stdin -d $f $d |
    nsupdate -l
 
+.. warning:
+   This only works if the zone is signed by a single signer.  Use
+   the script below for the more general case which queries all
+   servers for the zone and runs  :iscman:`dnssec-cds` over the
+   results.
 
 An example shell script (bash) that gets the required data from all
 of the servers for a zone and runs dnssec-cds across the results
