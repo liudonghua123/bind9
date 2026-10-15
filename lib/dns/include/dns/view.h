@@ -98,7 +98,6 @@ struct dns_view {
 	dns_requestmgr_t  *requestmgr;
 	dns_dispatchmgr_t *dispatchmgr;
 	dns_cache_t	  *cache;
-	dns_db_t	  *cachedb;
 	dns_delegdb_t	  *deleg;
 
 	/*
@@ -816,10 +815,11 @@ dns_view_checksig(dns_view_t *view, isc_buffer_t *source, dns_message_t *msg);
 isc_result_t
 dns_view_flushcache(dns_view_t *view, bool fixuponly);
 /*%<
- * Flush the view's cache (and ADB).  If 'fixuponly' is true, it only updates
- * the internal reference to the cache DB, omitting actual flush operation.
- * 'fixuponly' is intended to be used for a view that shares a cache with
- * a different view.
+ * Flush the view's cache, ADB, badcache, and unreachable cache.
+ *
+ * If 'fixuponly' is true, it omits the actual flush operation on the cache
+ * database.  'fixuponly' is intended to be used for a view that shares a cache
+ * with a different view.
  *
  * Requires:
  * 	'view' is valid.
@@ -1299,17 +1299,22 @@ dns_view_recursionenabled(dns_view_t *view);
  *\li	'view' is a valid view.
  */
 
-isc_result_t
-dns_view_getservestalerefresh(dns_view_t *view, uint32_t *stale_refresh);
+dns_ttl_t
+dns_view_getservestalerefresh(dns_view_t *view);
 /*%<
  * Get the stale-refresh-time interval of the view's cache database; see
  * dns_db_getservestalerefresh().
  *
  * Requires:
  *\li	'view' is a valid view with a cache database.
- *\li	'stale_refresh' is non-NULL.
+ */
+
+void
+dns_view_updatecachestats(dns_view_t *view, isc_result_t result);
+/*%<
+ * Update the cache statistics of the view's cache (if any) according to
+ * 'result', the outcome of a cache lookup; see dns_cache_updatestats().
  *
- * Returns:
- *\li	#ISC_R_SUCCESS
- *\li	#ISC_R_NOTIMPLEMENTED - Not supported by the cache database.
+ * Requires:
+ *\li	'view' is a valid view.
  */

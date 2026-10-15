@@ -332,6 +332,7 @@ run_start_test(const ns__query_start_test_params_t *test) {
 	/*
 	 * Check whether ns__query_start() behaves as expected.
 	 */
+	dns_db_t *cachedb = NULL;
 	ns__query_start(qctx);
 
 	switch (test->expected_result) {
@@ -368,9 +369,11 @@ run_start_test(const ns__query_start_test_params_t *test) {
 				 "query context, but some was",
 				 test->id.description, test->id.lineno);
 		}
-		if (qctx->db == NULL ||
-		    qctx->db != qctx->client->inner.view->cachedb)
-		{
+		if (qctx->client->inner.view->cache != NULL) {
+			dns_cache_attachdb(qctx->client->inner.view->cache,
+					   &cachedb);
+		}
+		if (qctx->db == NULL || qctx->db != cachedb) {
 			fail_msg("# test \"%s\" on line %d: "
 				 "cache database was expected to be "
 				 "attached to query context, but it was not",
@@ -390,7 +393,11 @@ run_start_test(const ns__query_start_test_params_t *test) {
 				 "context, but it was not",
 				 test->id.description, test->id.lineno);
 		}
-		if (qctx->db == qctx->client->inner.view->cachedb) {
+		if (qctx->client->inner.view->cache != NULL) {
+			dns_cache_attachdb(qctx->client->inner.view->cache,
+					   &cachedb);
+		}
+		if (qctx->db == cachedb) {
 			fail_msg("# test \"%s\" on line %d: "
 				 "cache database was not expected to be "
 				 "attached to query context, but it is",
@@ -411,7 +418,11 @@ run_start_test(const ns__query_start_test_params_t *test) {
 	if (test->auth_zone_path != NULL) {
 		ns_test_cleanup_zone();
 	}
+	if (cachedb != NULL) {
+		dns_db_detach(&cachedb);
+	}
 	ns_test_qctx_destroy(&qctx);
+
 	ns_hooktable_free(isc_g_mctx, (void **)&query_hooks);
 }
 

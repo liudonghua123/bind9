@@ -11497,13 +11497,13 @@ named_server_flushcache(named_server_t *server, isc_lex_t *lex) {
 	}
 
 	/*
-	 * Fix up views that share a flushed cache: let the views update the
-	 * cache DB they're referring to.  This could also be an expensive
-	 * operation, but should typically be marginal: the inner loop is only
-	 * necessary for views that share a cache, and if there are many such
-	 * views the number of shared cache should normally be small.
-	 * A worst case is that we have n views and n/2 caches, each shared by
-	 * two views.  Then this will be a O(n^2/4) operation.
+	 * Flush the per-view caches (ADB, bad cache, unreachable cache) of
+	 * the views that share a flushed cache.  This could also be an
+	 * expensive operation, but should typically be marginal: the inner
+	 * loop is only necessary for views that share a cache, and if there
+	 * are many such views the number of shared caches should normally be
+	 * small.  A worst case is that we have n views and n/2 caches, each
+	 * shared by two views.  Then this will be a O(n^2/4) operation.
 	 */
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
 		flush_delegdb(view);

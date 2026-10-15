@@ -1814,7 +1814,7 @@ query_additional_cb(void *arg, const dns_name_t *name, dns_rdatatype_t qtype,
 				client->inner.now, dns_name(fname), &cm, &ci,
 				rdataset, sigrdataset);
 
-	dns_cache_updatestats(qctx->view->cache, result);
+	dns_view_updatecachestats(qctx->view, result);
 	if (!client->inner.wantdnssec) {
 		ns_client_putrdataset(client, &sigrdataset);
 	}
@@ -5591,7 +5591,7 @@ query_lookup(query_ctx_t *qctx) {
 		qctx->client->query.dboptions |= DNS_DBFIND_STALETIMEOUT;
 	}
 
-	dns_view_getservestalerefresh(qctx->client->inner.view, &stale_refresh);
+	stale_refresh = dns_view_getservestalerefresh(qctx->client->inner.view);
 	if (stale_refresh > 0 &&
 	    dns_view_staleanswerenabled(qctx->client->inner.view))
 	{
@@ -5635,7 +5635,7 @@ query_lookup(query_ctx_t *qctx) {
 	}
 
 	if (!qctx->is_zone) {
-		dns_cache_updatestats(qctx->view->cache, result);
+		dns_view_updatecachestats(qctx->view, result);
 	}
 
 	/*

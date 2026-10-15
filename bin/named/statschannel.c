@@ -4292,10 +4292,9 @@ named_stats_dump(named_server_t *server, FILE *fp) {
 		/*
 		 * Avoid dumping redundant statistics when the cache is shared.
 		 */
-		if (dns_view_iscacheshared(view)) {
-			continue;
+		if (!dns_view_iscacheshared(view)) {
+			dns_cache_dumpstats(view->cache, fp);
 		}
-		dns_cache_dumpstats(view->cache, fp);
 	}
 
 	fprintf(fp, "++ Cache DB RRsets ++\n");

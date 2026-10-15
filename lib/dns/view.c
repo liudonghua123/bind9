@@ -259,9 +259,6 @@ destroy(dns_view_t *view) {
 		ISC_LIST_UNLINK(view->dlz_unsearched, dlzdb, link);
 		dns_dlzdestroy(&dlzdb);
 	}
-	if (view->cachedb != NULL) {
-		dns_db_detach(&view->cachedb);
-	}
 	if (view->cache != NULL) {
 		dns_cache_detach(&view->cache);
 	}
@@ -579,14 +576,7 @@ dns_view_setcache(dns_view_t *view, dns_cache_t *cache, bool shared) {
 	REQUIRE(!view->frozen);
 
 	view->cacheshared = shared;
-	if (view->cache != NULL) {
-		dns_db_detach(&view->cachedb);
-		dns_cache_detach(&view->cache);
-	}
 	dns_cache_attach(cache, &view->cache);
-	dns_cache_attachdb(cache, &view->cachedb);
-	INSIST(DNS_DB_VALID(view->cachedb));
-
 	dns_cache_setmaxrrperset(view->cache, view->maxrrperset);
 	dns_cache_setmaxtypepername(view->cache, view->maxtypepername);
 }
@@ -670,7 +660,6 @@ dns_view_freeze(dns_view_t *view) {
 	REQUIRE(!view->frozen);
 
 	if (view->resolver != NULL) {
-		INSIST(view->cachedb != NULL);
 		dns_resolver_freeze(view->resolver);
 	}
 	view->frozen = true;
@@ -1259,19 +1248,14 @@ dns_view_checksig(dns_view_t *view, isc_buffer_t *source, dns_message_t *msg) {
 
 isc_result_t
 dns_view_flushcache(dns_view_t *view, bool fixuponly) {
-	dns_db_t *olddb = NULL, *newdb = NULL;
-
 	REQUIRE(DNS_VIEW_VALID(view));
 
-	if (rcu_dereference(view->cachedb) == NULL) {
+	if (view->cache == NULL) {
 		return ISC_R_SUCCESS;
 	}
 	if (!fixuponly) {
 		RETERR(dns_cache_flush(view->cache));
 	}
-
-	dns_cache_attachdb(view->cache, &newdb);
-	olddb = rcu_xchg_pointer(&view->cachedb, newdb);
 
 	if (view->failcache != NULL) {
 		dns_badcache_flush(view->failcache);
@@ -1286,11 +1270,6 @@ dns_view_flushcache(dns_view_t *view, bool fixuponly) {
 		dns_adb_flush(adb);
 	}
 	rcu_read_unlock();
-
-	if (olddb != NULL) {
-		synchronize_rcu();
-		dns_db_detach(&olddb);
-	}
 
 	return ISC_R_SUCCESS;
 }
@@ -1879,15 +1858,8 @@ bool
 dns_view_staleanswerenabled(dns_view_t *view) {
 	REQUIRE(DNS_VIEW_VALID(view));
 
-	rcu_read_lock();
-
-	uint32_t stale_ttl = 0;
-	dns_db_t *cachedb = rcu_dereference(view->cachedb);
-	isc_result_t result = dns_db_getservestalettl(cachedb, &stale_ttl);
-
-	rcu_read_unlock();
-
-	if (result != ISC_R_SUCCESS || stale_ttl == 0) {
+	dns_ttl_t stale_ttl = dns_cache_getservestalettl(view->cache);
+	if (stale_ttl == 0) {
 		return false;
 	}
 
@@ -2114,12 +2086,10 @@ dns_db_t *
 dns_view_getcachedb(dns_view_t *view) {
 	REQUIRE(DNS_VIEW_VALID(view));
 
-	rcu_read_lock();
-	dns_db_t *cachedb = rcu_dereference(view->cachedb);
-	if (cachedb != NULL) {
-		dns_db_ref(cachedb);
+	dns_db_t *cachedb = NULL;
+	if (view->cache != NULL) {
+		dns_cache_attachdb(view->cache, &cachedb);
 	}
-	rcu_read_unlock();
 
 	return cachedb;
 }
@@ -2128,17 +2098,21 @@ bool
 dns_view_recursionenabled(dns_view_t *view) {
 	REQUIRE(DNS_VIEW_VALID(view));
 
-	return view->recursion && rcu_dereference(view->cachedb) != NULL;
+	return view->recursion && view->cache != NULL;
 }
 
-isc_result_t
-dns_view_getservestalerefresh(dns_view_t *view, uint32_t *stale_refresh) {
+dns_ttl_t
+dns_view_getservestalerefresh(dns_view_t *view) {
 	REQUIRE(DNS_VIEW_VALID(view));
 
-	rcu_read_lock();
-	dns_db_t *cachedb = rcu_dereference(view->cachedb);
-	isc_result_t result = dns_db_getservestalerefresh(cachedb,
-							  stale_refresh);
-	rcu_read_unlock();
-	return result;
+	return dns_cache_getservestalerefresh(view->cache);
+}
+
+void
+dns_view_updatecachestats(dns_view_t *view, isc_result_t result) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	if (view->cache != NULL) {
+		dns_cache_updatestats(view->cache, result);
+	}
 }
