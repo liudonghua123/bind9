@@ -2228,7 +2228,7 @@ generatexml(named_server_t *server, uint32_t flags, int *buflen,
 		TRY0(xmlTextWriterStartElement(writer, ISC_XMLCHAR "counters"));
 		TRY0(xmlTextWriterWriteAttribute(writer, ISC_XMLCHAR "type",
 						 ISC_XMLCHAR "adbstat"));
-		dns_view_getadb(view, &adb);
+		adb = dns_view_getadb(view);
 		if (adb != NULL) {
 			result = dump_stats(dns_adb_getstats(adb),
 					    isc_statsformat_xml, writer, NULL,
@@ -3325,7 +3325,7 @@ generatejson(named_server_t *server, size_t *msglen, const char **msg,
 				json_object_object_add(res, "cachestats",
 						       counters);
 
-				dns_view_getadb(view, &adb);
+				adb = dns_view_getadb(view);
 				if (adb != NULL) {
 					istats = dns_adb_getstats(adb);
 					dns_adb_detach(&adb);
@@ -4328,7 +4328,7 @@ named_stats_dump(named_server_t *server, FILE *fp) {
 		dns_adb_t *adb = NULL;
 		isc_stats_t *adbstats = NULL;
 
-		dns_view_getadb(view, &adb);
+		adb = dns_view_getadb(view);
 		if (adb != NULL) {
 			adbstats = dns_adb_getstats(adb);
 			dns_adb_detach(&adb);

@@ -3700,16 +3700,19 @@ configure_view_delegdb(const cfg_obj_t **maps, dns_view_t *pview,
 	isc_result_t result;
 	const cfg_obj_t *obj;
 	uint32_t minttl, maxttl;
+	dns_delegdb_t *delegdb = NULL;
 
 	/*
 	 * The deleg DB cache is preserved if reconfiguring/reloading the
 	 * server.
 	 */
 	if (pview != NULL) {
-		dns_delegdb_attach(pview->deleg, &view->deleg);
-	} else {
-		dns_delegdb_create(&view->deleg);
+		delegdb = dns_view_getdelegdb(pview);
 	}
+	if (delegdb == NULL) {
+		dns_delegdb_create(&delegdb);
+	}
+	dns_view_setdelegdb(view, delegdb);
 
 	obj = NULL;
 	result = named_config_get(maps, "min-delegation-ttl", &obj);
@@ -3728,13 +3731,13 @@ configure_view_delegdb(const cfg_obj_t **maps, dns_view_t *pview,
 			"When 'min-delegation-ttl' and 'max-delegation-ttl' "
 			"are both positive, 'min-delegation-ttl' must be "
 			"strictly less than 'max-delegation-ttl'");
-		return ISC_R_RANGE;
+		CLEANUP(ISC_R_RANGE);
 	}
 
 	dns_delegdb_config_t config = { .dbsize = cachesz,
 					.minttl = minttl,
 					.maxttl = maxttl };
-	dns_delegdb_setconfig(view->deleg, &config);
+	dns_delegdb_setconfig(delegdb, &config);
 
 	/*
 	 * Fill the DB with root hints. That will override an existing root
@@ -3742,8 +3745,11 @@ configure_view_delegdb(const cfg_obj_t **maps, dns_view_t *pview,
 	 */
 	if (view->rdclass == dns_rdataclass_in) {
 		result = dns_rootns_filldelegdb(view->mctx, hintsfilename,
-						view->deleg);
+						delegdb);
 	}
+
+cleanup:
+	dns_delegdb_detach(&delegdb);
 
 	return result;
 }
@@ -4435,7 +4441,7 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 	{
 		max_adb_size = MAX_ADB_SIZE_FOR_CACHESHARE;
 		if (!nsc->adbsizeadjusted) {
-			dns_view_getadb(nsc->primaryview, &adb);
+			adb = dns_view_getadb(nsc->primaryview);
 			if (adb != NULL) {
 				dns_adb_setadbsize(adb,
 						   MAX_ADB_SIZE_FOR_CACHESHARE);
@@ -4444,7 +4450,7 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 			}
 		}
 	}
-	dns_view_getadb(view, &adb);
+	adb = dns_view_getadb(view);
 	if (adb != NULL) {
 		dns_adb_setadbsize(adb, max_adb_size);
 		dns_adb_detach(&adb);
@@ -4495,7 +4501,7 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 		obj2 = cfg_tuple_get(obj, "discount");
 		discount = (double)cfg_obj_asfixedpoint(obj2) / 100.0;
 
-		dns_view_getadb(view, &adb);
+		adb = dns_view_getadb(view);
 		if (adb != NULL) {
 			dns_adb_setquota(adb, fps, freq, low, high, discount);
 			dns_adb_detach(&adb);
@@ -10926,14 +10932,16 @@ resume:
 
 	if (dctx->dumpdeleg) {
 		fprintf(dctx->fp, ";\n; Delegation cache\n;\n");
-		dns_delegdb_dump(dctx->view->view->deleg, dctx->dumpexpired,
-				 dctx->fp);
+		dns_delegdb_t *delegdb = dns_view_getdelegdb(dctx->view->view);
+		if (delegdb != NULL) {
+			dns_delegdb_dump(delegdb, dctx->dumpexpired, dctx->fp);
+			dns_delegdb_detach(&delegdb);
+		}
 	}
 
 	if (dctx->cache != NULL) {
 		if (dctx->dumpadb) {
-			dns_adb_t *adb = NULL;
-			dns_view_getadb(dctx->view->view, &adb);
+			dns_adb_t *adb = dns_view_getadb(dctx->view->view);
 			if (adb != NULL) {
 				dns_adb_dump(adb, dctx->fp);
 				dns_adb_detach(&adb);
@@ -11392,41 +11400,42 @@ cleanup:
 
 static void
 flush_delegdb(dns_view_t *view) {
-	REQUIRE(view->deleg != NULL);
+	dns_delegdb_t *delegdb = dns_view_getdelegdb(view);
+	INSIST(delegdb != NULL);
 
-	dns_delegdb_t *newdelegdb = NULL;
 	dns_delegset_t *roothints = NULL;
-	dns_delegdb_config_t config = dns_delegdb_getconfig(view->deleg);
-	isc_result_t result = dns_delegdb_lookup(view->deleg, dns_rootname, 0,
+	dns_delegdb_config_t config = dns_delegdb_getconfig(delegdb);
+	isc_result_t result = dns_delegdb_lookup(delegdb, dns_rootname, 0,
 						 DNS_DBFIND_HINTOK, NULL, NULL,
 						 &roothints);
+	dns_delegdb_detach(&delegdb);
 
-	dns_delegdb_create(&newdelegdb);
+	dns_delegdb_create(&delegdb);
 
 	if (result == ISC_R_SUCCESS || result == DNS_R_EXPIRED) {
 		dns_delegset_t *troothints = NULL;
 
-		dns_delegset_copy(roothints, newdelegdb, &troothints);
+		dns_delegset_copy(roothints, delegdb, &troothints);
 		dns_delegset_detach(&roothints);
 		roothints = MOVE_OWNERSHIP(troothints);
 	} else {
 		INSIST(roothints == NULL);
 	}
 
-	dns_delegdb_detach(&view->deleg);
-	view->deleg = MOVE_OWNERSHIP(newdelegdb);
-
-	dns_delegdb_setconfig(view->deleg, &config);
+	dns_delegdb_setconfig(delegdb, &config);
 	if (roothints != NULL) {
 		/*
 		 * TTL of 0, so it will prime again next time root hints are
 		 * used.
 		 */
-		result = dns_delegset_insert(view->deleg, dns_rootname, 0,
+		result = dns_delegset_insert(delegdb, dns_rootname, 0,
 					     roothints);
 		INSIST(result == ISC_R_SUCCESS);
 		dns_delegset_detach(&roothints);
 	}
+
+	dns_view_setdelegdb(view, delegdb);
+	dns_delegdb_detach(&delegdb);
 }
 
 isc_result_t
@@ -11592,9 +11601,10 @@ flushnode_cache(dns_view_t *view, const dns_name_t *name, const char *target,
 static bool
 flushnode_delegcache(dns_view_t *view, const dns_name_t *name,
 		     const char *target, bool tree) {
-	isc_result_t result;
+	dns_delegdb_t *delegdb = dns_view_getdelegdb(view);
+	INSIST(delegdb != NULL);
 
-	result = dns_delegdb_delete(view->deleg, name, tree);
+	isc_result_t result = dns_delegdb_delete(delegdb, name, tree);
 	if (result != ISC_R_SUCCESS) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 			      ISC_LOG_ERROR,
@@ -11603,6 +11613,7 @@ flushnode_delegcache(dns_view_t *view, const dns_name_t *name,
 			      tree ? "tree" : "name", target, view->name,
 			      isc_result_totext(result));
 	}
+	dns_delegdb_detach(&delegdb);
 
 	return result == ISC_R_SUCCESS;
 }
@@ -15001,7 +15012,7 @@ named_server_fetchlimit(named_server_t *server, isc_lex_t *lex,
 			continue;
 		}
 
-		dns_view_getadb(view, &adb);
+		adb = dns_view_getadb(view);
 		if (adb == NULL) {
 			continue;
 		}

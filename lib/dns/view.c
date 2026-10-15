@@ -998,10 +998,13 @@ bestzonecut_delegdb(dns_view_t *view, const dns_name_t *name, dns_name_t *fname,
 		    dns_delegset_t **delegsetp) {
 	isc_result_t result = DNS_R_NXDOMAIN;
 
-	if (view->deleg != NULL) {
-		result = dns_delegdb_lookup(view->deleg, name, now, options,
-					    fname, dcname, delegsetp);
+	rcu_read_lock();
+	dns_delegdb_t *delegdb = rcu_dereference(view->deleg);
+	if (delegdb != NULL) {
+		result = dns_delegdb_lookup(delegdb, name, now, options, fname,
+					    dcname, delegsetp);
 	}
+	rcu_read_unlock();
 
 	if (result == DNS_R_EXPIRED) {
 		dns_resolver_t *res = NULL;
@@ -2025,19 +2028,66 @@ dns_view_apply(dns_view_t *view, bool stop, isc_result_t *sub,
 	return result;
 }
 
-void
-dns_view_getadb(dns_view_t *view, dns_adb_t **adbp) {
+dns_adb_t *
+dns_view_getadb(dns_view_t *view) {
 	dns_adb_t *adb = NULL;
 
 	REQUIRE(DNS_VIEW_VALID(view));
-	REQUIRE(adbp != NULL && *adbp == NULL);
 
 	rcu_read_lock();
 	adb = rcu_dereference(view->adb);
 	if (adb != NULL) {
-		dns_adb_attach(adb, adbp);
+		dns_adb_ref(adb);
 	}
 	rcu_read_unlock();
+
+	return adb;
+}
+
+dns_delegdb_t *
+dns_view_getdelegdb(dns_view_t *view) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	rcu_read_lock();
+	dns_delegdb_t *delegdb = rcu_dereference(view->deleg);
+	if (delegdb != NULL) {
+		dns_delegdb_ref(delegdb);
+	}
+	rcu_read_unlock();
+
+	return delegdb;
+}
+
+typedef struct reclaim_deleg {
+	isc_mem_t *mctx;
+	dns_delegdb_t *delegdb;
+	struct rcu_head rcu_head;
+} reclaim_deleg_t;
+
+static void
+reclaim_deleg(struct rcu_head *rcu_head) {
+	reclaim_deleg_t *reclaim = caa_container_of(rcu_head, reclaim_deleg_t,
+						    rcu_head);
+	dns_delegdb_detach(&reclaim->delegdb);
+	isc_mem_putanddetach(&reclaim->mctx, reclaim, sizeof(*reclaim));
+}
+
+void
+dns_view_setdelegdb(dns_view_t *view, dns_delegdb_t *delegdb) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	dns_delegdb_ref(delegdb);
+	dns_delegdb_t *olddelegdb = rcu_xchg_pointer(&view->deleg, delegdb);
+	if (olddelegdb == NULL) {
+		return;
+	}
+
+	reclaim_deleg_t *reclaim = isc_mem_get(view->mctx, sizeof(*reclaim));
+	*reclaim = (reclaim_deleg_t){
+		.mctx = isc_mem_ref(view->mctx),
+		.delegdb = olddelegdb,
+	};
+	call_rcu(&reclaim->rcu_head, reclaim_deleg);
 }
 
 void

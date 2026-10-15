@@ -1224,15 +1224,39 @@ dns_view_apply(dns_view_t *view, bool stop, isc_result_t *sub,
  * \li ISC_R_SHUTTINGDOWN if the view is in the process of shutting down.
  */
 
-void
-dns_view_getadb(dns_view_t *view, dns_adb_t **adbp);
+dns_adb_t *
+dns_view_getadb(dns_view_t *view);
 /*%<
- * Get the view's adb if it exist.
+ * Get a reference to the view's ADB, or NULL if the view has none or
+ * is shutting down.  The caller must detach the returned ADB.
  *
  * Requires:
  *
  *\li	'view' is a valid view.
- *\li	'adbp' is non-NULL and '*adbp' is NULL.
+ */
+
+dns_delegdb_t *
+dns_view_getdelegdb(dns_view_t *view);
+/*%<
+ * Get a reference to the view's delegation database, or NULL if the
+ * view has none.  The caller must detach the returned database.
+ *
+ * Requires:
+ *
+ *\li	'view' is a valid view.
+ */
+
+void
+dns_view_setdelegdb(dns_view_t *view, dns_delegdb_t *delegdb);
+/*%<
+ * Make 'delegdb' the view's delegation database, taking a new
+ * reference to it.  The previous database, if any, is released once
+ * all readers have left their RCU read-side critical sections.
+ *
+ * Requires:
+ *
+ *\li	'view' is a valid view.
+ *\li	'delegdb' is a valid delegation database.
  */
 
 void

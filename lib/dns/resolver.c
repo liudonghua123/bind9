@@ -5171,7 +5171,7 @@ fctx__create(dns_resolver_t *res, isc_loop_t *loop, const dns_name_t *name,
 	/*
 	 * Attach to the view's adb, dispatchmgr and cache adb.
 	 */
-	dns_view_getadb(res->view, &fctx->adb);
+	fctx->adb = dns_view_getadb(res->view);
 	if (fctx->adb == NULL) {
 		result = ISC_R_SHUTTINGDOWN;
 		goto cleanup_qmessage;
@@ -6855,7 +6855,7 @@ cache_delegglue6(fetchctx_t *fctx, dns_message_t *message,
 static isc_result_t
 cache_delegns(fetchctx_t *fctx, const dns_name_t *name, dns_rdataset_t *nsset,
 	      dns_message_t *message) {
-	dns_delegdb_t *delegdb = fctx->res->view->deleg;
+	dns_delegdb_t *delegdb = NULL;
 	dns_delegset_t *delegset = NULL;
 	dns_ttl_t ttl = nsset->ttl;
 	size_t labels;
@@ -6864,6 +6864,9 @@ cache_delegns(fetchctx_t *fctx, const dns_name_t *name, dns_rdataset_t *nsset,
 	isc_result_t result;
 
 	FCTXTRACE("cache_delegns");
+
+	delegdb = dns_view_getdelegdb(fctx->res->view);
+	INSIST(delegdb != NULL);
 
 	dns_delegset_allocset(delegdb, &delegset);
 
@@ -6956,6 +6959,7 @@ cache_delegns(fetchctx_t *fctx, const dns_name_t *name, dns_rdataset_t *nsset,
 		result = dns_delegset_insert(delegdb, name, ttl, delegset);
 	}
 	dns_delegset_detach(&delegset);
+	dns_delegdb_detach(&delegdb);
 
 	return result;
 }
