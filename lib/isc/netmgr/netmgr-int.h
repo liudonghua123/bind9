@@ -207,6 +207,8 @@ STATIC_ASSERT(ISC_NETMGR_TCP_RECVBUF_SIZE <= ISC_NETMGR_RECVBUF_SIZE,
 
 typedef struct isc__nm_uvreq isc__nm_uvreq_t;
 
+typedef struct isc__nmsocket_tlsstream isc__nmsocket_tlsstream_t;
+
 /*
  * Single network event loop worker.
  */
@@ -544,32 +546,9 @@ struct isc_nmsocket {
 	isc_nmsocket_t *parent;
 
 	/*% TLS stuff */
-	struct tlsstream {
-		bool server;
-		BIO *bio_in;
-		BIO *bio_out;
-		isc_tls_t *tls;
-		isc_tlsctx_t *ctx;
-		isc_tlsctx_t **listener_tls_ctx; /*%< A context reference per
-						    worker */
-		size_t n_listener_tls_ctx;
-		char *sni_hostname;
-		isc_tlsctx_client_session_cache_t *client_sess_cache;
-		bool client_session_saved;
-		isc_nmsocket_t *tlslistener;
-		isc_nmsocket_t *tlssocket;
-		atomic_bool result_updated;
-		enum {
-			TLS_INIT,
-			TLS_HANDSHAKE,
-			TLS_IO,
-			TLS_CLOSED
-		} state; /*%< The order of these is significant */
-		size_t nsending;
-		bool tcp_nodelay_value;
-		isc_nmsocket_tls_send_req_t *send_req; /*%< Send req to reuse */
-		bool reading;
-	} tlsstream;
+	isc_nmsocket_t *tlssocket;
+	isc_nmsocket_t *tlslistener;
+	isc__nmsocket_tlsstream_t *tlsstream;
 
 #if HAVE_LIBNGHTTP2
 	isc_nmsocket_h2_t *h2;
