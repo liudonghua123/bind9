@@ -297,8 +297,6 @@ qpzone_name_torelative(qpzonedb_t *qpdb, const dns_name_t *name,
 		.magic = DNS_NAME_MAGIC,
 		.ndata = name->ndata,
 		.length = length,
-		.link = ISC_LINK_INITIALIZER,
-		.list = ISC_LIST_INITIALIZER,
 	};
 	return ISC_R_SUCCESS;
 }
