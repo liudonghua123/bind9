@@ -138,6 +138,11 @@ typedef struct dns_db_methods {
 	isc_result_t (*findnsec3node)(dns_db_t *db, const dns_name_t *name,
 				      bool		   create,
 				      dns_dbnode_t **nodep DNS__DB_FLARG);
+	isc_result_t (*find_nsec3)(dns_db_t *db, const dns_name_t *name,
+				   dns_dbversion_t	      *version,
+				   dns_name_t		      *foundname,
+				   dns_rdataset_t	      *rdataset,
+				   dns_rdataset_t *sigrdataset DNS__DB_FLARG);
 	isc_result_t (*setsigningtime)(dns_db_t *db, dns_dbnode_t *node,
 				       dns_rdataset_t *rdataset,
 				       isc_stdtime_t   resign);
@@ -253,7 +258,6 @@ enum {
 	DNS_DBFIND_PENDINGOK = 1 << 2,
 	DNS_DBFIND_ABOVE = 1 << 3,
 	DNS_DBFIND_COVERINGNSEC = 1 << 4,
-	DNS_DBFIND_FORCENSEC3 = 1 << 5,
 	DNS_DBFIND_ADDITIONALOK = 1 << 6,
 	DNS_DBFIND_NOZONECUT = 1 << 7,
 	DNS_DBFIND_HINTOK = 1 << 8,
@@ -815,6 +819,15 @@ dns__db_findnode(dns_db_t *db, const dns_name_t *name, bool create,
  *	implementation used.
  */
 
+#define dns_db_find_nsec3(db, name, version, foundname, rdataset, sigrdataset) \
+	dns__db_find_nsec3(db, DNS_NAME__RO_ARG(name), version, foundname,     \
+			   rdataset, sigrdataset DNS__DB_FILELINE)
+isc_result_t
+dns__db_find_nsec3(dns_db_t *db, const dns_name_t *name,
+		   dns_dbversion_t *version, dns_name_t *foundname,
+		   dns_rdataset_t	      *rdataset,
+		   dns_rdataset_t *sigrdataset DNS__DB_FLARG);
+
 #define dns_db_find(db, name, version, type, options, now, foundname,         \
 		    rdataset, sigrdataset)                                    \
 	dns__db_find(db, DNS_NAME__RO_ARG(name), version, type, options, now, \
@@ -873,10 +886,6 @@ dns__db_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
  *	be found.  Note the returned NSEC needs to be checked to ensure
  *	that it is correct.  This only affects answers returned from the
  *	cache.
- *
- * \li	If the #DNS_DBFIND_FORCENSEC3 option is set, then we are looking
- *	in the NSEC3 tree and not the main tree.  Without this option being
- *	set NSEC3 records will not be found.
  *
  * \li	To respond to a query for SIG records, the caller should create a
  *	rdataset iterator and extract the signatures from each rdataset.

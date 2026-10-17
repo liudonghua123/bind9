@@ -64,6 +64,23 @@ ISC_LOOP_TEST_IMPL(getoriginnode) {
 	isc_loopmgr_shutdown();
 }
 
+/* Cache databases do not provide authoritative NSEC3 proofs. */
+ISC_LOOP_TEST_IMPL(find_nsec3_unsupported) {
+	dns_db_t *db = NULL;
+	dns_fixedname_t ffound;
+	dns_name_t *found = dns_fixedname_initname(&ffound);
+	isc_result_t result;
+
+	result = dns_db_create(isc_g_mctx, CACHEDB_DEFAULT, dns_rootname,
+			       dns_dbtype_cache, dns_rdataclass_in, 0, NULL,
+			       &db);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	result = dns_db_find_nsec3(db, dns_rootname, NULL, found, NULL, NULL);
+	assert_int_equal(result, ISC_R_NOTIMPLEMENTED);
+	dns_db_detach(&db);
+	isc_loopmgr_shutdown();
+}
+
 /* test getservestalettl and setservestalettl */
 ISC_LOOP_TEST_IMPL(getsetservestalettl) {
 	dns_db_t *db = NULL;
@@ -412,6 +429,7 @@ ISC_LOOP_TEST_IMPL(version) {
 }
 
 ISC_TEST_LIST_START
+ISC_TEST_ENTRY_CUSTOM(find_nsec3_unsupported, setup_managers, teardown_managers)
 ISC_TEST_ENTRY_CUSTOM(getoriginnode, setup_managers, teardown_managers)
 ISC_TEST_ENTRY_CUSTOM(getsetservestalettl, setup_managers, teardown_managers)
 ISC_TEST_ENTRY_CUSTOM(dns_dbfind_staleok, setup_managers, teardown_managers)

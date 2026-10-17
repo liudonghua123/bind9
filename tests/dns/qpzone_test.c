@@ -768,6 +768,111 @@ add_record(dns_db_t *db, const char *owner, dns_rdatatype_t rdtype,
 	}
 }
 
+/* Exact hits and covering proofs must use the selected NSEC3 chain. */
+ISC_RUN_TEST_IMPL(find_nsec3) {
+	dns_db_t *db = NULL;
+	dns_dbversion_t *version = NULL;
+	dns_fixedname_t fname, ffound, fexpected;
+	dns_name_t *found = dns_fixedname_initname(&ffound);
+	dns_rdataset_t rdataset, sigrdataset;
+	isc_result_t result;
+	const char *first = "40000000000000000000000000000000.example.org.";
+	const char *last = "80000000000000000000000000000000.example.org.";
+	const char *nsec3 = "1 0 0 - 80000000000000000000000000000000 A";
+	const char *sig = "NSEC3 8 3 300 20300101000000 20200101000000 "
+			  "12345 example.org. AQID";
+	struct {
+		const char *name;
+		const char *owner;
+		isc_result_t result;
+	} cases[] = {
+		{ first, first, ISC_R_SUCCESS },
+		{ last, last, ISC_R_SUCCESS },
+		{ "50000000000000000000000000000000.example.org.", first,
+		  DNS_R_NXDOMAIN },
+		{ "00000000000000000000000000000000.example.org.", last,
+		  DNS_R_NXDOMAIN },
+		{ "v0000000000000000000000000000000.example.org.", last,
+		  DNS_R_NXDOMAIN },
+		{ "60000000000000000000000000000000.example.org.", first,
+		  DNS_R_NXDOMAIN },
+		{ "70000000000000000000000000000000.example.org.", first,
+		  DNS_R_NXDOMAIN },
+	};
+
+	result = dns__qpzone_create(isc_g_mctx, &example_org_name,
+				    dns_dbtype_zone, dns_rdataclass_in, 0, NULL,
+				    NULL, &db);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	add_record(db, "example.org.", dns_rdatatype_dnskey,
+		   "256 3 8 AwEAAQ==");
+	add_record(db, "example.org.", dns_rdatatype_nsec3param, "1 0 0 -");
+	add_record(db, first, dns_rdatatype_nsec3, nsec3);
+	add_record(db, first, dns_rdatatype_rrsig, sig);
+	add_record(db, last, dns_rdatatype_nsec3, nsec3);
+	add_record(db, last, dns_rdatatype_rrsig, sig);
+	add_record(db, cases[5].name, dns_rdatatype_nsec3,
+		   "1 0 1 - 80000000000000000000000000000000 A");
+	add_record(db, cases[5].name, dns_rdatatype_rrsig, sig);
+	/* Ordinary records and wildcards must not affect proof lookup. */
+	add_record(db, cases[2].name, dns_rdatatype_a, "192.0.2.1");
+	add_record(db, "*.example.org.", dns_rdatatype_a, "192.0.2.2");
+	dns_db_currentversion(db, &version);
+	assert_true(dns_db_issecure(db));
+	dns_rdataset_init(&rdataset);
+	dns_rdataset_init(&sigrdataset);
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		dns_test_namefromstring(cases[i].name, &fname);
+		dns_test_namefromstring(cases[i].owner, &fexpected);
+		/* Exercise both optional outputs independently. */
+		for (unsigned int outputs = 0; outputs < 4; outputs++) {
+			found->attributes.wildcard = true;
+			result = dns_db_find_nsec3(
+				db, &fname, version, found,
+				(outputs & 1) != 0 ? &rdataset : NULL,
+				(outputs & 2) != 0 ? &sigrdataset : NULL);
+			assert_int_equal(result, cases[i].result);
+			assert_false(found->attributes.wildcard);
+			assert_true(dns_name_equal(
+				found, dns_fixedname_name(&fexpected)));
+			if ((outputs & 1) != 0) {
+				assert_int_equal(rdataset.type,
+						 dns_rdatatype_nsec3);
+				dns_rdataset_disassociate(&rdataset);
+			}
+			if ((outputs & 2) != 0) {
+				assert_int_equal(sigrdataset.covers,
+						 dns_rdatatype_nsec3);
+				dns_rdataset_disassociate(&sigrdataset);
+			}
+		}
+	}
+
+	/* A node added later is invisible to a held version. */
+	add_record(db, cases[2].name, dns_rdatatype_nsec3, nsec3);
+	dns_test_namefromstring(cases[2].name, &fname);
+	result = dns_db_find_nsec3(db, &fname, version, found, NULL, NULL);
+	assert_int_equal(result, DNS_R_NXDOMAIN);
+	dns_test_namefromstring(first, &fexpected);
+	assert_true(dns_name_equal(found, dns_fixedname_name(&fexpected)));
+	dns_db_closeversion(db, &version, false);
+	/* Exact matches retain their behavior with a missing signature. */
+	result = dns_db_find_nsec3(db, &fname, NULL, found, &rdataset,
+				   &sigrdataset);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_true(dns_rdataset_isassociated(&rdataset));
+	assert_false(dns_rdataset_isassociated(&sigrdataset));
+	dns_rdataset_disassociate(&rdataset);
+	/* A covering proof in a secure zone requires the signature. */
+	dns_test_namefromstring(cases[5].name, &fname);
+	result = dns_db_find_nsec3(db, &fname, NULL, found, NULL, NULL);
+	assert_int_equal(result, DNS_R_BADDB);
+	dns_test_namefromstring("outside.example.", &fname);
+	result = dns_db_find_nsec3(db, &fname, NULL, found, NULL, NULL);
+	assert_int_equal(result, ISC_R_NOTFOUND);
+	dns_db_detach(&db);
+}
+
 /*
  * Lookup outputs must own headers independently of the node.  Exercise NULL
  * outputs and ANY, then unlink both headers while matches still refer to them.
@@ -1077,6 +1182,7 @@ ISC_TEST_ENTRY(unscheduled_resign)
 ISC_TEST_ENTRY(diffop_add_sub)
 ISC_TEST_ENTRY(wildcard_foundname)
 ISC_TEST_ENTRY(wildcard_delegation_foundname)
+ISC_TEST_ENTRY(find_nsec3)
 ISC_TEST_ENTRY(match_header_lifetime)
 ISC_TEST_ENTRY(nodes_outside_zone)
 ISC_TEST_ENTRY(diffop_addresign)

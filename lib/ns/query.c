@@ -4229,7 +4229,6 @@ query_findclosestnsec3(dns_name_t *qname, dns_db_t *db,
 	size_t salt_length;
 	uint16_t iterations;
 	isc_result_t result;
-	unsigned int dboptions;
 	dns_fixedname_t fixed;
 	dns_hash_t hash;
 	dns_name_t name;
@@ -4237,8 +4236,6 @@ query_findclosestnsec3(dns_name_t *qname, dns_db_t *db,
 	dns_rdata_nsec3_t nsec3;
 	dns_rdata_t rdata = DNS_RDATA_INIT;
 	bool optout;
-	dns_clientinfomethods_t cm;
-	dns_clientinfo_t ci;
 
 	salt_length = sizeof(salt);
 	result = dns_db_getnsec3parameters(db, version, &hash, NULL,
@@ -4250,8 +4247,6 @@ query_findclosestnsec3(dns_name_t *qname, dns_db_t *db,
 	dns_name_init(&name);
 	dns_name_clone(qname, &name);
 	labels = dns_name_countlabels(&name);
-	dns_clientinfomethods_init(&cm, ns_client_sourceip);
-	dns_clientinfo_init(&ci, client, NULL);
 
 	/*
 	 * Map unknown algorithm to known value.
@@ -4269,10 +4264,8 @@ again:
 		return;
 	}
 
-	dboptions = client->query.dboptions | DNS_DBFIND_FORCENSEC3;
-	result = dns_db_findext(db, &fixed, version, dns_rdatatype_nsec3,
-				dboptions, client->inner.now, fname, &cm, &ci,
-				rdataset, sigrdataset);
+	result = dns_db_find_nsec3(db, &fixed, version, fname, rdataset,
+				   sigrdataset);
 
 	if (result == DNS_R_NXDOMAIN) {
 		if (!dns_rdataset_isassociated(rdataset)) {

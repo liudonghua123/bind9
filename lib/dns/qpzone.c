@@ -2878,13 +2878,6 @@ qpznode_find_rrset(qpznode_t *node, qpz_version_t *version,
 		}
 	}
 
-	/* Ignore the whole candidate, including its signature, on a mismatch. */
-	if (typepair == DNS_TYPEPAIR(dns_rdatatype_nsec3) && found != NULL &&
-	    !matchparams(found, version))
-	{
-		return QPZ_MATCH_INIT;
-	}
-
 	if (found != NULL && (foundsig != NULL || !require_sig)) {
 		return qpz_match_bind(ISC_R_SUCCESS, node, found, foundsig);
 	}
@@ -3084,8 +3077,8 @@ wildcard_blocked(qpz_search_t *search, const dns_name_t *qname,
 }
 
 static isc_result_t
-find_wildcard(qpz_search_t *search, qpznode_t **nodep, const dns_name_t *qname,
-	      dns_namespace_t nspace) {
+find_wildcard(qpz_search_t *search, qpznode_t **nodep,
+	      const dns_name_t *qname) {
 	isc_result_t result = ISC_R_NOTFOUND;
 
 	/*
@@ -3135,9 +3128,9 @@ find_wildcard(qpz_search_t *search, qpznode_t **nodep, const dns_name_t *qname,
 				break;
 			}
 
-			result = dns_qp_lookup(&search->qpr, wname, nspace,
-					       &wit, NULL, (void **)&wnode,
-					       NULL);
+			result = dns_qp_lookup(&search->qpr, wname,
+					       DNS_DBNAMESPACE_NORMAL, &wit,
+					       NULL, (void **)&wnode, NULL);
 			if (result == ISC_R_SUCCESS) {
 				/*
 				 * We have found the wildcard node.  If it
@@ -3361,11 +3354,12 @@ cleanup:
 }
 
 static isc_result_t
-wrap_nsec3(qpz_search_t *search, qpznode_t **nodep) {
-	dns_qpiter_init(&search->qpr, &search->iter);
+wrap_nsec3(qpzonedb_t *qpdb, dns_qpread_t *qpr, dns_qpiter_t *iter,
+	   qpznode_t **nodep) {
+	dns_qpiter_init(qpr, iter);
 	while (true) {
-		isc_result_t result = dns_qpiter_prev(&search->iter,
-						      (void **)nodep, NULL);
+		isc_result_t result = dns_qpiter_prev(iter, (void **)nodep,
+						      NULL);
 		if (result != ISC_R_SUCCESS) {
 			return result;
 		}
@@ -3374,8 +3368,7 @@ wrap_nsec3(qpz_search_t *search, qpznode_t **nodep) {
 			return ISC_R_NOMORE;
 		}
 
-		if (dns_name_issubdomain(&(*nodep)->name,
-					 &search->qpdb->common.origin))
+		if (dns_name_issubdomain(&(*nodep)->name, &qpdb->common.origin))
 		{
 			return ISC_R_SUCCESS;
 		}
@@ -3383,73 +3376,104 @@ wrap_nsec3(qpz_search_t *search, qpznode_t **nodep) {
 	UNREACHABLE();
 }
 
-/*
- * Find the NSEC3 which is at or before the name being sought.
- */
-static qpz_match_t
-qpz_search_closest_nsec3(qpz_search_t *search, bool is_secure_zone) {
-	qpznode_t *node = NULL, *prevnode = NULL;
-	bool wraps = true;
+static isc_result_t
+qpzone_find_nsec3(dns_db_t *db, const dns_name_t *name,
+		  dns_dbversion_t *dbversion, dns_name_t *foundname,
+		  dns_rdataset_t *rdataset,
+		  dns_rdataset_t *sigrdataset DNS__DB_FLARG) {
+	qpzonedb_t *qpdb = (qpzonedb_t *)db;
+	qpz_version_t *version = (qpz_version_t *)dbversion;
+	qpznode_t *node = NULL;
+	dns_qpread_t qpr = {};
+	dns_qpiter_t iter;
 	isc_result_t result;
-	qpz_match_t match = QPZ_MATCH_INIT;
-	dns_typepair_t typepair = DNS_TYPEPAIR(dns_rdatatype_nsec3);
+	bool close_version = false, wraps = true;
 
-	result = dns_qpiter_current(&search->iter, (void **)&node, NULL);
-	if (result != ISC_R_SUCCESS) {
-		match.result = result;
-		return match;
+	REQUIRE(VALID_QPZONE(qpdb));
+	INSIST(version == NULL || version->qpdb == qpdb);
+
+	if (!dns_name_issubdomain(name, &qpdb->common.origin)) {
+		return ISC_R_NOTFOUND;
+	}
+	if (version == NULL) {
+		currentversion(db, (dns_dbversion_t **)&version);
+		close_version = true;
 	}
 
-again:
+	dns_qpmulti_query(qpdb->tree, &qpr);
+	result = dns_qp_lookup(&qpr, name, DNS_DBNAMESPACE_NSEC3, &iter, NULL,
+			       NULL, NULL);
+	if (result != ISC_R_SUCCESS && result != DNS_R_PARTIALMATCH) {
+		goto cleanup;
+	}
+	bool exact = result == ISC_R_SUCCESS;
+	bool secure = version->secure != QPZ_SECURITY_INSECURE;
+	CHECK(dns_qpiter_current(&iter, (void **)&node, NULL));
+
+	/* The iterator already points at the exact match or predecessor. */
 	for (;;) {
+		dns_vecheader_t *found = NULL, *foundsig = NULL;
 		isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
 		isc_rwlock_t *nlock = qpzone_get_lock(node);
-		qpz_match_t proof = QPZ_MATCH_INIT;
 
 		NODE_RDLOCK(nlock, &nlocktype);
-		proof = qpznode_find_rrset(node, search->version, typepair,
-					   is_secure_zone);
+		ISC_SLIST_FOREACH(top, node->next_type, next_type) {
+			switch (top->typepair) {
+			case DNS_TYPEPAIR(dns_rdatatype_nsec3):
+				found = first_existing_header(top,
+							      version->serial);
+				break;
+			case DNS_SIGTYPEPAIR(dns_rdatatype_nsec3):
+				foundsig = first_existing_header(
+					top, version->serial);
+				break;
+			default:
+				break;
+			}
+			if (found != NULL && foundsig != NULL) {
+				break;
+			}
+		}
+
+		/* Ignore both the record and its signature on a mismatch. */
+		if (found != NULL && !matchparams(found, version)) {
+			found = foundsig = NULL;
+		}
+		if (found != NULL && (foundsig != NULL || exact || !secure)) {
+			dns_name_copy(&node->name, foundname);
+			foundname->attributes.wildcard = false;
+			bindrdataset(qpdb, found, rdataset);
+			if (foundsig != NULL) {
+				bindrdataset(qpdb, foundsig, sigrdataset);
+			}
+			NODE_UNLOCK(nlock, &nlocktype);
+			CLEANUP(exact ? ISC_R_SUCCESS : DNS_R_NXDOMAIN);
+		}
+		bool incomplete = found != NULL || foundsig != NULL;
 		NODE_UNLOCK(nlock, &nlocktype);
-
-		if (qpz_match_found(&proof)) {
-			return proof;
-		} else if (proof.result != ISC_R_NOTFOUND) {
-			match.result = proof.result;
-			return match;
+		if (incomplete) {
+			CLEANUP(DNS_R_BADDB);
 		}
 
-		result = prev_in_zone(&search->iter, search->qpdb->nsec3_origin,
-				      &prevnode);
-		if (result != ISC_R_SUCCESS) {
-			break;
-		}
-		node = prevnode;
-		prevnode = NULL;
-	}
-
-	if (result == ISC_R_NOMORE && wraps) {
-		/*
-		 * Start over from the last node of the zone in the NSEC3
-		 * namespace, skipping any nodes that sort after it.
-		 */
-		result = wrap_nsec3(search, &node);
-		if (result == ISC_R_SUCCESS) {
+		exact = false;
+		result = prev_in_zone(&iter, qpdb->nsec3_origin, &node);
+		if (result == ISC_R_NOMORE && wraps) {
+			result = wrap_nsec3(qpdb, &qpr, &iter, &node);
 			wraps = false;
-			goto again;
 		}
+		if (result == ISC_R_NOMORE) {
+			CLEANUP(DNS_R_BADDB);
+		}
+		CHECK(result);
 	}
 
-	/*
-	 * If the result is ISC_R_NOMORE, then we got to the beginning of
-	 * the database and didn't find a NSEC3 record.  This shouldn't
-	 * happen.
-	 */
-	if (result == ISC_R_NOMORE) {
-		result = DNS_R_BADDB;
+cleanup:
+	dns_qpread_destroy(qpdb->tree, &qpr);
+	if (close_version) {
+		closeversion(db, (dns_dbversion_t **)&version,
+			     false DNS__DB_FLARG_PASS);
 	}
-
-	match.result = result;
-	return match;
+	return result;
 }
 
 static qpz_match_t
@@ -3548,7 +3572,7 @@ qpz_search_init(qpz_search_t *search, qpzonedb_t *db, qpz_version_t *version,
 
 static qpz_match_t
 qpznode_find_answer(qpznode_t *node, qpz_version_t *version,
-		    dns_rdatatype_t type, bool force_nsec3) {
+		    dns_rdatatype_t type) {
 	qpz_match_t match = QPZ_MATCH_INIT;
 	dns_vecheader_t *answer = NULL, *answersig = NULL;
 	dns_vecheader_t *cname = NULL, *cnamesig = NULL;
@@ -3562,16 +3586,6 @@ qpznode_find_answer(qpznode_t *node, qpz_version_t *version,
 			dns_vecheader_t *header = first_existing_header(
 				top, version->serial);
 			if (header == NULL) {
-				continue;
-			}
-
-			/*
-			 * If the NSEC3 record doesn't match the chain we are
-			 * using, behave as if it isn't here.
-			 */
-			if (top->typepair == DNS_TYPEPAIR(dns_rdatatype_nsec3) &&
-			    !matchparams(header, version))
-			{
 				continue;
 			}
 
@@ -3600,20 +3614,18 @@ qpznode_find_answer(qpznode_t *node, qpz_version_t *version,
 		{
 			cnamesig = first_existing_header(top, version->serial);
 			match.active = match.active || (cnamesig != NULL);
-		} else if (!force_nsec3 &&
-			   top->typepair == DNS_TYPEPAIR(dns_rdatatype_nsec) &&
+		} else if (top->typepair == DNS_TYPEPAIR(dns_rdatatype_nsec) &&
 			   version->secure == QPZ_SECURITY_NSEC)
 		{
 			nsecheader = first_existing_header(top, version->serial);
 			match.active = match.active || (nsecheader != NULL);
-		} else if (!force_nsec3 &&
-			   top->typepair ==
+		} else if (top->typepair ==
 				   DNS_SIGTYPEPAIR(dns_rdatatype_nsec) &&
 			   version->secure == QPZ_SECURITY_NSEC)
 		{
 			nsecsig = first_existing_header(top, version->serial);
 			match.active = match.active || (nsecsig != NULL);
-		} else if (!force_nsec3) {
+		} else {
 			match.active = match.active ||
 				       first_existing_header(top,
 							     version->serial) !=
@@ -3627,7 +3639,7 @@ qpznode_find_answer(qpznode_t *node, qpz_version_t *version,
 	if (cname != NULL) {
 		return qpz_match_bind(DNS_R_CNAME, node, cname, cnamesig);
 	}
-	if (match.active && !force_nsec3) {
+	if (match.active) {
 		if (version->secure == QPZ_SECURITY_NSEC &&
 		    (nsecheader == NULL || nsecsig == NULL))
 		{
@@ -3710,7 +3722,6 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	bool exact_node_inactive = false;
 	bool wildcard_possible = false;
 	bool wild = false;
-	bool nsec3 = false;
 	qpz_match_t selected_match = QPZ_MATCH_INIT;
 	qpz_match_t zonecut_match = QPZ_MATCH_INIT;
 	bool active;
@@ -3730,35 +3741,21 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		close_version = true;
 	}
 
-	dns_namespace_t nspace;
 	qpz_search_t search;
 	qpz_search_init(&search, (qpzonedb_t *)db, (qpz_version_t *)version,
 			options);
 
 	bool glueok = (options & DNS_DBFIND_GLUEOK) != 0;
-	bool is_secure_zone = search.version->secure != QPZ_SECURITY_INSECURE;
 	bool zone_uses_nsec = search.version->secure == QPZ_SECURITY_NSEC;
-	if ((options & DNS_DBFIND_FORCENSEC3) != 0) {
-		/*
-		 * NSEC3 and RRSIG(NSEC3) rdatasets are stored only in the
-		 * NSEC3 namespace. Without FORCENSEC3, NSEC3 records are not
-		 * visible to this lookup.
-		 */
-		nsec3 = true;
-		nspace = DNS_DBNAMESPACE_NSEC3;
-	} else {
-		nspace = DNS_DBNAMESPACE_NORMAL;
-	}
 	dns_qpmulti_query(qpdb->tree, &search.qpr);
 
 	/*
 	 * Search down from the root of the tree.
 	 */
-	lookup_result = dns_qp_lookup(&search.qpr, name, nspace, &search.iter,
-				      &search.chain, (void **)&node, NULL);
-	if (!qpz_search_setbase(&search,
-				nsec3 ? qpdb->nsec3_origin : qpdb->origin))
-	{
+	lookup_result = dns_qp_lookup(&search.qpr, name, DNS_DBNAMESPACE_NORMAL,
+				      &search.iter, &search.chain,
+				      (void **)&node, NULL);
+	if (!qpz_search_setbase(&search, qpdb->origin)) {
 		/* The name is not in the zone. */
 		CLEANUP(ISC_R_NOTFOUND);
 	}
@@ -3801,8 +3798,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 
 		nlock = qpzone_get_lock(node);
 		NODE_RDLOCK(nlock, &nlocktype);
-		exact_match = qpznode_find_answer(node, search.version, type,
-						  nsec3);
+		exact_match = qpznode_find_answer(node, search.version, type);
 		exact_node_inactive = !exact_match.active;
 		bool exact_nsec_found = dns_rdatatype_isnsec(type) &&
 					exact_match.result == ISC_R_SUCCESS;
@@ -3844,7 +3840,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		 * has a wildcard.  For each such level, we must see if there's
 		 * a matching wildcard active in the current version.
 		 */
-		result = find_wildcard(&search, &node, name, nspace);
+		result = find_wildcard(&search, &node, name);
 		if (result == ISC_R_SUCCESS) {
 			qpz_match_t wild_match;
 			qpz_match_t wild_zonecut = QPZ_MATCH_INIT;
@@ -3852,7 +3848,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 			nlock = qpzone_get_lock(node);
 			NODE_RDLOCK(nlock, &nlocktype);
 			wild_match = qpznode_find_answer(node, search.version,
-							   type, nsec3);
+							 type);
 			bool wild_nsec_found = dns_rdatatype_isnsec(type) &&
 					       wild_match.result ==
 						       ISC_R_SUCCESS;
@@ -3886,10 +3882,9 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	}
 
 	active = false;
-	if (!nsec3 && !wild) {
+	if (!wild) {
 		/*
-		 * The NSEC3 tree won't have empty nodes, so it isn't necessary
-		 * to check for them. If a wildcard matched, activeempty()
+		 * If a wildcard matched, activeempty()
 		 * for the original QNAME is not relevant to the result.
 		 */
 		dns_qpiter_t iter = search.iter;
@@ -3900,17 +3895,12 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	 * If we're here, then the name does not exist or a matching wildcard
 	 * needs the closest-NSEC negative proof.
 	 */
-	bool nsec3_lookup = nsec3 && !wild;
 	isc_result_t negative_result = wild	? DNS_R_EMPTYWILD
 				       : active ? DNS_R_EMPTYNAME
 						: DNS_R_NXDOMAIN;
 
-	if (nsec3_lookup || zone_uses_nsec) {
-		qpz_match_t nsec_match =
-			nsec3_lookup
-				? qpz_search_closest_nsec3(
-					  &search, is_secure_zone)
-				: qpz_search_closest_nsec(&search);
+	if (zone_uses_nsec) {
+		qpz_match_t nsec_match = qpz_search_closest_nsec(&search);
 
 		if (nsec_match.result == ISC_R_SUCCESS) {
 			INSIST(qpz_match_found(&nsec_match));
@@ -5652,6 +5642,7 @@ static dns_dbmethods_t qpdb_zonemethods = {
 	.closeversion = closeversion,
 	.findnode = qpzone_findnode,
 	.find = qpzone_find,
+	.find_nsec3 = qpzone_find_nsec3,
 	.createiterator = qpzone_createiterator,
 	.findrdataset = qpzone_findrdataset,
 	.allrdatasets = qpzone_allrdatasets,

@@ -508,6 +508,27 @@ dns__db_findnsec3node(dns_db_t *db, const dns_name_t *name, bool create,
 }
 
 isc_result_t
+dns__db_find_nsec3(dns_db_t *db, const dns_name_t *name,
+		   dns_dbversion_t *version, dns_name_t *foundname,
+		   dns_rdataset_t *rdataset,
+		   dns_rdataset_t *sigrdataset DNS__DB_FLARG) {
+	REQUIRE(DNS_DB_VALID(db));
+	REQUIRE(dns_name_hasbuffer(foundname));
+	REQUIRE(rdataset == NULL || (DNS_RDATASET_VALID(rdataset) &&
+				     !dns_rdataset_isassociated(rdataset)));
+	REQUIRE(sigrdataset == NULL ||
+		(DNS_RDATASET_VALID(sigrdataset) &&
+		 !dns_rdataset_isassociated(sigrdataset)));
+
+	if (db->methods->find_nsec3 != NULL) {
+		return (db->methods->find_nsec3)(
+			db, name, version, foundname, rdataset,
+			sigrdataset DNS__DB_FLARG_PASS);
+	}
+	return ISC_R_NOTIMPLEMENTED;
+}
+
+isc_result_t
 dns__db_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	     dns_rdatatype_t type, unsigned int options, isc_stdtime_t now,
 	     dns_name_t *foundname, dns_clientinfomethods_t *methods,
