@@ -598,6 +598,30 @@ ISC_RUN_TEST_IMPL(wildcard_foundname) {
 }
 
 ISC_RUN_TEST_IMPL(wildcard_delegation_foundname) {
+	const struct {
+		dns_rdatatype_t type;
+		unsigned int options;
+		isc_result_t expected;
+	} cases[] = {
+		{ .type = dns_rdatatype_a,
+		  .options = 0,
+		  .expected = DNS_R_DELEGATION },
+		{ .type = dns_rdatatype_a,
+		  .options = DNS_DBFIND_GLUEOK,
+		  .expected = DNS_R_DELEGATION },
+		{ .type = dns_rdatatype_ns,
+		  .options = 0,
+		  .expected = DNS_R_DELEGATION },
+		{ .type = dns_rdatatype_ns,
+		  .options = DNS_DBFIND_GLUEOK,
+		  .expected = DNS_R_GLUE },
+		{ .type = dns_rdatatype_any,
+		  .options = 0,
+		  .expected = DNS_R_DELEGATION },
+		{ .type = dns_rdatatype_any,
+		  .options = DNS_DBFIND_GLUEOK,
+		  .expected = DNS_R_ZONECUT },
+	};
 	isc_result_t result;
 	dns_db_t *db = NULL;
 	dns_dbversion_t *version = NULL;
@@ -634,14 +658,22 @@ ISC_RUN_TEST_IMPL(wildcard_delegation_foundname) {
 
 	dns_rdataset_init(&rdataset);
 	dns_db_currentversion(db, &version);
-	result = dns_db_find(db, qname, version, dns_rdatatype_a, 0, 0, found,
-			     &rdataset, NULL);
-	assert_int_equal(result, DNS_R_DELEGATION);
-	assert_true(dns_name_equal(found, wild));
-	assert_true(found->attributes.wildcard);
-	assert_true(dns_rdataset_isassociated(&rdataset));
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		result = dns_db_find(db, qname, version, cases[i].type,
+				     cases[i].options, 0, found, &rdataset,
+				     NULL);
+		assert_int_equal(result, cases[i].expected);
+		assert_true(dns_name_equal(found, wild));
+		assert_true(found->attributes.wildcard);
+		if (result == DNS_R_ZONECUT) {
+			assert_false(dns_rdataset_isassociated(&rdataset));
+		} else {
+			assert_true(dns_rdataset_isassociated(&rdataset));
+			assert_int_equal(rdataset.type, dns_rdatatype_ns);
+			dns_rdataset_disassociate(&rdataset);
+		}
+	}
 
-	dns_rdataset_disassociate(&rdataset);
 	dns_db_closeversion(db, &version, false);
 	dns_db_detach(&db);
 	assert_null(db);

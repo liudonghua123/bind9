@@ -2915,6 +2915,28 @@ qpz_match_coalesce(qpz_match_t *primary, qpz_match_t *fallback) {
 }
 
 static qpz_match_t
+exact_or_zonecut(qpz_match_t *answer, qpz_match_t *zonecut,
+		 dns_rdatatype_t type, bool glueok) {
+	qpz_match_t selected;
+	bool exact_wins_zonecut = answer->result == ISC_R_SUCCESS && glueok;
+
+	if (exact_wins_zonecut) {
+		if (qpz_match_found(zonecut)) {
+			answer->result = DNS_R_GLUE;
+			if (zonecut->node == answer->node &&
+			    type == dns_rdatatype_any)
+			{
+				answer->result = DNS_R_ZONECUT;
+			}
+		}
+		selected = qpz_match_coalesce(answer, zonecut);
+	} else {
+		selected = qpz_match_coalesce(zonecut, answer);
+	}
+	return selected;
+}
+
+static qpz_match_t
 qpz_match_move(qpz_match_t *match) {
 	qpz_match_t selected = *match;
 
@@ -3790,24 +3812,8 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		}
 		NODE_UNLOCK(nlock, &nlocktype);
 
-		bool exact_wins_zonecut = exact_match.result == ISC_R_SUCCESS &&
-					   glueok;
-
-		if (exact_wins_zonecut) {
-			if (qpz_match_found(&zonecut_match)) {
-				exact_match.result = DNS_R_GLUE;
-				if (zonecut_match.node == exact_match.node &&
-				    type == dns_rdatatype_any)
-				{
-					exact_match.result = DNS_R_ZONECUT;
-				}
-			}
-			selected_match = qpz_match_coalesce(
-				&exact_match, &zonecut_match);
-		} else {
-			selected_match = qpz_match_coalesce(
-				&zonecut_match, &exact_match);
-		}
+		selected_match = exact_or_zonecut(&exact_match, &zonecut_match,
+						  type, glueok);
 	} else {
 		selected_match = qpz_match_move(&zonecut_match);
 	}
@@ -3841,11 +3847,21 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 		result = find_wildcard(&search, &node, name, nspace);
 		if (result == ISC_R_SUCCESS) {
 			qpz_match_t wild_match;
+			qpz_match_t wild_zonecut = QPZ_MATCH_INIT;
 
 			nlock = qpzone_get_lock(node);
 			NODE_RDLOCK(nlock, &nlocktype);
 			wild_match = qpznode_find_answer(node, search.version,
 							   type, nsec3);
+			bool wild_nsec_found = dns_rdatatype_isnsec(type) &&
+					       wild_match.result ==
+						       ISC_R_SUCCESS;
+			if (!wild_nsec_found) {
+				wild_zonecut = qpznode_find_zonecut(
+					node, search.version, type, true);
+			}
+			wild_match = exact_or_zonecut(
+				&wild_match, &wild_zonecut, type, glueok);
 			if (!zone_uses_nsec && !qpz_match_found(&wild_match)) {
 				wild_match = qpz_match_bind(DNS_R_NXRRSET, node,
 							    NULL, NULL);
