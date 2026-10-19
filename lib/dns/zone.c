@@ -9976,13 +9976,55 @@ zone_inline_sync_step(dns_zone_t *zone) {
 	}
 }
 
+/*
+ * The maintenance that opens a write version of the zone database: key
+ * maintenance, then whichever of the NSEC3 chain, signing and re-signing
+ * work is due.  One quantum of it; the work reschedules itself.
+ */
+static void
+zone_dnssec_maintenance(dns_zone_t *zone, isc_time_t now) {
+	bool sign = false, resign = false, chain = false, rekey = false;
+
+	switch (zone->type) {
+	case dns_zone_primary:
+	case dns_zone_redirect:
+	case dns_zone_secondary:
+		LOCK_ZONE(zone);
+		sign = time_greater_equal(now, zone->signingtime);
+		resign = time_greater_equal(now, zone->resigntime);
+		chain = time_greater_equal(now, zone->nsec3chaintime);
+		rekey = zone->type == dns_zone_primary &&
+			time_greater_equal(now, zone->refreshkeytime);
+		UNLOCK_ZONE(zone);
+		break;
+
+	default:
+		return;
+	}
+
+	if (rekey) {
+		zone_rekey(zone);
+	}
+
+	/*
+	 * Do the DNSSEC work that was due before key maintenance.
+	 */
+	if (chain) {
+		zone_nsec3chain(zone);
+	} else if (sign) {
+		zone_sign(zone);
+	} else if (resign) {
+		zone_resigninc(zone);
+	}
+}
+
 static void
 zone_maintenance(dns_zone_t *zone) {
 	isc_time_t now;
 	isc_result_t result;
 	bool load_pending, exiting, dumping, viewok = false, notify;
-	bool refreshkeys, rekey, update_busy;
-	bool sign = false, resign = false, chain = false, warn_expire = false;
+	bool refreshkeys, update_busy;
+	bool warn_expire = false;
 
 	REQUIRE(DNS_ZONE_VALID(zone));
 	ENTER;
@@ -10164,27 +10206,10 @@ zone_maintenance(dns_zone_t *zone) {
 	}
 	UNLOCK_ZONE(zone);
 
-	switch (zone->type) {
-	case dns_zone_primary:
-	case dns_zone_redirect:
-	case dns_zone_secondary:
-		LOCK_ZONE(zone);
-		sign = time_greater_equal(now, zone->signingtime);
-		resign = time_greater_equal(now, zone->resigntime);
-		chain = time_greater_equal(now, zone->nsec3chaintime);
-		warn_expire = time_greater_equal(now, zone->keywarntime);
-		UNLOCK_ZONE(zone);
-		break;
-
-	default:
-		break;
-	}
-
 	/*
 	 * Do we need to refresh keys?
 	 */
-	switch (zone->type) {
-	case dns_zone_key:
+	if (zone->type == dns_zone_key) {
 		LOCK_ZONE(zone);
 		refreshkeys = isc_time_compare(&now, &zone->refreshkeytime) >=
 				      0 &&
@@ -10194,16 +10219,15 @@ zone_maintenance(dns_zone_t *zone) {
 		if (refreshkeys) {
 			zone_refreshkeys(zone);
 		}
-		break;
-	case dns_zone_primary:
-		LOCK_ZONE(zone);
-		rekey = time_greater_equal(now, zone->refreshkeytime);
-		UNLOCK_ZONE(zone);
-		if (rekey && !update_busy) {
-			zone_rekey(zone);
-		}
-	default:
-		break;
+	}
+
+	/*
+	 * Key maintenance and DNSSEC work open a write version, so they
+	 * wait while a batch of updates is in flight; the update writer
+	 * runs them between batches (see update_idle()).
+	 */
+	if (!update_busy) {
+		zone_dnssec_maintenance(zone, now);
 	}
 
 	switch (zone->type) {
@@ -10211,21 +10235,11 @@ zone_maintenance(dns_zone_t *zone) {
 	case dns_zone_redirect:
 	case dns_zone_secondary:
 		/*
-		 * Do the DNSSEC work that was due before key maintenance.
-		 */
-		if (update_busy) {
-			/* Deferred until the update writer is idle. */
-		} else if (chain) {
-			zone_nsec3chain(zone);
-		} else if (sign) {
-			zone_sign(zone);
-		} else if (resign) {
-			zone_resigninc(zone);
-		}
-
-		/*
 		 * Do we need to issue a key expiry warning?
 		 */
+		LOCK_ZONE(zone);
+		warn_expire = time_greater_equal(now, zone->keywarntime);
+		UNLOCK_ZONE(zone);
 		if (warn_expire) {
 			set_key_expiry_warning(zone, zone->key_expiry,
 					       isc_time_seconds(&now));
@@ -10459,11 +10473,30 @@ update_idle(dns_zone_t *zone) {
 	dns_zone_t *secure = NULL;
 	bool flush;
 
+	bool maintain;
+
 	update_compact_deferred(zone);
 
 	LOCK_ZONE(zone);
 	flush = zone->update_flushpending;
 	zone->update_flushpending = false;
+	maintain = !DNS_ZONE_FLAG(zone, DNS_ZONEFLG_EXITING) &&
+		   !DNS_ZONE_FLAG(zone, DNS_ZONEFLG_LOADPENDING) &&
+		   zone->view != NULL && !zone_inline_sync_pending(zone);
+	UNLOCK_ZONE(zone);
+
+	if (maintain) {
+		/*
+		 * The maintenance that zone_maintenance() skipped while the
+		 * batch was in flight.  Under steady load the timer would
+		 * never find the writer idle, so run one quantum of it here,
+		 * before the next batch starts.
+		 */
+		zone_process_maintenance_request(zone);
+		zone_dnssec_maintenance(zone, now);
+	}
+
+	LOCK_ZONE(zone);
 	dns__zone_settimer(zone, now);
 	UNLOCK_ZONE(zone);
 
