@@ -208,6 +208,7 @@ STATIC_ASSERT(ISC_NETMGR_TCP_RECVBUF_SIZE <= ISC_NETMGR_RECVBUF_SIZE,
 typedef struct isc__nm_uvreq isc__nm_uvreq_t;
 
 typedef struct isc__nmsocket_tlsstream isc__nmsocket_tlsstream_t;
+typedef struct isc__nmsocket_streamdns isc__nmsocket_streamdns_t;
 
 /*
  * Single network event loop worker.
@@ -555,14 +556,9 @@ struct isc_nmsocket {
 #endif /* HAVE_LIBNGHTTP2 */
 
 	struct {
-		isc_dnsstream_assembler_t *input;
-		bool reading;
+		isc__nmsocket_streamdns_t *inner;
 		isc_nmsocket_t *listener;
-		isc_nmsocket_t *sock;
-		size_t nsending;
-		void *send_req;
-		bool dot_alpn_negotiated;
-		const char *tls_verify_error;
+		isc_nmsocket_t *socket;
 	} streamdns;
 
 	isc__nmsocket_proxy_t *proxy;

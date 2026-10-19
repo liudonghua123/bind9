@@ -70,6 +70,15 @@ typedef struct streamdns_send_req {
 	isc_nmhandle_t *dnshandle; /* Stream DNS socket handle */
 } streamdns_send_req_t;
 
+struct isc__nmsocket_streamdns {
+	isc_dnsstream_assembler_t *input;
+	size_t nsending;
+	void *send_req;
+	const char *tls_verify_error;
+	bool reading;
+	bool dot_alpn_negotiated;
+};
+
 static streamdns_send_req_t *
 streamdns_get_send_req(isc_nmsocket_t *sock, isc_mem_t *mctx,
 		       isc__nm_uvreq_t *req);
@@ -99,8 +108,8 @@ async_streamdns_resume_processing(void *arg);
 
 static void
 streamdns_resumeread(isc_nmsocket_t *sock, isc_nmhandle_t *transphandle) {
-	if (!sock->streamdns.reading) {
-		sock->streamdns.reading = true;
+	if (!sock->streamdns.inner->reading) {
+		sock->streamdns.inner->reading = true;
 		isc_nm_read(transphandle, streamdns_readcb, (void *)sock);
 	}
 }
@@ -119,8 +128,8 @@ streamdns_readmore(isc_nmsocket_t *sock, isc_nmhandle_t *transphandle) {
 
 static void
 streamdns_pauseread(isc_nmsocket_t *sock, isc_nmhandle_t *transphandle) {
-	if (sock->streamdns.reading) {
-		sock->streamdns.reading = false;
+	if (sock->streamdns.inner->reading) {
+		sock->streamdns.inner->reading = false;
 		isc_nm_read_stop(transphandle);
 	}
 }
@@ -253,7 +262,7 @@ static void
 streamdns_handle_incoming_data(isc_nmsocket_t *sock,
 			       isc_nmhandle_t *transphandle,
 			       void *restrict data, size_t len) {
-	isc_dnsstream_assembler_t *dnsasm = sock->streamdns.input;
+	isc_dnsstream_assembler_t *dnsasm = sock->streamdns.inner->input;
 
 	/*
 	 * Try to process the received data or, when 'data == NULL' and
@@ -274,11 +283,14 @@ streamdns_sock_new(isc__networker_t *worker, const isc_nmsocket_type_t type,
 	sock = isc_mempool_get(worker->nmsocket_pool);
 	isc__nmsocket_init(sock, worker, type, addr, NULL);
 	sock->result = ISC_R_UNSET;
+	sock->streamdns.inner = isc_mem_get(worker->mctx,
+					    sizeof(*sock->streamdns.inner));
+	*sock->streamdns.inner = (isc__nmsocket_streamdns_t){ 0 };
 	if (type == isc_nm_streamdnssocket) {
 		sock->read_timeout = isc_nm_getinitialtimeout();
 		sock->client = !is_server;
 		sock->connecting = !is_server;
-		sock->streamdns.input = isc_dnsstream_assembler_new(
+		sock->streamdns.inner->input = isc_dnsstream_assembler_new(
 			sock->worker->mctx, streamdns_on_dnsmessage_data_cb,
 			sock);
 	}
@@ -311,7 +323,7 @@ streamdns_save_alpn_status(isc_nmsocket_t *dnssock,
 	    memcmp(ISC_TLS_DOT_PROTO_ALPN_ID, alpn,
 		   ISC_TLS_DOT_PROTO_ALPN_ID_LEN) == 0)
 	{
-		dnssock->streamdns.dot_alpn_negotiated = true;
+		dnssock->streamdns.inner->dot_alpn_negotiated = true;
 	}
 }
 
@@ -358,7 +370,7 @@ streamdns_transport_connected(isc_nmhandle_t *handle, isc_result_t result,
 	isc_nmhandle_attach(handle, &sock->outerhandle);
 	sock->active = true;
 
-	handle->sock->streamdns.sock = sock;
+	handle->sock->streamdns.socket = sock;
 
 	streamdns_save_alpn_status(sock, handle);
 	isc__nmhandle_set_manual_timer(sock->outerhandle, true);
@@ -375,7 +387,7 @@ error:
 		 * e.g. 'dig' could produce a usable error message.
 		 */
 		INSIST(VALID_NMHANDLE(handle));
-		sock->streamdns.tls_verify_error =
+		sock->streamdns.inner->tls_verify_error =
 			isc_nm_verify_tls_peer_result_string(handle);
 	}
 	streamhandle = isc__nmhandle_get(sock, NULL, NULL);
@@ -526,7 +538,7 @@ streamdns_failed_read_cb(isc_nmsocket_t *sock, const isc_result_t result,
 		goto destroy;
 	}
 
-	isc_dnsstream_assembler_clear(sock->streamdns.input);
+	isc_dnsstream_assembler_clear(sock->streamdns.inner->input);
 
 	/* Nobody expects the callback if isc_nm_read() wasn't called */
 	if (!sock->client || sock->reading) {
@@ -548,7 +560,7 @@ isc__nm_streamdns_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
 				 const bool async) {
 	REQUIRE(result != ISC_R_SUCCESS);
 	REQUIRE(sock->type == isc_nm_streamdnssocket);
-	sock->streamdns.reading = false;
+	sock->streamdns.inner->reading = false;
 	streamdns_failed_read_cb(sock, result, async);
 }
 
@@ -575,7 +587,7 @@ streamdns_readcb(isc_nmhandle_t *handle, isc_result_t result,
 
 static void
 streamdns_try_close_unused(isc_nmsocket_t *sock) {
-	if (sock->recv_handle == NULL && sock->streamdns.nsending == 0) {
+	if (sock->recv_handle == NULL && sock->streamdns.inner->nsending == 0) {
 		/*
 		 * The socket is unused after calling the callback. Let's close
 		 * the underlying connection.
@@ -593,13 +605,14 @@ streamdns_get_send_req(isc_nmsocket_t *sock, isc_mem_t *mctx,
 		       isc__nm_uvreq_t *req) {
 	streamdns_send_req_t *send_req;
 
-	if (sock->streamdns.send_req != NULL) {
+	if (sock->streamdns.inner->send_req != NULL) {
 		/*
 		 * We have a previously allocated object - let's use that.
 		 * That should help reducing stress on the memory allocator.
 		 */
-		send_req = (streamdns_send_req_t *)sock->streamdns.send_req;
-		sock->streamdns.send_req = NULL;
+		send_req =
+			(streamdns_send_req_t *)sock->streamdns.inner->send_req;
+		sock->streamdns.inner->send_req = NULL;
 	} else {
 		/* Allocate a new object. */
 		send_req = isc_mem_get(mctx, sizeof(*send_req));
@@ -611,7 +624,7 @@ streamdns_get_send_req(isc_nmsocket_t *sock, isc_mem_t *mctx,
 	send_req->cbarg = req->cbarg;
 	isc_nmhandle_attach(req->handle, &send_req->dnshandle);
 
-	sock->streamdns.nsending++;
+	sock->streamdns.inner->nsending++;
 
 	return send_req;
 }
@@ -625,10 +638,10 @@ streamdns_put_send_req(isc_mem_t *mctx, streamdns_send_req_t *send_req,
 	 */
 	if (!force_destroy) {
 		isc_nmsocket_t *sock = send_req->dnshandle->sock;
-		sock->streamdns.nsending--;
+		sock->streamdns.inner->nsending--;
 		isc_nmhandle_detach(&send_req->dnshandle);
-		if (sock->streamdns.send_req == NULL) {
-			sock->streamdns.send_req = send_req;
+		if (sock->streamdns.inner->send_req == NULL) {
+			sock->streamdns.inner->send_req = send_req;
 			/*
 			 * An object has been recycled,
 			 * if not - we are going to destroy it.
@@ -736,7 +749,7 @@ streamdns_accept_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 
 	isc__nmsocket_attach(handle->sock, &nsock->listener);
 	isc_nmhandle_attach(handle, &nsock->outerhandle);
-	handle->sock->streamdns.sock = nsock;
+	handle->sock->streamdns.socket = nsock;
 
 	streamdns_save_alpn_status(nsock, handle);
 
@@ -848,14 +861,18 @@ void
 isc__nm_streamdns_cleanup_data(isc_nmsocket_t *sock) {
 	switch (sock->type) {
 	case isc_nm_streamdnssocket:
-		isc_dnsstream_assembler_free(&sock->streamdns.input);
-		INSIST(sock->streamdns.nsending == 0);
-		if (sock->streamdns.send_req != NULL) {
-			isc_mem_t *mctx = sock->worker->mctx;
-			streamdns_put_send_req(mctx,
-					       (streamdns_send_req_t *)
-						       sock->streamdns.send_req,
-					       true);
+		if (sock->streamdns.inner != NULL) {
+			isc_dnsstream_assembler_free(
+				&sock->streamdns.inner->input);
+			INSIST(sock->streamdns.inner->nsending == 0);
+			if (sock->streamdns.inner->send_req != NULL) {
+				isc_mem_t *mctx = sock->worker->mctx;
+				streamdns_put_send_req(
+					mctx,
+					(streamdns_send_req_t *)
+						sock->streamdns.inner->send_req,
+					true);
+			}
 		}
 		break;
 	case isc_nm_streamdnslistener:
@@ -873,12 +890,19 @@ isc__nm_streamdns_cleanup_data(isc_nmsocket_t *sock) {
 	case isc_nm_tlssocket:
 	case isc_nm_tcpsocket:
 	case isc_nm_proxystreamsocket:
-		if (sock->streamdns.sock != NULL) {
-			isc__nmsocket_detach(&sock->streamdns.sock);
+		if (sock->streamdns.socket != NULL) {
+			INSIST(sock->tlssocket == NULL);
+			isc__nmsocket_detach(&sock->streamdns.socket);
 		}
 		break;
 	default:
 		return;
+	}
+
+	if (sock->streamdns.inner != NULL) {
+		isc_mem_put(sock->worker->mctx, sock->streamdns.inner,
+			    sizeof(*sock->streamdns.inner));
+		sock->streamdns.inner = NULL;
 	}
 }
 
@@ -896,7 +920,7 @@ streamdns_read_cb(void *arg) {
 		goto detach;
 	}
 
-	if (sock->streamdns.reading) {
+	if (sock->streamdns.inner->reading) {
 		goto detach;
 	}
 
@@ -941,8 +965,8 @@ isc__nm_streamdns_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb,
 	 * asynchronous as we just want to start reading from the
 	 * underlying transport.
 	 */
-	if (!closing && isc_dnsstream_assembler_result(sock->streamdns.input) ==
-				ISC_R_UNSET)
+	if (!closing && isc_dnsstream_assembler_result(
+				sock->streamdns.inner->input) == ISC_R_UNSET)
 	{
 		isc__nmsocket_attach(sock, &(isc_nmsocket_t *){ NULL });
 		streamdns_read_cb(sock);
@@ -1016,7 +1040,7 @@ streamdns_close_direct(isc_nmsocket_t *sock) {
 	REQUIRE(sock->tid == isc_tid());
 
 	if (sock->outerhandle != NULL) {
-		sock->streamdns.reading = false;
+		sock->streamdns.inner->reading = false;
 		isc__nmsocket_timer_stop(sock);
 		isc_nm_read_stop(sock->outerhandle);
 		isc_nmhandle_close(sock->outerhandle);
@@ -1032,7 +1056,7 @@ streamdns_close_direct(isc_nmsocket_t *sock) {
 	}
 
 	/* Further cleanup performed in isc__nm_streamdns_cleanup_data() */
-	isc_dnsstream_assembler_clear(sock->streamdns.input);
+	isc_dnsstream_assembler_clear(sock->streamdns.inner->input);
 	sock->closed = true;
 	sock->active = false;
 }
@@ -1147,8 +1171,8 @@ isc__nm_streamdns_verify_tls_peer_result_string(const isc_nmhandle_t *handle) {
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 		return isc_nm_verify_tls_peer_result_string(sock->outerhandle);
-	} else if (sock->streamdns.tls_verify_error != NULL) {
-		return sock->streamdns.tls_verify_error;
+	} else if (sock->streamdns.inner->tls_verify_error != NULL) {
+		return sock->streamdns.inner->tls_verify_error;
 	}
 
 	return NULL;
@@ -1174,7 +1198,7 @@ isc__nm_streamdns_xfr_checkperm(isc_nmsocket_t *sock) {
 
 	if (sock->outerhandle != NULL) {
 		if (isc_nm_has_encryption(sock->outerhandle) &&
-		    !sock->streamdns.dot_alpn_negotiated)
+		    !sock->streamdns.inner->dot_alpn_negotiated)
 		{
 			result = ISC_R_DOTALPNERROR;
 		} else {
