@@ -648,12 +648,6 @@ struct isc_nmsocket {
 	bool timedout;
 
 	/*%
-	 * A timestamp of when the connection acceptance was delayed due
-	 * to quota.
-	 */
-	isc_nanosecs_t quota_accept_ts;
-
-	/*%
 	 * Established an outgoing connection, as client not server.
 	 */
 	bool client;
@@ -669,6 +663,16 @@ struct isc_nmsocket {
 	 * timeout instead of the default idle timeout.
 	 */
 	bool keepalive;
+
+	bool barriers_initialised;
+	bool manual_read_timer;
+
+	/**
+	 * \brief
+	 * A timestamp of when the connection acceptance was delayed due
+	 * to quota.
+	 */
+	isc_nanosecs_t quota_accept_ts;
 
 	/*%
 	 * 'spare' handles for that can be reused to avoid allocations, for UDP.
@@ -709,8 +713,6 @@ struct isc_nmsocket {
 	isc_nm_accept_cb_t accept_cb;
 	void *accept_cbarg;
 
-	bool barriers_initialised;
-	bool manual_read_timer;
 #if ISC_NETMGR_TRACE
 	void *backtrace[TRACE_SIZE];
 	int backtrace_size;
