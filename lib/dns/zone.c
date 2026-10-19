@@ -9946,6 +9946,36 @@ zone_inline_sync_pending(dns_zone_t *zone) {
 		zone->inline_sync_phase == inline_sync_full);
 }
 
+/*
+ * Run one step of the secure zone's sync from its raw twin, if one is
+ * due: a bootstrap, the start of an incremental sync, or the continuation
+ * of a parked one.  Called from zone maintenance, and by the raw zone's
+ * update writer between batches (see update_idle()).
+ */
+static void
+zone_inline_sync_step(dns_zone_t *zone) {
+	inline_sync_action_t action;
+
+	LOCK_ZONE(zone);
+	action = zone_inline_sync_action(zone);
+	UNLOCK_ZONE(zone);
+
+	switch (action) {
+	case inline_sync_bootstrap:
+		zone_clear_inline_sync(zone);
+		inline_secure_bootstrap(zone);
+		break;
+	case inline_sync_incremental_start:
+		inline_sync_run(zone);
+		break;
+	case inline_sync_incremental_continue:
+		inline_sync_resume(zone);
+		break;
+	case inline_sync_none:
+		break;
+	}
+}
+
 static void
 zone_maintenance(dns_zone_t *zone) {
 	isc_time_t now;
@@ -9953,7 +9983,6 @@ zone_maintenance(dns_zone_t *zone) {
 	bool load_pending, exiting, dumping, viewok = false, notify;
 	bool refreshkeys, rekey, update_busy;
 	bool sign = false, resign = false, chain = false, warn_expire = false;
-	inline_sync_action_t inline_sync = inline_sync_none;
 
 	REQUIRE(DNS_ZONE_VALID(zone));
 	ENTER;
@@ -10117,24 +10146,7 @@ zone_maintenance(dns_zone_t *zone) {
 		break;
 	}
 
-	LOCK_ZONE(zone);
-	inline_sync = zone_inline_sync_action(zone);
-	UNLOCK_ZONE(zone);
-
-	switch (inline_sync) {
-	case inline_sync_bootstrap:
-		zone_clear_inline_sync(zone);
-		inline_secure_bootstrap(zone);
-		break;
-	case inline_sync_incremental_start:
-		inline_sync_run(zone);
-		break;
-	case inline_sync_incremental_continue:
-		inline_sync_resume(zone);
-		break;
-	case inline_sync_none:
-		break;
-	}
+	zone_inline_sync_step(zone);
 
 	/*
 	 * Apply one queued DB mutation before snapshotting DNSSEC maintenance
@@ -10444,6 +10456,7 @@ again:
 static void
 update_idle(dns_zone_t *zone) {
 	isc_time_t now = isc_time_now();
+	dns_zone_t *secure = NULL;
 	bool flush;
 
 	update_compact_deferred(zone);
@@ -10452,10 +10465,42 @@ update_idle(dns_zone_t *zone) {
 	flush = zone->update_flushpending;
 	zone->update_flushpending = false;
 	dns__zone_settimer(zone, now);
+	UNLOCK_ZONE(zone);
+
+	/*
+	 * Handle lock order inversion (zone, then secure).
+	 */
+again:
+	LOCK_ZONE(zone);
 	if (dns__zone_inline_raw(zone)) {
-		dns__zone_settimer(zone->secure, now);
+		isc_result_t result;
+
+		INSIST(zone->secure != zone);
+		TRYLOCK_ZONE(result, zone->secure);
+		if (result != ISC_R_SUCCESS) {
+			UNLOCK_ZONE(zone);
+			isc_thread_yield();
+			goto again;
+		}
+		if (!DNS_ZONE_FLAG(zone->secure, DNS_ZONEFLG_EXITING)) {
+			zone_iattach(zone->secure, &secure);
+		}
+		UNLOCK_ZONE(zone->secure);
 	}
 	UNLOCK_ZONE(zone);
+
+	if (secure != NULL) {
+		/*
+		 * The secure twin's sync reads and rewrites our journal,
+		 * so it could not run while the batch was in flight, and
+		 * under steady load the writer is busy again before the
+		 * secure zone's timer gets to it.  Give it one step now,
+		 * before the next batch starts.
+		 */
+		zone_inline_sync_step(secure);
+		dns__zone_settimer(secure, now);
+		dns_zone_idetach(&secure);
+	}
 
 	if (flush) {
 		/*
