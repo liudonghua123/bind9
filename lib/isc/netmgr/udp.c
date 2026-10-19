@@ -738,8 +738,25 @@ udp_send(isc_nmsocket_t *sock, isc__nm_uvreq_t *uvreq) {
 	const struct sockaddr *sa = sock->connected
 					    ? NULL
 					    : &uvreq->handle->peer.type.sa;
-	int r = uv_udp_send(&uvreq->uv_req.udp_send, &sock->uv_handle.udp,
-			    &uvreq->uvbuf, 1, sa, udp_send_cb);
+	int r = 0;
+
+	if (uv_udp_get_send_queue_size(&sock->uv_handle.udp) >
+	    ISC_NETMGR_UDP_DGRAM_MAXSIZE)
+	{
+		/*
+		 * The kernel UDP send queue is full, try sending the UDP
+		 * response synchronously instead of just failing.
+		 */
+		r = uv_udp_try_send(&sock->uv_handle.udp, &uvreq->uvbuf, 1, sa);
+		if (r >= 0) {
+			RUNTIME_CHECK((unsigned int)r == uvreq->uvbuf.len);
+			isc__nm_sendcb(sock, uvreq, ISC_R_SUCCESS, true);
+		}
+	} else {
+		r = uv_udp_send(&uvreq->uv_req.udp_send, &sock->uv_handle.udp,
+				&uvreq->uvbuf, 1, sa, udp_send_cb);
+	}
+
 	if (r < 0) {
 		isc__nm_incstats(sock, STATID_SENDFAIL);
 		isc__nm_failed_send_cb(sock, uvreq, isc_uverr2result(r), true);
