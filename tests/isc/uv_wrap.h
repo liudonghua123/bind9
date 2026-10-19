@@ -51,6 +51,12 @@ int
 __wrap_uv_udp_send(uv_udp_send_t *req, uv_udp_t *handle, const uv_buf_t bufs[],
 		   unsigned int nbufs, const struct sockaddr *addr,
 		   uv_udp_send_cb send_cb);
+#ifdef HAVE_UV_UDP_TRY_SEND2
+int
+__wrap_uv_udp_try_send2(uv_udp_t *handle, unsigned int count, uv_buf_t *bufs[],
+			unsigned int nbufs[], struct sockaddr *addrs[],
+			unsigned int flags);
+#endif
 int
 __wrap_uv_udp_recv_start(uv_udp_t *handle, uv_alloc_cb alloc_cb,
 			 uv_udp_recv_cb recv_cb);
@@ -156,6 +162,37 @@ __wrap_uv_udp_send(uv_udp_send_t *req, uv_udp_t *handle, const uv_buf_t bufs[],
 	}
 	return atomic_load(&__state_uv_udp_send);
 }
+
+#ifdef HAVE_UV_UDP_TRY_SEND2
+/*
+ * A positive scripted value is returned as the number of datagrams sent
+ * without calling libuv; the calls and the last 'count' are recorded for
+ * the batching tests.
+ */
+static atomic_int __state_uv_udp_try_send2 = 0;
+static atomic_int __calls_uv_udp_try_send2 = 0;
+static atomic_int __count_uv_udp_try_send2 = 0;
+int
+__wrap_uv_udp_try_send2(uv_udp_t *handle, unsigned int count, uv_buf_t *bufs[],
+			unsigned int nbufs[], struct sockaddr *addrs[],
+			unsigned int flags) {
+	atomic_fetch_add(&__calls_uv_udp_try_send2, 1);
+	atomic_store(&__count_uv_udp_try_send2, count);
+	if (atomic_load(&__state_uv_udp_try_send2) == 0) {
+		return uv_udp_try_send2(handle, count, bufs, nbufs, addrs,
+					flags);
+	}
+	return atomic_load(&__state_uv_udp_try_send2);
+}
+#define RESET_RETURN_uv_udp_try_send2                       \
+	{                                                   \
+		atomic_store(&__state_uv_udp_try_send2, 0); \
+		atomic_store(&__calls_uv_udp_try_send2, 0); \
+		atomic_store(&__count_uv_udp_try_send2, 0); \
+	}
+#else
+#define RESET_RETURN_uv_udp_try_send2
+#endif /* HAVE_UV_UDP_TRY_SEND2 */
 
 static atomic_int __state_uv_udp_recv_start = 0;
 int
@@ -276,8 +313,11 @@ __wrap_uv_fileno(const uv_handle_t *handle, uv_os_fd_t *fd) {
 #define uv_udp_getpeername(...) __wrap_uv_udp_getpeername(__VA_ARGS__)
 #define uv_udp_getsockname(...) __wrap_uv_udp_getsockname(__VA_ARGS__)
 #define uv_udp_send(...)	__wrap_uv_udp_send(__VA_ARGS__)
-#define uv_udp_recv_start(...)	__wrap_uv_udp_recv_start(__VA_ARGS__)
-#define uv_udp_recv_stop(...)	__wrap_uv_udp_recv_stop(__VA_ARGS__)
+#ifdef HAVE_UV_UDP_TRY_SEND2
+#define uv_udp_try_send2(...) __wrap_uv_udp_try_send2(__VA_ARGS__)
+#endif
+#define uv_udp_recv_start(...) __wrap_uv_udp_recv_start(__VA_ARGS__)
+#define uv_udp_recv_stop(...)  __wrap_uv_udp_recv_stop(__VA_ARGS__)
 
 #define uv_tcp_open(...)	__wrap_uv_tcp_open(__VA_ARGS__)
 #define uv_tcp_bind(...)	__wrap_uv_tcp_bind(__VA_ARGS__)
@@ -300,6 +340,7 @@ __wrap_uv_fileno(const uv_handle_t *handle, uv_os_fd_t *fd) {
 		atomic_store(&__state_uv_udp_getpeername, 0);  \
 		atomic_store(&__state_uv_udp_getsockname, 0);  \
 		atomic_store(&__state_uv_udp_send, 0);         \
+		RESET_RETURN_uv_udp_try_send2;                 \
 		atomic_store(&__state_uv_udp_recv_start, 0);   \
 		atomic_store(&__state_uv_udp_recv_stop, 0);    \
 		atomic_store(&__state_uv_tcp_open, 0);         \

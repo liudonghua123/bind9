@@ -740,6 +740,11 @@ foreach sym : ['UV_UDP_LINUX_RECVERR', 'UV_UDP_MMSG_CHUNK', 'UV_UDP_MMSG_FREE']
     endif
 endforeach
 
+config.set(
+    'HAVE_UV_UDP_TRY_SEND2',
+    cc.has_function('uv_udp_try_send2', prefix: '#include <uv.h>', dependencies: uv_dep),
+)
+
 if not cc.has_members('struct msghdr', '__pad1', '__pad2', prefix: '#include <sys/socket.h>')
     if cc.has_header_symbol('uv.h', 'UV_UDP_RECVMMSG', dependencies: uv_dep)
         config.set('HAVE_DECL_UV_UDP_RECVMMSG', 1)

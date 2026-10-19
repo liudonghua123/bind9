@@ -43,7 +43,6 @@
 #include <isc/util.h>
 #include <isc/uv.h>
 
-#include "../loop_p.h"
 #include "../openssl_shim.h"
 #include "netmgr-int.h"
 
@@ -126,6 +125,8 @@ networker_teardown(void *arg) {
 		loop, isc_tid());
 
 	uv_walk(&loop->loop, shutdown_walk_cb, NULL);
+
+	isc__nm_udp_worker_teardown(worker);
 
 	isc__networker_detach(&worker);
 }
@@ -222,6 +223,7 @@ isc_netmgr_create(isc_mem_t *mctx) {
 			.recvbuf = isc_mem_get(loop->mctx,
 					       ISC_NETMGR_RECVBUF_SIZE),
 			.active_sockets = ISC_LIST_INITIALIZER,
+			.pending_sockets = ISC_LIST_INITIALIZER,
 		};
 
 		isc__netmgr_ref(netmgr);
@@ -236,6 +238,13 @@ isc_netmgr_create(isc_mem_t *mctx) {
 		isc_mempool_create(worker->mctx, sizeof(isc__nm_uvreq_t),
 				   "uvreq_pool", &worker->uvreq_pool);
 		isc_mempool_setfreemax(worker->uvreq_pool, ISC_NM_UVREQS_MAX);
+
+		/*
+		 * The flush handles have to be started from the loop
+		 * thread, after the loop's own prepare handle, see
+		 * isc__nm_udp_worker_setup().
+		 */
+		isc_loop_setup(loop, isc__nm_udp_worker_setup, worker);
 
 		isc_loop_attach(loop, &worker->loop);
 		isc_loop_teardown(loop, networker_teardown, worker);
@@ -502,6 +511,8 @@ nmsocket_cleanup(void *arg) {
 	}
 
 	INSIST(sock->server == NULL);
+	INSIST(!ISC_LINK_LINKED(sock, pending_link));
+	INSIST(ISC_LIST_EMPTY(sock->pending_sends));
 	sock->pquota = NULL;
 
 	isc__nm_tls_cleanup_data(sock);
@@ -716,6 +727,8 @@ isc___nmsocket_init(isc_nmsocket_t *sock, isc__networker_t *worker,
 		.active_handles = ISC_LIST_INITIALIZER,
 		.active_handles_max = ISC_NETMGR_MAX_STREAM_CLIENTS_PER_CONN,
 		.active_link = ISC_LINK_INITIALIZER,
+		.pending_sends = ISC_LIST_INITIALIZER,
+		.pending_link = ISC_LINK_INITIALIZER,
 		.active = true,
 	};
 
@@ -1612,6 +1625,7 @@ isc___nm_uvreq_get(isc_nmsocket_t *sock FLARG) {
 		.connect_tries = 3,
 		.link = ISC_LINK_INITIALIZER,
 		.active_link = ISC_LINK_INITIALIZER,
+		.pending_link = ISC_LINK_INITIALIZER,
 		.magic = UVREQ_MAGIC,
 	};
 	uv_handle_set_data(&req->uv_req.handle, req);
@@ -2629,6 +2643,8 @@ isc__networker_destroy(isc__networker_t *worker) {
 
 	isc_mempool_destroy(&worker->uvreq_pool);
 	isc_mempool_destroy(&worker->nmsocket_pool);
+
+	isc__nm_udp_worker_destroy(worker);
 
 	isc_mem_putanddetach(&worker->mctx, worker->recvbuf,
 			     ISC_NETMGR_RECVBUF_SIZE);

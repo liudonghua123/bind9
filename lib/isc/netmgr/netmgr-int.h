@@ -45,25 +45,30 @@
 #define ISC_NETMGR_TID_UNKNOWN -1
 
 /*
- * Receive buffers
+ * UDP buffers
  */
-#if HAVE_DECL_UV_UDP_MMSG_CHUNK
+
 /*
- * libuv splits the receive buffer into chunks of UV__UDP_DGRAM_MAXSIZE
- * (64 * 1024) bytes and will not receive more than UV__MMSG_MAXWIDTH (20)
- * datagrams in a single recvmmsg call; both values are taken from the
- * current libuv source.  The buffer size must be a multiple of the chunk
- * size, otherwise the remainder is wasted: 20 * UINT16_MAX would only fit
- * 19 chunks.
+ * UV__MMSG_MAXWIDTH taken from the current libuv source: libuv will not
+ * receive more than 20 datagrams in a single recvmmsg call and
+ * uv_udp_try_send2() will not send more than 20 datagrams in a single
+ * sendmmsg call.
  */
-#define ISC_NETMGR_UDP_RECVBUF_SIZE (20 * (64 * 1024))
-#else
+#define ISC_NETMGR_UDP_MMSG_WIDTH 20
+
 /*
- * A single DNS message size
+ * UV__UDP_DGRAM_MAXSIZE taken from the current libuv source: libuv splits
+ * the receive buffer into chunks of this size and only uses the whole
+ * chunks, so the buffer size must be a multiple of it; 20 * UINT16_MAX
+ * would only fit 19 chunks.
  */
-#define ISC_NETMGR_UDP_RECVBUF_SIZE UINT16_MAX
-#endif
-#define ISC_NETMGR_UDP_SENDBUF_SIZE UINT16_MAX
+#define ISC_NETMGR_UDP_DGRAM_MAXSIZE (64 * 1024)
+
+/*
+ * The size of the UDP receive buffer, one per worker.
+ */
+#define ISC_NETMGR_UDP_RECVBUF_SIZE \
+	(ISC_NETMGR_UDP_MMSG_WIDTH * ISC_NETMGR_UDP_DGRAM_MAXSIZE)
 
 /*
  * The TCP send and receive buffers can fit one maximum sized DNS message plus
@@ -219,6 +224,10 @@ typedef struct isc__networker {
 	char *recvbuf;
 	bool recvbuf_inuse;
 
+	ISC_LIST(isc_nmsocket_t) pending_sockets;
+	uv_check_t send_check;
+	uv_prepare_t send_prepare;
+
 	ISC_LIST(isc_nmsocket_t) active_sockets;
 
 	isc_mempool_t *nmsocket_pool;
@@ -319,6 +328,7 @@ struct isc__nm_uvreq {
 	} uv_req;
 	ISC_LINK(isc__nm_uvreq_t) link;
 	ISC_LINK(isc__nm_uvreq_t) active_link;
+	ISC_LINK(isc__nm_uvreq_t) pending_link;
 
 	isc_job_t job;
 };
@@ -736,6 +746,15 @@ struct isc_nmsocket {
 #endif
 	ISC_LINK(isc_nmsocket_t) active_link;
 
+	/*%
+	 * UDP sends waiting for the next batch flush, see udp_flush_sends();
+	 * the socket is on worker->pending_sockets while the list is not
+	 * empty.
+	 */
+	ISC_LIST(isc__nm_uvreq_t) pending_sends;
+	unsigned int npending;
+	ISC_LINK(isc_nmsocket_t) pending_link;
+
 	isc_job_t job;
 };
 
@@ -899,6 +918,27 @@ void
 isc__nm_udp_settimeout(isc_nmhandle_t *handle, uint32_t timeout);
 /*%<
  * Set or clear the recv timeout for the UDP socket associated with 'handle'.
+ */
+
+void
+isc__nm_udp_worker_setup(void *arg);
+/*%<
+ * Loop setup job: start the check and prepare handles that flush the
+ * pending UDP sends of the worker passed in 'arg'.
+ */
+
+void
+isc__nm_udp_worker_teardown(isc__networker_t *worker);
+/*%<
+ * Cancel the UDP sends still waiting for a batch flush and close the
+ * flush handles; called from the loop teardown job once the worker has
+ * been marked as shutting down.
+ */
+
+void
+isc__nm_udp_worker_destroy(isc__networker_t *worker);
+/*%<
+ * Check that no socket is still waiting for a batch flush.
  */
 
 void
