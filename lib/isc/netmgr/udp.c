@@ -739,6 +739,7 @@ udp_send(isc_nmsocket_t *sock, isc__nm_uvreq_t *uvreq) {
 					    ? NULL
 					    : &uvreq->handle->peer.type.sa;
 	int r = 0;
+	bool direct = sock->client;
 
 	if (uv_udp_get_send_queue_size(&sock->uv_handle.udp) >
 	    ISC_NETMGR_UDP_DGRAM_MAXSIZE)
@@ -747,6 +748,10 @@ udp_send(isc_nmsocket_t *sock, isc__nm_uvreq_t *uvreq) {
 		 * The kernel UDP send queue is full, try sending the UDP
 		 * response synchronously instead of just failing.
 		 */
+		direct = true;
+	}
+
+	if (direct) {
 		r = uv_udp_try_send(&sock->uv_handle.udp, &uvreq->uvbuf, 1, sa);
 		if (r >= 0) {
 			RUNTIME_CHECK((unsigned int)r == uvreq->uvbuf.len);
