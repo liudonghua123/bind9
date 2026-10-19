@@ -844,7 +844,7 @@ udp_flush_sends(isc_nmsocket_t *sock) {
 			sock->npending--;
 		}
 
-		if (count != sent) {
+		if (sent <= 0) {
 			break;
 		}
 	}
