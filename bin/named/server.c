@@ -12062,6 +12062,17 @@ named_server_freeze(named_server_t *server, bool freeze, isc_lex_t *lex,
 			      "it may still be re-loading.";
 			result = DNS_R_FROZEN;
 		}
+		if (result == ISC_R_SUCCESS && dns_zone_update_busy(mayberaw)) {
+			/*
+			 * A batch of dynamic updates is being made
+			 * durable; freezing now would dump the zone
+			 * without it and then commit it behind the
+			 * administrator's back.  The window is short.
+			 */
+			msg = "A batch of dynamic updates is being "
+			      "committed to the journal; retry.";
+			result = ISC_R_LOCKBUSY;
+		}
 		if (result == ISC_R_SUCCESS) {
 			result = dns_zone_flush(mayberaw);
 			if (result != ISC_R_SUCCESS) {

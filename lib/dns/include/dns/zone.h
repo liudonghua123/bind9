@@ -788,6 +788,100 @@ dns_zone_isdynamic(dns_zone_t *zone, bool ignore_freeze);
  * \li	'zone' to be valid.
  */
 
+/***
+ *** Batched dynamic updates.
+ ***
+ *** Dynamic updates to a zone are serialized by a per-zone writer that
+ *** applies them into a single open database version on the zone's
+ *** loop, writes one journal transaction per update, makes the journal
+ *** durable on a worker thread, and only then commits the version and
+ *** reports completion.  Updates that arrive while a batch is being
+ *** made durable form the next batch, so the fsync() cost is paid once
+ *** per batch rather than once per update, off the event loop.
+ ***/
+
+typedef struct dns_zoneupdate dns_zoneupdate_t;
+
+typedef isc_result_t (*dns_zoneupdate_apply_t)(dns_zoneupdate_t *update,
+					       dns_db_t		*db,
+					       dns_dbversion_t	*ver);
+/*%<
+ * Apply one update to 'ver', an open write version of 'db', on the zone
+ * loop, and leave the resulting tuples in 'update->diff' (the SOA serial
+ * change included).  The writer then journals and commits them.
+ *
+ * Returns:
+ * \li	#ISC_R_SUCCESS: applied; an empty diff means nothing changed.
+ * \li	#DNS_R_WAIT: the update must not join this batch (it touches a
+ *	name already modified by it); it will be retried as the first
+ *	member of the next batch.
+ * \li	Anything else: the update failed and is reported with that result.
+ *	If 'ver' was modified before the failure, 'update->dirty' must be
+ *	set: the whole batch is then rolled back and its members are
+ *	retried one at a time.
+ */
+
+typedef void (*dns_zoneupdate_done_t)(dns_zoneupdate_t *update,
+				      isc_result_t	result);
+/*%<
+ * Called on the zone loop once 'update' has been made durable and
+ * committed (#ISC_R_SUCCESS), or has failed.  'update->diff' has been
+ * cleared by then.
+ */
+
+struct dns_zoneupdate {
+	unsigned int	       magic;
+	dns_zoneupdate_apply_t apply;
+	dns_zoneupdate_done_t  done;
+	void		      *arg;
+	dns_diff_t	       diff;
+	bool		       dirty;
+	ISC_LINK(dns_zoneupdate_t) link;
+};
+
+typedef ISC_LIST(dns_zoneupdate_t) dns_zoneupdatelist_t;
+
+void
+dns_zoneupdate_init(dns_zoneupdate_t *update, isc_mem_t *mctx,
+		    dns_zoneupdate_apply_t apply, dns_zoneupdate_done_t done,
+		    void *arg);
+/*%<
+ * Initialize 'update', allocating its diff from 'mctx'.
+ */
+
+void
+dns_zone_update_enqueue(dns_zone_t *zone, dns_zoneupdate_t *update);
+/*%<
+ * Queue 'update' for the zone's batched writer.  'update' must stay
+ * valid until its done callback has run.
+ *
+ * Requires:
+ * \li	'zone' is a valid zone and the caller runs on its loop.
+ * \li	'update' was initialized with dns_zoneupdate_init().
+ */
+
+bool
+dns_zone_update_busy(dns_zone_t *zone);
+/*%<
+ * Return true while a batch of updates is being made durable, i.e.
+ * while the writer holds the zone database's write version open.
+ * Nothing else may open a write version, rewrite the journal file,
+ * or replace the database while this is true.
+ */
+
+bool
+dns_zone_update_nameinbatch(dns_zone_t *zone, const dns_name_t *name);
+void
+dns_zone_update_claimname(dns_zone_t *zone, const dns_name_t *name);
+/*%<
+ * For use by apply callbacks: test whether 'name' has been claimed by
+ * an earlier update of the batch being applied, and claim it.  Claims
+ * are released when the batch ends.
+ *
+ * Requires:
+ * \li	Called from a dns_zoneupdate_apply_t callback.
+ */
+
 isc_result_t
 dns_zone_link(dns_zone_t *zone, dns_zone_t *raw);
 

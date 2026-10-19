@@ -200,6 +200,7 @@ struct update {
 	dns_ssutable_t *ssutable;
 	unsigned int *maxbytype;
 	size_t maxbytypelen;
+	dns_zoneupdate_t zu;
 };
 
 /*%
@@ -232,6 +233,10 @@ typedef struct {
 
 static void
 update_action(void *arg);
+static isc_result_t
+update_apply(dns_zoneupdate_t *zu, dns_db_t *db, dns_dbversion_t *ver);
+static void
+update_done(dns_zoneupdate_t *zu, isc_result_t result);
 static void
 updatedone_action(void *arg);
 static isc_result_t
@@ -2638,18 +2643,35 @@ isdnssec(dns_db_t *db, dns_dbversion_t *ver, dns_rdatatype_t privatetype) {
 	return build_nsec || build_nsec3;
 }
 
+/*
+ * Runs on the zone loop: hand the update to the zone's batched writer,
+ * which calls update_apply() with an open write version and update_done()
+ * once the result is durable.
+ */
 static void
 update_action(void *arg) {
 	update_t *uev = (update_t *)arg;
+
+	dns_zoneupdate_init(&uev->zu, uev->client->manager->mctx, update_apply,
+			    update_done, uev);
+	dns_zone_update_enqueue(uev->zone, &uev->zu);
+}
+
+/*
+ * Apply one update into 'ver'.  May be called more than once for the
+ * same request if the writer rolls a batch back and retries its members
+ * one at a time, so everything the request needs must stay in 'uev'.
+ */
+static isc_result_t
+update_apply(dns_zoneupdate_t *zu, dns_db_t *db, dns_dbversion_t *ver) {
+	update_t *uev = zu->arg;
 	dns_zone_t *zone = uev->zone;
 	ns_client_t *client = uev->client;
 	dns_ssutable_t *ssutable = uev->ssutable;
 	unsigned int *maxbytype = uev->maxbytype;
 	size_t update = 0, maxbytypelen = uev->maxbytypelen;
 	isc_result_t result;
-	dns_db_t *db = NULL;
 	dns_dbversion_t *oldver = NULL;
-	dns_dbversion_t *ver = NULL;
 	dns_diff_t diff; /* Pending updates. */
 	dns_diff_t temp; /* Pending RR existence assertions. */
 	bool soa_serial_changed = false;
@@ -2670,7 +2692,6 @@ update_action(void *arg) {
 	dns_diff_init(mctx, &diff);
 	dns_diff_init(mctx, &temp);
 
-	CHECK(dns_zone_getdb(zone, &db));
 	zonename = dns_db_origin(db);
 	options = dns_zone_getoptions(zone);
 
@@ -2681,10 +2702,48 @@ update_action(void *arg) {
 	is_signing = is_inline || is_maintain;
 
 	/*
-	 * Get old and new versions now that queryacl has been checked.
+	 * The zone may have been frozen while this update sat in the
+	 * writer's queue.
+	 */
+	if (dns_zone_getupdatedisabled(zone)) {
+		FAILC(DNS_R_REFUSED,
+		      "dynamic update temporarily disabled because the zone is "
+		      "frozen.  Use 'rndc thaw' to re-enable updates.");
+	}
+
+	/*
+	 * An update must not join a batch in which an earlier member
+	 * modified one of its names: the signing code below compares
+	 * 'ver' with the committed version to decide which NSEC/NSEC3
+	 * chain entries and signatures to redo, and that is only right if
+	 * nothing else in the batch touched the name.  The apex is exempt:
+	 * every update bumps the SOA there, it always exists, and its NS
+	 * RRset can never be deleted.
+	 */
+	MSG_SECTION_FOREACH(request, DNS_SECTION_UPDATE, linkedname) {
+		const dns_name_t *name = dns_name(linkedname);
+
+		if (!dns_name_equal(name, zonename) &&
+		    dns_zone_update_nameinbatch(zone, name))
+		{
+			update_log(client, zone, LOGLEVEL_DEBUG,
+				   "deferred to the next batch");
+			CLEANUP(DNS_R_WAIT);
+		}
+	}
+	MSG_SECTION_FOREACH(request, DNS_SECTION_UPDATE, linkedname) {
+		const dns_name_t *name = dns_name(linkedname);
+
+		if (!dns_name_equal(name, zonename)) {
+			dns_zone_update_claimname(zone, name);
+		}
+	}
+
+	/*
+	 * The committed version, for the signing code's before/after
+	 * comparisons; 'ver' is the writer's open version.
 	 */
 	dns_db_currentversion(db, &oldver);
-	CHECK(dns_db_newversion(db, &ver));
 
 	/*
 	 * Check prerequisites.
@@ -2796,6 +2855,20 @@ update_action(void *arg) {
 	}
 
 	update_log(client, zone, LOGLEVEL_DEBUG, "prerequisites are OK");
+
+	/*
+	 * Whether the zone had a DNSKEY RRset before this update, as seen
+	 * by the batch so far (an earlier member may have changed it).
+	 */
+	CHECK(rrset_exists(db, ver, zonename, dns_rdatatype_dnskey,
+			   dns_rdatatype_none, &had_dnskey));
+
+	/*
+	 * From here on 'ver' may carry partial changes of this update; a
+	 * failure can no longer be isolated to this update without rolling
+	 * back the whole batch.
+	 */
+	zu->dirty = true;
 
 	/*
 	 * Process the Update Section.
@@ -3197,8 +3270,6 @@ update_action(void *arg) {
 	 * to the journal.
 	 */
 	if (!ISC_LIST_EMPTY(diff.tuples)) {
-		char *journalfile;
-		dns_journal_t *journal;
 		bool has_dnskey;
 
 		/*
@@ -3217,9 +3288,6 @@ update_action(void *arg) {
 
 		CHECK(rrset_exists(db, ver, zonename, dns_rdatatype_dnskey,
 				   dns_rdatatype_none, &has_dnskey));
-
-		CHECK(rrset_exists(db, oldver, zonename, dns_rdatatype_dnskey,
-				   dns_rdatatype_none, &had_dnskey));
 
 		CHECK(rollback_private(db, privatetype, ver, &diff));
 
@@ -3264,63 +3332,26 @@ update_action(void *arg) {
 			}
 		}
 
-		journalfile = dns_zone_getjournal(zone);
-		if (journalfile != NULL) {
-			update_log(client, zone, LOGLEVEL_DEBUG,
-				   "writing journal %s", journalfile);
-
-			journal = NULL;
-			result = dns_journal_open(mctx, journalfile,
-						  DNS_JOURNAL_CREATE, &journal);
-			if (result != ISC_R_SUCCESS) {
-				FAILS(result, "journal open failed");
-			}
-
-			result = dns_journal_write_transaction(journal, &diff);
-			if (result != ISC_R_SUCCESS) {
-				dns_journal_destroy(&journal);
-				FAILS(result, "journal write failed");
-			}
-
-			dns_journal_destroy(&journal);
-		}
-
 		/*
-		 * XXXRTH  Just a note that this committing code will have
-		 *	   to change to handle databases that need two-phase
-		 *	   commit, but this isn't a priority.
+		 * The writer journals the diff, makes it durable, commits
+		 * 'ver' and only then calls update_done().
 		 */
 		update_log(client, zone, LOGLEVEL_DEBUG,
-			   "committing update transaction");
-
-		dns_db_closeversion(db, &ver, true);
-
-		/*
-		 * Mark the zone as dirty so that it will be written to disk.
-		 */
-		dns_zone_markdirty(zone);
-
-		/*
-		 * Notify secondaries of the change we just made.
-		 */
-		dns_zone_notify(zone, false);
+			   "update applied, waiting for the journal");
+		dns_diff_appendlist(&zu->diff, &diff);
 	} else {
 		update_log(client, zone, LOGLEVEL_DEBUG, "redundant request");
-		dns_db_closeversion(db, &ver, true);
 	}
 	result = ISC_R_SUCCESS;
-	goto common;
 
 cleanup:
 	/*
 	 * The reason for failure should have been logged at this point.
 	 */
-	if (ver != NULL) {
+	if (result != ISC_R_SUCCESS && result != DNS_R_WAIT) {
 		update_log(client, zone, LOGLEVEL_DEBUG, "rolling back");
-		dns_db_closeversion(db, &ver, false);
 	}
 
-common:
 	dns_diff_clear(&temp);
 	dns_diff_clear(&diff);
 
@@ -3328,25 +3359,37 @@ common:
 		dns_db_closeversion(db, &oldver, false);
 	}
 
-	if (db != NULL) {
-		dns_db_detach(&db);
+	return result;
+}
+
+/*
+ * Runs on the zone loop once the writer has committed (or failed) the
+ * update; the response itself is sent from the client's loop.
+ */
+static void
+update_done(dns_zoneupdate_t *zu, isc_result_t result) {
+	update_t *uev = zu->arg;
+	ns_client_t *client = uev->client;
+	isc_mem_t *mctx = client->manager->mctx;
+
+	if (uev->maxbytype != NULL) {
+		isc_mem_cput(mctx, uev->maxbytype, uev->maxbytypelen,
+			     sizeof(*uev->maxbytype));
+		uev->maxbytype = NULL;
 	}
 
-	if (maxbytype != NULL) {
-		isc_mem_cput(mctx, maxbytype, maxbytypelen, sizeof(*maxbytype));
+	if (uev->ssutable != NULL) {
+		dns_ssutable_detach(&uev->ssutable);
 	}
 
-	if (ssutable != NULL) {
-		dns_ssutable_detach(&ssutable);
+	if (result == ISC_R_SUCCESS) {
+		update_log(client, uev->zone, LOGLEVEL_DEBUG,
+			   "committing update transaction");
 	}
 
 	uev->result = result;
-	if (zone != NULL) {
-		INSIST(uev->zone == zone); /* we use this later */
-	}
 
 	isc_async_run(client->manager->loop, updatedone_action, uev);
-	INSIST(ver == NULL);
 }
 
 static void
