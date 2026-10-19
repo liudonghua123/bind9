@@ -10283,6 +10283,16 @@ dns_zone_update_busy(dns_zone_t *zone) {
 	return atomic_load_acquire(&zone->update_busy);
 }
 
+void
+dns_zone_update_flushdeferred(dns_zone_t *zone) {
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(atomic_load_acquire(&zone->update_busy));
+
+	LOCK_ZONE(zone);
+	zone->update_flushpending = true;
+	UNLOCK_ZONE(zone);
+}
+
 static void
 update_names_clear(dns_zone_t *zone) {
 	ISC_LIST_FOREACH(zone->update_names, un, link) {
@@ -10434,15 +10444,32 @@ again:
 static void
 update_idle(dns_zone_t *zone) {
 	isc_time_t now = isc_time_now();
+	bool flush;
 
 	update_compact_deferred(zone);
 
 	LOCK_ZONE(zone);
+	flush = zone->update_flushpending;
+	zone->update_flushpending = false;
 	dns__zone_settimer(zone, now);
 	if (dns__zone_inline_raw(zone)) {
 		dns__zone_settimer(zone->secure, now);
 	}
 	UNLOCK_ZONE(zone);
+
+	if (flush) {
+		/*
+		 * 'rndc freeze' arrived while the batch was in flight; the
+		 * zone is frozen already, dump it now that the batch is in.
+		 */
+		isc_result_t result = dns_zone_flush(zone);
+		if (result != ISC_R_SUCCESS) {
+			dns_zone_log(
+				zone, ISC_LOG_ERROR,
+				"flushing the zone after freeze failed: %s",
+				isc_result_totext(result));
+		}
+	}
 }
 
 /*

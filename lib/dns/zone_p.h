@@ -689,6 +689,7 @@ struct dns_zone {
 	unsigned int update_nbatch;
 	unsigned int update_serial;
 	atomic_bool update_busy;
+	bool update_flushpending;
 
 	isc_stats_t *gluecachestats;
 

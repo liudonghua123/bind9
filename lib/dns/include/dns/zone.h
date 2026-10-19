@@ -869,6 +869,19 @@ dns_zone_update_busy(dns_zone_t *zone);
  * or replace the database while this is true.
  */
 
+void
+dns_zone_update_flushdeferred(dns_zone_t *zone);
+/*%<
+ * Ask the writer to run dns_zone_flush() once the batch currently in
+ * flight has been committed, so that the dump includes it.  Meant for
+ * 'rndc freeze', which runs with the loop manager paused and therefore
+ * cannot wait for the batch itself; it disables updates first, so no
+ * further batch can start before the flush.
+ *
+ * Requires:
+ * \li	dns_zone_update_busy(zone) is true.
+ */
+
 bool
 dns_zone_update_nameinbatch(dns_zone_t *zone, const dns_name_t *name);
 void
