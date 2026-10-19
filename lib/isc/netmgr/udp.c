@@ -840,7 +840,7 @@ udp_flush_sends(isc_nmsocket_t *sock) {
 				ISC_LIST_HEAD(sock->pending_sends);
 			ISC_LIST_UNLINK(sock->pending_sends, uvreq,
 					pending_link);
-			isc__nm_sendcb(sock, uvreq, ISC_R_SUCCESS, true);
+			isc__nm_sendcb(sock, uvreq, ISC_R_SUCCESS, false);
 			sock->npending--;
 		}
 
