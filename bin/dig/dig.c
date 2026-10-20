@@ -3489,7 +3489,7 @@ dig_startup(void) {
 	debug("dig_startup()");
 
 	isc_loopmgr_setup(run_loop, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 }
 
 void

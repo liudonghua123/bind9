@@ -157,7 +157,7 @@ ISC_RUN_TEST_IMPL(isc_statsmulti_multithread) {
 	isc_statsmulti_create(isc_g_mctx, &mt_stats, 1);
 
 	isc_loop_setup(isc_loop_main(), mt_setup_workers, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 
 	/* Check results - should be exactly threads * increments per thread */
 	uint64_t actual_count = isc_statsmulti_get_counter(mt_stats, 0);

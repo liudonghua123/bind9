@@ -878,7 +878,7 @@ main(int argc, char **argv) {
 	}
 
 	isc_loopmgr_setup(run_loop, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 
 	cancel_all();
 	destroy_libs();

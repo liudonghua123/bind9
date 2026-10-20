@@ -2253,7 +2253,7 @@ main(int argc, char *argv[]) {
 	isc_tlsctx_cache_create(isc_g_mctx, &tlsctx_client_cache);
 
 	isc_loop_setup(loop, fulltrace ? run_server : run_resolve, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 
 cleanup:
 	if (tlsctx_client_cache != NULL) {

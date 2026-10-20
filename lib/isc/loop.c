@@ -42,6 +42,7 @@
 #include "async_p.h"
 #include "job_p.h"
 #include "loop_p.h"
+#include "signal_p.h"
 #include "thread_p.h"
 
 /**
@@ -83,6 +84,14 @@ isc__loopmgr_signal(void *arg ISC_ATTR_UNUSED, int signum) {
 	switch (signum) {
 	case SIGINT:
 	case SIGTERM:
+		if (atomic_load(&isc__loopmgr->blocking)) {
+			/* Preserve immediate termination for blocking tools. */
+			struct sigaction sa = { .sa_handler = SIG_DFL };
+			RUNTIME_CHECK(sigemptyset(&sa.sa_mask) == 0);
+			RUNTIME_CHECK(sigaction(signum, &sa, NULL) == 0);
+			RUNTIME_CHECK(raise(signum) == 0);
+			return;
+		}
 		isc_loopmgr_shutdown();
 		break;
 	default:
@@ -180,13 +189,8 @@ shutdown_cb(uv_async_t *handle) {
 	loop->shuttingdown = true;
 
 	if (DEFAULT_LOOP(loopmgr) == CURRENT_LOOP(loopmgr)) {
-		/* Stop the signal handlers */
-		isc_signal_stop(loopmgr->sigterm);
-		isc_signal_stop(loopmgr->sigint);
-
-		/* Free the signal handlers */
-		isc_signal_destroy(&loopmgr->sigterm);
-		isc_signal_destroy(&loopmgr->sigint);
+		/* Join before teardown can release signal callback state. */
+		isc__signal_shutdown();
 	}
 
 	for (isc_worklane_t lane = 0; lane < ISC_WORKLANE_COUNT; lane++) {
@@ -368,13 +372,6 @@ isc_loopmgr_create(isc_mem_t *mctx, uint32_t nloops) {
 	}
 
 	isc__loopmgr = loopmgr;
-
-	loopmgr->sigint = isc_signal_new(isc__loopmgr_signal, loopmgr, SIGINT);
-	loopmgr->sigterm = isc_signal_new(isc__loopmgr_signal, loopmgr,
-					  SIGTERM);
-
-	isc_signal_start(loopmgr->sigint);
-	isc_signal_start(loopmgr->sigterm);
 }
 
 isc_job_t *
@@ -446,7 +443,11 @@ isc_loopmgr_teardown(isc_job_cb cb, void *cbarg) {
 }
 
 void
-isc_loopmgr_run(void) {
+isc_loopmgr_run(const isc_signal_callback_t *callbacks, size_t count) {
+	const isc_signal_callback_t defaults[] = {
+		[SIGINT] = { .cb = isc__loopmgr_signal },
+		[SIGTERM] = { .cb = isc__loopmgr_signal },
+	};
 	REQUIRE(VALID_LOOPMGR(isc__loopmgr));
 	RUNTIME_CHECK(atomic_compare_exchange_strong(&isc__loopmgr->running,
 						     &(bool){ false }, true));
@@ -457,6 +458,12 @@ isc_loopmgr_run(void) {
 	ignore_signal(SIGPIPE, SIG_IGN);
 
 	isc__thread_initialize();
+	if (callbacks == NULL) {
+		REQUIRE(count == 0);
+		callbacks = defaults;
+		count = ARRAY_SIZE(defaults);
+	}
+	isc__signal_start(isc__loopmgr->mctx, callbacks, count);
 
 	/*
 	 * The thread 0 is this one.
@@ -601,8 +608,7 @@ void
 isc_loopmgr_blocking(void) {
 	REQUIRE(VALID_LOOPMGR(isc__loopmgr));
 
-	isc_signal_stop(isc__loopmgr->sigterm);
-	isc_signal_stop(isc__loopmgr->sigint);
+	atomic_store(&isc__loopmgr->blocking, true);
 }
 
 void
@@ -611,8 +617,7 @@ isc_loopmgr_nonblocking(void) {
 
 	REQUIRE(VALID_LOOPMGR(isc__loopmgr));
 
-	isc_signal_start(isc__loopmgr->sigint);
-	isc_signal_start(isc__loopmgr->sigterm);
+	atomic_store(&isc__loopmgr->blocking, false);
 
 	/*
 	 * If an event-loop is set-up at this stage, then update the current

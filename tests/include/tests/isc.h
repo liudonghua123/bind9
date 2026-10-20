@@ -156,7 +156,7 @@ file_path_to_groupname(const char *path, char *out, size_t outlen);
 					  state);                           \
 		}                                                           \
 		isc_loop_setup(isc_loop_main(), loop_test_##name, state);   \
-		isc_loopmgr_run();                                          \
+		isc_loopmgr_run(NULL, 0);                                   \
 	}                                                                   \
 	static void loop_test_##name(void *arg ISC_ATTR_UNUSED)
 

@@ -3995,7 +3995,7 @@ main(int argc, char *argv[]) {
 		 */
 		isc_loopmgr_setup(assignwork, NULL);
 		isc_loopmgr_teardown(abortwork, NULL);
-		isc_loopmgr_run();
+		isc_loopmgr_run(NULL, 0);
 
 		if (!atomic_load(&finished)) {
 			fatal("process aborted by user");

@@ -3561,7 +3561,7 @@ main(int argc, char **argv) {
 	isc_loopmgr_setup(setup_system, NULL);
 	isc_loopmgr_setup(getinput, NULL);
 	isc_loopmgr_teardown(shutdown_program, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 
 	cleanup();
 

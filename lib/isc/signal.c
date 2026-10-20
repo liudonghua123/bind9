@@ -13,85 +13,100 @@
 
 #include <stdlib.h>
 
-#include <isc/loop.h>
+#include <isc/mem.h>
 #include <isc/signal.h>
+#include <isc/thread.h>
+#include <isc/urcu.h>
 #include <isc/uv.h>
 
-#include "loop_p.h"
+#include "signal_p.h"
 
-isc_signal_t *
-isc_signal_new(isc_signal_cb cb, void *cbarg, int signum) {
-	int r;
-	isc_loop_t *loop = isc_loop_main();
-	isc_signal_t *signal = isc_mem_get(isc_loop_getmctx(loop),
-					   sizeof(*signal));
+static struct {
+	isc_mem_t *mctx;
+	uv_loop_t loop;
+	uv_async_t shutdown;
+	uv_sem_t ready;
+	isc_thread_t thread;
+	const isc_signal_callback_t *callbacks;
+	uv_signal_t *watchers;
+	size_t count;
+} signals;
 
-	*signal = (isc_signal_t){
-		.magic = SIGNAL_MAGIC,
-		.cb = cb,
-		.cbarg = cbarg,
-		.signum = signum,
-	};
+static void
+signal_received(uv_signal_t *handle ISC_ATTR_UNUSED, int signum) {
+	const isc_signal_callback_t *callback = &signals.callbacks[signum];
 
-	isc_loop_attach(loop, &signal->loop);
-
-	r = uv_signal_init(&loop->loop, &signal->signal);
-	UV_RUNTIME_CHECK(uv_signal_init, r);
-
-	uv_handle_set_data((uv_handle_t *)&signal->signal, signal);
-
-	return signal;
+	callback->cb(callback->arg, signum);
 }
 
 static void
-isc__signal_destroy_cb(uv_handle_t *handle) {
-	isc_signal_t *signal = uv_handle_get_data(handle);
-	isc_loop_t *loop = NULL;
+signal_shutdown(uv_async_t *handle) {
+	for (size_t i = 0; i < signals.count; i++) {
+		if (signals.callbacks[i].cb != NULL) {
+			uv_close((uv_handle_t *)&signals.watchers[i], NULL);
+		}
+	}
+	uv_close((uv_handle_t *)handle, NULL);
+}
 
-	REQUIRE(VALID_SIGNAL(signal));
+static void *
+signal_run(void *arg ISC_ATTR_UNUSED) {
+	int r = uv_loop_init(&signals.loop);
+	UV_RUNTIME_CHECK(uv_loop_init, r);
+	r = uv_async_init(&signals.loop, &signals.shutdown, signal_shutdown);
+	UV_RUNTIME_CHECK(uv_async_init, r);
 
-	loop = signal->loop;
-	isc_mem_put(loop->mctx, signal, sizeof(*signal));
-	isc_loop_detach(&loop);
+	for (size_t i = 0; i < signals.count; i++) {
+		if (signals.callbacks[i].cb == NULL) {
+			continue;
+		}
+		r = uv_signal_init(&signals.loop, &signals.watchers[i]);
+		UV_RUNTIME_CHECK(uv_signal_init, r);
+		r = uv_signal_start(&signals.watchers[i], signal_received,
+				    (int)i);
+		UV_RUNTIME_CHECK(uv_signal_start, r);
+	}
+	uv_sem_post(&signals.ready);
+
+	rcu_thread_offline();
+	r = uv_run(&signals.loop, UV_RUN_DEFAULT);
+	UV_RUNTIME_CHECK(uv_run, r);
+	rcu_thread_online();
+
+	r = uv_loop_close(&signals.loop);
+	UV_RUNTIME_CHECK(uv_loop_close, r);
+	isc_mem_cput(signals.mctx, signals.watchers, signals.count,
+		     sizeof(*signals.watchers));
+	signals.watchers = NULL;
+	return NULL;
 }
 
 void
-isc_signal_destroy(isc_signal_t **signalp) {
-	isc_signal_t *signal = NULL;
+isc__signal_start(isc_mem_t *mctx, const isc_signal_callback_t *callbacks,
+		  size_t count) {
+	REQUIRE(signals.mctx == NULL);
+	REQUIRE(callbacks != NULL);
+	REQUIRE(count > 0);
 
-	REQUIRE(signalp != NULL);
-	REQUIRE(VALID_SIGNAL(*signalp));
-
-	signal = *signalp;
-	*signalp = NULL;
-
-	uv_close((uv_handle_t *)&signal->signal, isc__signal_destroy_cb);
+	isc_mem_attach(mctx, &signals.mctx);
+	signals.callbacks = callbacks;
+	signals.count = count;
+	signals.watchers = isc_mem_cget(mctx, count, sizeof(*signals.watchers));
+	int r = uv_sem_init(&signals.ready, 0);
+	UV_RUNTIME_CHECK(uv_sem_init, r);
+	isc_thread_create(signal_run, NULL, &signals.thread);
+	isc_thread_setname(signals.thread, "isc-signal");
+	uv_sem_wait(&signals.ready);
+	uv_sem_destroy(&signals.ready);
 }
 
 void
-isc_signal_stop(isc_signal_t *signal) {
-	int r;
-
-	REQUIRE(VALID_SIGNAL(signal));
-	r = uv_signal_stop(&signal->signal);
-	UV_RUNTIME_CHECK(uv_signal_stop, r);
-}
-
-static void
-isc__signal_cb(uv_signal_t *handle, int signum) {
-	isc_signal_t *signal = uv_handle_get_data((uv_handle_t *)handle);
-
-	REQUIRE(VALID_SIGNAL(signal));
-	REQUIRE(signum == signal->signum);
-
-	signal->cb(signal->cbarg, signum);
-}
-
-void
-isc_signal_start(isc_signal_t *signal) {
-	int r;
-
-	REQUIRE(VALID_SIGNAL(signal));
-	r = uv_signal_start(&signal->signal, isc__signal_cb, signal->signum);
-	UV_RUNTIME_CHECK(uv_signal_start, r);
+isc__signal_shutdown(void) {
+	REQUIRE(signals.mctx != NULL);
+	int r = uv_async_send(&signals.shutdown);
+	UV_RUNTIME_CHECK(uv_async_send, r);
+	isc_thread_join(signals.thread, NULL);
+	signals.callbacks = NULL;
+	signals.count = 0;
+	isc_mem_detach(&signals.mctx);
 }

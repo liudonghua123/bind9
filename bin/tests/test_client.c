@@ -407,7 +407,7 @@ run_cb(void *arg) {
 static void
 run(void) {
 	isc_loop_setup(isc_loop_main(), run_cb, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 }
 
 int

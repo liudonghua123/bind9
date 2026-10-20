@@ -95,8 +95,7 @@ typedef struct isc_loopmgr {
 	atomic_bool paused;
 
 	/* signal handling */
-	isc_signal_t *sigint;
-	isc_signal_t *sigterm;
+	atomic_bool blocking;
 
 	/* pause/resume */
 	isc_barrier_t pausing;
@@ -111,21 +110,6 @@ typedef struct isc_loopmgr {
 	/* per-thread objects */
 	isc_loop_t *loops;
 } isc_loopmgr_t;
-
-/*
- * Signal Handler
- */
-#define SIGNAL_MAGIC	ISC_MAGIC('S', 'I', 'G', ' ')
-#define VALID_SIGNAL(t) ISC_MAGIC_VALID(t, SIGNAL_MAGIC)
-
-struct isc_signal {
-	int magic;
-	uv_signal_t signal;
-	isc_loop_t *loop;
-	isc_signal_cb cb;
-	void *cbarg;
-	int signum;
-};
 
 /*
  * Job to be scheduled in an event loop

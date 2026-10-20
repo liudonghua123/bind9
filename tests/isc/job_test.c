@@ -88,7 +88,7 @@ ISC_RUN_TEST_IMPL(isc_job_run) {
 
 	isc_loopmgr_setup(job_run_cb, NULL);
 
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 
 	assert_int_equal(atomic_load(&scheduled), atomic_load(&executed));
 }
@@ -123,7 +123,7 @@ job_multiple(void *arg ISC_ATTR_UNUSED) {
 ISC_RUN_TEST_IMPL(isc_job_multiple) {
 	string[0] = '\0';
 	isc_loop_setup(isc_loop_main(), job_multiple, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 	assert_string_equal(string, "12345");
 }
 

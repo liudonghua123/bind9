@@ -64,7 +64,7 @@ ISC_RUN_TEST_IMPL(isc_loopmgr) {
 	isc_loopmgr_setup(count, NULL);
 	isc_loop_setup(isc_loop_main(), shutdown_loopmgr, NULL);
 
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 
 	assert_int_equal(atomic_load(&scheduled), isc_loopmgr_nloops());
 }
@@ -81,7 +81,7 @@ ISC_RUN_TEST_IMPL(isc_loopmgr_runjob) {
 	atomic_store(&scheduled, 0);
 
 	isc_loopmgr_setup(runjob, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 	assert_int_equal(atomic_load(&scheduled), isc_loopmgr_nloops());
 }
 
@@ -105,27 +105,82 @@ pause_loopmgr(void *arg ISC_ATTR_UNUSED) {
 ISC_RUN_TEST_IMPL(isc_loopmgr_pause) {
 	isc_loop_setup(isc_loop_main(), pause_loopmgr, NULL);
 	isc_loop_setup(isc_loop_main(), shutdown_loopmgr, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
+}
+
+static void
+send_signal(int signum) {
+	assert_int_equal(kill(getpid(), signum), 0);
+
+	/* The signal must be handled while the main loop is still busy. */
+	uint64_t deadline = uv_hrtime() + 5 * NS_PER_SEC;
+	while (!atomic_load(&isc__loopmgr->shuttingdown) &&
+	       uv_hrtime() < deadline)
+	{
+		isc_thread_yield();
+	}
+	assert_true(atomic_load(&isc__loopmgr->shuttingdown));
 }
 
 static void
 send_sigint(void *arg ISC_ATTR_UNUSED) {
-	kill(getpid(), SIGINT);
+	send_signal(SIGINT);
 }
 
 ISC_RUN_TEST_IMPL(isc_loopmgr_sigint) {
 	isc_loop_setup(isc_loop_main(), send_sigint, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 }
 
 static void
 send_sigterm(void *arg ISC_ATTR_UNUSED) {
-	kill(getpid(), SIGINT);
+	send_signal(SIGTERM);
 }
 
 ISC_RUN_TEST_IMPL(isc_loopmgr_sigterm) {
 	isc_loop_setup(isc_loop_main(), send_sigterm, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
+}
+
+static atomic_uint received;
+static atomic_bool off_loop;
+
+static void
+signal_received(void *arg ISC_ATTR_UNUSED, int signum) {
+	atomic_store(&off_loop, isc_loop() == NULL && signum == SIGUSR1);
+	isc_async_run(isc_loop_main(), count, NULL);
+	atomic_fetch_add(&received, 1);
+}
+
+static void
+exercise_watcher(void *arg ISC_ATTR_UNUSED) {
+	/* Signals must also work while the application loops are paused. */
+	isc_loopmgr_pause();
+
+	for (unsigned int i = 1; i <= 2; i++) {
+		assert_int_equal(kill(getpid(), SIGUSR1), 0);
+		uint64_t deadline = uv_hrtime() + 5 * NS_PER_SEC;
+		while (atomic_load(&received) != i && uv_hrtime() < deadline) {
+			isc_thread_yield();
+		}
+		assert_int_equal(atomic_load(&received), i);
+		assert_true(atomic_load(&off_loop));
+	}
+	assert_int_equal(atomic_load(&scheduled), 0);
+	isc_loopmgr_resume();
+	isc_loopmgr_shutdown();
+}
+
+ISC_RUN_TEST_IMPL(isc_loopmgr_signal_thread) {
+	atomic_store(&scheduled, 0);
+	atomic_store(&received, 0);
+	atomic_store(&off_loop, false);
+	const isc_signal_callback_t callbacks[] = {
+		[SIGUSR1] = { .cb = signal_received },
+	};
+	isc_loop_setup(isc_loop_main(), exercise_watcher, NULL);
+	isc_loopmgr_run(callbacks, ARRAY_SIZE(callbacks));
+	assert_int_equal(atomic_load(&scheduled), 2);
 }
 
 ISC_TEST_LIST_START
@@ -134,6 +189,8 @@ ISC_TEST_ENTRY_CUSTOM(isc_loopmgr_pause, setup_loopmgr, teardown_loopmgr)
 ISC_TEST_ENTRY_CUSTOM(isc_loopmgr_runjob, setup_loopmgr, teardown_loopmgr)
 ISC_TEST_ENTRY_CUSTOM(isc_loopmgr_sigint, setup_loopmgr, teardown_loopmgr)
 ISC_TEST_ENTRY_CUSTOM(isc_loopmgr_sigterm, setup_loopmgr, teardown_loopmgr)
+ISC_TEST_ENTRY_CUSTOM(isc_loopmgr_signal_thread, setup_loopmgr,
+		      teardown_loopmgr)
 ISC_TEST_LIST_END
 
 ISC_TEST_MAIN

@@ -63,7 +63,7 @@ async_setup_cb(void *arg ISC_ATTR_UNUSED) {
 
 ISC_RUN_TEST_IMPL(isc_async_run) {
 	isc_loop_setup(isc_loop_main(), async_setup_cb, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 	assert_int_equal(atomic_load(&scheduled), isc_loopmgr_nloops());
 }
 
@@ -92,7 +92,7 @@ async_multiple(void *arg ISC_ATTR_UNUSED) {
 ISC_RUN_TEST_IMPL(isc_async_multiple) {
 	string[0] = '\0';
 	isc_loop_setup(isc_loop_main(), async_multiple, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 	assert_string_equal(string, "12345");
 }
 

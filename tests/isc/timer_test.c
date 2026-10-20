@@ -89,7 +89,7 @@ setup_test(isc_timertype_t timertype, isc_interval_t *interval,
 	atomic_store(&errcnt, ISC_R_SUCCESS);
 
 	isc_loop_setup(isc_loop_main(), setup_test_run, &arg);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 
 	assert_int_equal(atomic_load(&errcnt), ISC_R_SUCCESS);
 

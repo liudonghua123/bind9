@@ -373,7 +373,7 @@ ISC_RUN_TEST_IMPL(qpmulti) {
 	setup_logging();
 	setup_items();
 	isc_loop_setup(isc_loop_main(), many_transactions, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 	rcu_barrier();
 	isc_loopmgr_destroy();
 }

@@ -874,7 +874,7 @@ main(void) {
 	isc_loopmgr_create(isc_g_mctx, nloops);
 	setup_tickers(isc_g_mctx);
 	isc_loop_setup(isc_loop_main(), startup, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 	isc_loopmgr_destroy();
 
 	isc_mem_free(isc_g_mctx, item);

@@ -9278,12 +9278,6 @@ shutdown_server(void *arg) {
 	named_os_notify_systemd("STOPPING=1\n");
 	named_os_notify_close();
 
-	isc_signal_stop(server->sighup);
-	isc_signal_destroy(&server->sighup);
-
-	isc_signal_stop(server->sigusr1);
-	isc_signal_destroy(&server->sigusr1);
-
 	/*
 	 * We need to shutdown the interface before going
 	 * exclusive (which would pause the netmgr).
@@ -9617,14 +9611,6 @@ named_server_create(isc_mem_t *mctx, named_server_t **serverp) {
 
 	isc_loop_setup(isc_loop_main(), run_server, server);
 	isc_loop_teardown(isc_loop_main(), shutdown_server, server);
-
-	/* Add SIGHUP reload handler  */
-	server->sighup = isc_signal_new(named_server_reloadwanted, server,
-					SIGHUP);
-
-	/* Add SIGUSR2 closelogs handler */
-	server->sigusr1 = isc_signal_new(named_server_closelogswanted, server,
-					 SIGUSR1);
 
 	isc_stats_create(server->mctx, &server->sockstats,
 			 isc_sockstatscounter_max);
@@ -15262,3 +15248,21 @@ named_server_getmemprof(void) {
 	return memprof_status_text[MEMPROF_UNSUPPORTED];
 }
 #endif /* JEMALLOC_API_SUPPORTED */
+
+static void
+shutdown_wanted(void *arg ISC_ATTR_UNUSED, int signum ISC_ATTR_UNUSED) {
+	isc_loopmgr_shutdown();
+}
+
+void
+named_server_run(named_server_t *server) {
+	const isc_signal_callback_t callbacks[] = {
+		[SIGINT] = { .cb = shutdown_wanted },
+		[SIGTERM] = { .cb = shutdown_wanted },
+		[SIGHUP] = { .cb = named_server_reloadwanted, .arg = server },
+		[SIGUSR1] = { .cb = named_server_closelogswanted,
+			      .arg = server },
+	};
+
+	isc_loopmgr_run(callbacks, ARRAY_SIZE(callbacks));
+}

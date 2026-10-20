@@ -1494,16 +1494,10 @@ main(int argc, char *argv[]) {
 	INSIST(named_g_server != NULL);
 
 	/*
-	 * Start things running
-	 */
-	isc_signal_start(named_g_server->sighup);
-	isc_signal_start(named_g_server->sigusr1);
-
-	/*
 	 * Pause the loop manager in fatal.
 	 */
 	named_g_loopmgr_running = true;
-	isc_loopmgr_run();
+	named_server_run(named_g_server);
 
 #ifdef HAVE_LIBSCF
 	if (named_smf_want_disable == 1) {

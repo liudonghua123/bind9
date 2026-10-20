@@ -66,7 +66,7 @@ ISC_RUN_TEST_IMPL(isc_work_enqueue) {
 
 	isc_loop_setup(isc_loop_main(), work_enqueue_cb, NULL);
 
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 
 	assert_int_equal(atomic_load(&scheduled), 1);
 }

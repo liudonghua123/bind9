@@ -81,7 +81,7 @@ rundelegtest(isc_job_cb testcb) {
 	isc_loopmgr_create(isc_g_mctx, 1);
 
 	isc_loop_setup(isc_loop_main(), testcb, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 
 	isc_loopmgr_destroy();
 }

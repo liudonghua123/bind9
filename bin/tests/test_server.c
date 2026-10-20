@@ -292,7 +292,7 @@ static void
 run(void) {
 	isc_loop_setup(isc_loop_main(), run_cb, NULL);
 	isc_loop_teardown(isc_loop_main(), stop_cb, NULL);
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 }
 
 int

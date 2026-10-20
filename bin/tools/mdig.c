@@ -2187,7 +2187,7 @@ main(int argc, char *argv[]) {
 		} while (1);
 	}
 
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 
 	ISC_LIST_FOREACH(queries, query, link) {
 		free_query(query);

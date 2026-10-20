@@ -926,7 +926,7 @@ main(int argc, char **argv) {
 	}
 	in_use = !in_use;
 
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 
 	puts("");
 	debug("done, and starting to shut down");

@@ -18,6 +18,7 @@
 #include <isc/job.h>
 #include <isc/mem.h>
 #include <isc/refcount.h>
+#include <isc/signal.h>
 #include <isc/types.h>
 #include <isc/urcu.h>
 #include <isc/work.h>
@@ -64,10 +65,14 @@ isc_loopmgr_shutdown(void);
  */
 
 void
-isc_loopmgr_run(void);
+isc_loopmgr_run(const isc_signal_callback_t *callbacks, size_t count);
 /*%<
  * Run the loops in loop manager. Each loop will start by running the
  * function (or functions) set by isc_loopmgr_setup() or isc_loop_setup().
+ * A NULL callback table selects the default SIGINT/SIGTERM handlers. Otherwise,
+ * the table is indexed by signal number; entries with a NULL callback are
+ * skipped. The table must remain valid until this function returns. Signal
+ * callbacks run on the signal thread and must not block or use RCU.
  */
 
 void
@@ -180,15 +185,10 @@ isc_loopmgr_blocking(void);
 void
 isc_loopmgr_nonblocking(void);
 /*%<
- * isc_loopmgr_blocking() stops the SIGINT and SIGTERM signal handlers
- * during blocking operations, for example while waiting for user
- * interaction; isc_loopmgr_nonblocking() restarts them.
- *
- * Because of this, `isc_loopmgr_nonblocking()` also internally calls
- * `uv_update_time()` from the current loop which ensures that code running
- * after `_nonblocking()` call would have the updated current time. (It's
- * important, for instance, if there are network IO to avoid wrong timeout
- * detections.)
+ * isc_loopmgr_blocking() selects immediate termination on SIGINT/SIGTERM
+ * during blocking operations, for example while waiting for user input.
+ * isc_loopmgr_nonblocking() restores graceful shutdown. It also refreshes the current
+ * loop time so network I/O uses up-to-date timeouts.
  */
 
 isc_time_t

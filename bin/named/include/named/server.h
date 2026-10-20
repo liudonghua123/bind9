@@ -100,9 +100,6 @@ struct named_server {
 	isc_tlsctx_cache_t *tlsctx_server_cache;
 	isc_tlsctx_cache_t *tlsctx_client_cache;
 
-	isc_signal_t *sighup;
-	isc_signal_t *sigusr1;
-
 	cfg_aclconfctx_t *aclctx;
 	cfg_obj_t	 *userconfig;
 	cfg_obj_t	 *effectiveconfig;
@@ -424,3 +421,6 @@ isc_result_t
 named_register_one_plugin(const cfg_obj_t *config, const cfg_obj_t *obj,
 			  cfg_aclconfctx_t *aclctx, const char *plugin_path,
 			  const cfg_token_t *parameters, void *callback_data);
+
+void
+named_server_run(named_server_t *server);

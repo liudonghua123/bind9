@@ -1055,7 +1055,7 @@ main(int argc, char **argv) {
 		get_addresses(servername, (in_port_t)remoteport);
 	}
 
-	isc_loopmgr_run();
+	isc_loopmgr_run(NULL, 0);
 
 	isccc_ccmsg_invalidate(&rndc_ccmsg);
 
