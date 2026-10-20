@@ -1025,10 +1025,11 @@ first_header(dns_vectop_t *top) {
 }
 
 static dns_vecheader_t *
-first_existing_header(dns_vectop_t *top, uint32_t serial) {
+first_existing_header(dns_vectop_t *top, uint32_t serial, bool *active) {
 	ISC_SLIST_FOREACH(header, top->headers, next_header) {
 		if (header->serial <= serial && !IGNORE(header)) {
 			if (header->count != 0) {
+				SET_IF_NOT_NULL(active, true);
 				return header;
 			}
 			break;
@@ -1267,7 +1268,7 @@ setnsec3parameters(dns_db_t *db, qpz_version_t *version) {
 		if (top->typepair != dns_rdatatype_nsec3param) {
 			continue;
 		}
-		found = first_existing_header(top, version->serial);
+		found = first_existing_header(top, version->serial, NULL);
 	}
 
 	if (found != NULL) {
@@ -1747,7 +1748,8 @@ qpzone_findrdataset(dns_db_t *db, dns_dbnode_t *dbnode,
 	}
 
 	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
-		dns_vecheader_t *header = first_existing_header(top, serial);
+		dns_vecheader_t *header = first_existing_header(top, serial,
+								NULL);
 		if (header != NULL) {
 			/*
 			 * We have an active, extant rdataset.  If it's a
@@ -1864,13 +1866,12 @@ cname_and_other(qpznode_t *node, uint32_t serial) {
 	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
 		dns_rdatatype_t rdtype = DNS_TYPEPAIR_TYPE(top->typepair);
 		if (rdtype == dns_rdatatype_cname) {
-			if (first_existing_header(top, serial) != NULL) {
-				cname = true;
-			}
+			(void)first_existing_header(top, serial, &cname);
 		} else if (rdtype != dns_rdatatype_nsec &&
 			   rdtype != dns_rdatatype_rrsig)
 		{
-			if (first_existing_header(top, serial) != NULL) {
+			if (first_existing_header(top, serial, &other) != NULL)
+			{
 				if (!prio_type(rdtype)) {
 					/*
 					 * CNAME is in the priority list, so if
@@ -1880,7 +1881,6 @@ cname_and_other(qpznode_t *node, uint32_t serial) {
 					 */
 					return cname;
 				}
-				other = true;
 			}
 		}
 
@@ -2854,15 +2854,14 @@ qpznode_find_rrset(qpznode_t *node, qpz_version_t *version,
 
 	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
 		if (top->typepair == typepair) {
-			found = first_existing_header(top, version->serial);
-			match.active = match.active || (found != NULL);
+			found = first_existing_header(top, version->serial,
+						      &match.active);
 		} else if (top->typepair == sigpair) {
-			foundsig = first_existing_header(top, version->serial);
-			match.active = match.active || (foundsig != NULL);
+			foundsig = first_existing_header(top, version->serial,
+							 &match.active);
 		} else {
-			match.active = match.active ||
-				       first_existing_header(
-					       top, version->serial) != NULL;
+			first_existing_header(top, version->serial,
+					      &match.active);
 		}
 		if (found != NULL && foundsig != NULL) {
 			break;
@@ -2939,7 +2938,7 @@ qpz_match_move(qpz_match_t *match) {
 static bool
 node_active(qpz_search_t *search, qpznode_t *node) {
 	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
-		if (first_existing_header(top, search->serial) != NULL) {
+		if (first_existing_header(top, search->serial, NULL) != NULL) {
 			return true;
 		}
 	}
@@ -3478,18 +3477,19 @@ qpznode_find_zonecut(qpznode_t *node, qpz_version_t *version,
 		if (maybe_zonecut &&
 		    top->typepair == DNS_TYPEPAIR(dns_rdatatype_ns))
 		{
-			ns_header = first_existing_header(top, version->serial);
+			ns_header = first_existing_header(top, version->serial,
+							  NULL);
 		} else if (!exact &&
 			   top->typepair == DNS_TYPEPAIR(dns_rdatatype_dname))
 		{
-			dname_header = first_existing_header(top,
-							     version->serial);
+			dname_header = first_existing_header(
+				top, version->serial, NULL);
 		} else if (!exact &&
 			   top->typepair ==
 				   DNS_SIGTYPEPAIR(dns_rdatatype_dname))
 		{
-			sigdname_header =
-				first_existing_header(top, version->serial);
+			sigdname_header = first_existing_header(
+				top, version->serial, NULL);
 		}
 	}
 
@@ -3553,8 +3553,8 @@ qpznode_find_answer(qpznode_t *node, qpz_version_t *version,
 
 	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
 		if (top->typepair == type || type == dns_rdatatype_any) {
-			dns_vecheader_t *header =
-				first_existing_header(top, version->serial);
+			dns_vecheader_t *header = first_existing_header(
+				top, version->serial, NULL);
 			if (header == NULL) {
 				continue;
 			}
@@ -3580,11 +3580,11 @@ qpznode_find_answer(qpznode_t *node, qpz_version_t *version,
 		} else if (cname_ok &&
 			   top->typepair == DNS_TYPEPAIR(dns_rdatatype_cname))
 		{
-			cname = first_existing_header(top, version->serial);
-			match.active = match.active || (cname != NULL);
+			cname = first_existing_header(top, version->serial,
+						      &match.active);
 		} else if (top->typepair == answersigpair) {
-			answersig = first_existing_header(top, version->serial);
-			match.active = match.active || (answersig != NULL);
+			answersig = first_existing_header(top, version->serial,
+							  &match.active);
 			if (answer != NULL && answersig != NULL) {
 				break;
 			}
@@ -3592,26 +3592,24 @@ qpznode_find_answer(qpznode_t *node, qpz_version_t *version,
 			   top->typepair ==
 				   DNS_SIGTYPEPAIR(dns_rdatatype_cname))
 		{
-			cnamesig = first_existing_header(top, version->serial);
-			match.active = match.active || (cnamesig != NULL);
+			cnamesig = first_existing_header(top, version->serial,
+							 &match.active);
 		} else if (!force_nsec3 &&
 			   top->typepair == DNS_TYPEPAIR(dns_rdatatype_nsec) &&
 			   version->secure == QPZ_SECURITY_NSEC)
 		{
-			nsecheader = first_existing_header(top,
-							   version->serial);
-			match.active = match.active || (nsecheader != NULL);
+			nsecheader = first_existing_header(top, version->serial,
+							   &match.active);
 		} else if (!force_nsec3 &&
 			   top->typepair ==
 				   DNS_SIGTYPEPAIR(dns_rdatatype_nsec) &&
 			   version->secure == QPZ_SECURITY_NSEC)
 		{
-			nsecsig = first_existing_header(top, version->serial);
-			match.active = match.active || (nsecsig != NULL);
+			nsecsig = first_existing_header(top, version->serial,
+							&match.active);
 		} else if (!force_nsec3) {
-			match.active = match.active ||
-				       first_existing_header(
-					       top, version->serial) != NULL;
+			(void)first_existing_header(top, version->serial,
+						    &match.active);
 		}
 	}
 
@@ -4062,7 +4060,8 @@ rdatasetiter_first(dns_rdatasetiter_t *iterator DNS__DB_FLARG) {
 	NODE_RDLOCK(nlock, &nlocktype);
 
 	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
-		qrditer->current = first_existing_header(top, version->serial);
+		qrditer->current = first_existing_header(top, version->serial,
+							 NULL);
 
 		if (qrditer->current != NULL) {
 			qrditer->currenttop = top;
@@ -4103,8 +4102,8 @@ rdatasetiter_next(dns_rdatasetiter_t *iterator DNS__DB_FLARG) {
 	 */
 	if (from != NULL) {
 		ISC_SLIST_FOREACH_FROM(top, node->next_type, next_type, from) {
-			qrditer->current =
-				first_existing_header(top, version->serial);
+			qrditer->current = first_existing_header(
+				top, version->serial, NULL);
 			if (qrditer->current != NULL) {
 				qrditer->currenttop = top;
 				break;
