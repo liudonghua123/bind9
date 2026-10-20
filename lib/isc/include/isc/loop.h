@@ -53,10 +53,22 @@ isc_loopmgr_destroy(void);
  * Destroy the loop manager.
  */
 
+bool
+isc_loopmgr_shuttingdown(void);
+/*%<
+ * Whether shutdown has been requested, including without a loop manager.
+ */
+
+void
+isc_loopmgr_stop(void);
+/*%<
+ * Stop the application loops without requesting process-wide cancellation.
+ */
+
 void
 isc_loopmgr_shutdown(void);
 /*%<
- * Request shutdown of the loop manager.
+ * Request shutdown. If a loop manager exists, also notify its loops.
  *
  * This will stop all signal handlers and send shutdown events to
  * all active loops. As a final action on shutting down, each loop

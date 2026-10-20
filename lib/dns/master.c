@@ -309,7 +309,7 @@ loadctx_destroy(dns_loadctx_t *lctx);
 
 #define MANYERRS(lctx, result)                                     \
 	((result != ISC_R_SUCCESS) && (result != ISC_R_IOERROR) && \
-	 LCTX_MANYERRORS(lctx))
+	 (result != ISC_R_CANCELED) && LCTX_MANYERRORS(lctx))
 
 #define SETRESULT(lctx, r)                     \
 	if ((lctx)->result == ISC_R_SUCCESS) { \
@@ -736,6 +736,12 @@ genname(char *name, int it, char *buffer, size_t length) {
 	return ISC_R_SUCCESS;
 }
 
+static bool
+load_canceled(dns_loadctx_t *lctx) {
+	return atomic_load_acquire(&lctx->canceled) ||
+	       isc_loopmgr_shuttingdown();
+}
+
 static isc_result_t
 generate(dns_loadctx_t *lctx, char *range, char *lhs, char *gtype, char *rhs,
 	 const char *source, unsigned int line) {
@@ -807,6 +813,9 @@ generate(dns_loadctx_t *lctx, char *range, char *lhs, char *gtype, char *rhs,
 	}
 
 	for (i = start; i <= (unsigned int)stop; i += step) {
+		if (load_canceled(lctx)) {
+			CLEANUP(ISC_R_CANCELED);
+		}
 		result = genname(lhs, i, lhsbuf, DNS_MASTER_LHS);
 		if (result != ISC_R_SUCCESS) {
 			goto error_cleanup;
@@ -1067,7 +1076,7 @@ load_text(dns_loadctx_t *lctx) {
 	while (true) {
 		dns_rdatalist_t *this = NULL;
 
-		if (atomic_load_acquire(&lctx->canceled)) {
+		if (load_canceled(lctx)) {
 			result = ISC_R_CANCELED;
 			goto log_and_cleanup;
 		}
@@ -2044,6 +2053,11 @@ load_text(dns_loadctx_t *lctx) {
 	next_line:;
 	}
 
+	if (load_canceled(lctx)) {
+		result = ISC_R_CANCELED;
+		goto log_and_cleanup;
+	}
+
 	/*
 	 * Commit what has not yet been committed.
 	 */
@@ -2328,6 +2342,10 @@ load_raw(dns_loadctx_t *lctx) {
 		size_t minlen, readlen;
 		bool sequential_read = false;
 
+		if (load_canceled(lctx)) {
+			CLEANUP(ISC_R_CANCELED);
+		}
+
 		/* Read the data length */
 		isc_buffer_clear(&target);
 		INSIST(isc_buffer_availablelength(&target) >= sizeof(totallen));
@@ -2516,6 +2534,10 @@ load_raw(dns_loadctx_t *lctx) {
 		if (result != ISC_R_SUCCESS) {
 			goto cleanup;
 		}
+	}
+
+	if (load_canceled(lctx)) {
+		CLEANUP(ISC_R_CANCELED);
 	}
 
 	if (result == ISC_R_SUCCESS && lctx->result != ISC_R_SUCCESS) {

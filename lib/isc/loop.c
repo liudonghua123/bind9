@@ -42,7 +42,6 @@
 #include "async_p.h"
 #include "job_p.h"
 #include "loop_p.h"
-#include "signal_p.h"
 #include "thread_p.h"
 
 /**
@@ -51,6 +50,7 @@
 
 thread_local isc_loop_t *isc__loop_local = NULL;
 isc_loopmgr_t *isc__loopmgr = NULL;
+static atomic_bool shuttingdown = false;
 
 static void
 ignore_signal(int sig, void (*handler)(int)) {
@@ -61,10 +61,25 @@ ignore_signal(int sig, void (*handler)(int)) {
 	}
 }
 
+bool
+isc_loopmgr_shuttingdown(void) {
+	return atomic_load(&shuttingdown);
+}
+
 void
 isc_loopmgr_shutdown(void) {
+	atomic_store(&shuttingdown, true);
+	if (isc__loopmgr != NULL) {
+		isc_loopmgr_stop();
+	}
+}
+
+void
+isc_loopmgr_stop(void) {
 	isc_loopmgr_t *loopmgr = isc__loopmgr;
-	if (!atomic_compare_exchange_strong(&loopmgr->shuttingdown,
+	REQUIRE(VALID_LOOPMGR(loopmgr));
+
+	if (!atomic_compare_exchange_strong(&loopmgr->stop_requested,
 					    &(bool){ false }, true))
 	{
 		return;
@@ -72,9 +87,7 @@ isc_loopmgr_shutdown(void) {
 
 	for (size_t i = 0; i < loopmgr->nloops; i++) {
 		isc_loop_t *loop = &loopmgr->loops[i];
-		int r;
-
-		r = uv_async_send(&loop->shutdown_trigger);
+		int r = uv_async_send(&loop->shutdown_trigger);
 		UV_RUNTIME_CHECK(uv_async_send, r);
 	}
 }
@@ -190,7 +203,7 @@ shutdown_cb(uv_async_t *handle) {
 
 	if (DEFAULT_LOOP(loopmgr) == CURRENT_LOOP(loopmgr)) {
 		/* Join before teardown can release signal callback state. */
-		isc__signal_shutdown();
+		isc_signal_stop();
 	}
 
 	for (isc_worklane_t lane = 0; lane < ISC_WORKLANE_COUNT; lane++) {
@@ -343,6 +356,7 @@ void
 isc_loopmgr_create(isc_mem_t *mctx, uint32_t nloops) {
 	REQUIRE(isc__loopmgr == NULL);
 	REQUIRE(nloops > 0);
+	atomic_store(&shuttingdown, false);
 
 	isc_loopmgr_t *loopmgr = NULL;
 
@@ -463,7 +477,7 @@ isc_loopmgr_run(const isc_signal_callback_t *callbacks, size_t count) {
 		callbacks = defaults;
 		count = ARRAY_SIZE(defaults);
 	}
-	isc__signal_start(isc__loopmgr->mctx, callbacks, count);
+	isc_signal_start(isc__loopmgr->mctx, callbacks, count);
 
 	/*
 	 * The thread 0 is this one.

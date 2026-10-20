@@ -90,7 +90,7 @@ typedef struct isc_loopmgr {
 
 	uint_fast32_t nloops;
 
-	atomic_bool shuttingdown;
+	atomic_bool stop_requested;
 	atomic_bool running;
 	atomic_bool paused;
 

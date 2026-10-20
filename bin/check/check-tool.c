@@ -20,6 +20,7 @@
 
 #include <isc/buffer.h>
 #include <isc/log.h>
+#include <isc/loop.h>
 #include <isc/mem.h>
 #include <isc/net.h>
 #include <isc/region.h>
@@ -604,6 +605,11 @@ checksrv(dns_zone_t *zone, const dns_name_t *name, const dns_name_t *owner) {
 	}
 }
 
+void
+cancel_check(void *arg ISC_ATTR_UNUSED, int signum ISC_ATTR_UNUSED) {
+	isc_loopmgr_shutdown();
+}
+
 isc_result_t
 setup_logging(FILE *errout) {
 	isc_logconfig_t *logconfig = isc_logconfig_get();
@@ -629,6 +635,10 @@ load_zone(isc_mem_t *mctx, const char *zonename, const char *filename,
 	dns_zone_t *zone = NULL;
 
 	REQUIRE(zonep == NULL || *zonep == NULL);
+
+	if (isc_loopmgr_shuttingdown()) {
+		return ISC_R_CANCELED;
+	}
 
 	if (debug) {
 		fprintf(stderr, "loading \"%s\" from \"%s\" class \"%s\"\n",

@@ -1327,7 +1327,7 @@ dump_rdatasets_raw(isc_mem_t *mctx, const dns_name_t *owner_name,
 static const int initial_buffer_length = 1200;
 
 static isc_result_t
-dumptostream(dns_dumpctx_t *dctx);
+dumptostream(dns_dumpctx_t *dctx, bool check_shutdown);
 
 static void
 dumpctx_destroy(dns_dumpctx_t *dctx) {
@@ -1466,7 +1466,7 @@ master_dump(void *data) {
 	if (atomic_load_acquire(&dctx->canceled)) {
 		result = ISC_R_CANCELED;
 	} else {
-		result = dumptostream(dctx);
+		result = dumptostream(dctx, false);
 	}
 
 	if (dctx->file != NULL) {
@@ -1648,8 +1648,9 @@ writeheader(dns_dumpctx_t *dctx) {
 	return result;
 }
 
+/* File dumps may still be needed to flush zones during shutdown. */
 static isc_result_t
-dumptostream(dns_dumpctx_t *dctx) {
+dumptostream(dns_dumpctx_t *dctx, bool check_shutdown) {
 	isc_result_t result = ISC_R_SUCCESS;
 	isc_buffer_t buffer;
 	char *bufmem;
@@ -1672,6 +1673,12 @@ dumptostream(dns_dumpctx_t *dctx) {
 	DNS_DBITERATOR_FOREACH(dctx->dbiter) {
 		dns_rdatasetiter_t *rdsiter = NULL;
 		dns_dbnode_t *node = NULL;
+
+		if (atomic_load_acquire(&dctx->canceled) ||
+		    (check_shutdown && isc_loopmgr_shuttingdown()))
+		{
+			CLEANUP(ISC_R_CANCELED);
+		}
 
 		result = dns_dbiterator_current(dctx->dbiter, &node, name);
 		if (result != ISC_R_SUCCESS && result != DNS_R_NEWORIGIN) {
@@ -1707,6 +1714,12 @@ dumptostream(dns_dumpctx_t *dctx) {
 			goto cleanup;
 		}
 		dns_db_detachnode(&node);
+	}
+
+	if (atomic_load_acquire(&dctx->canceled) ||
+	    (check_shutdown && isc_loopmgr_shuttingdown()))
+	{
+		CLEANUP(ISC_R_CANCELED);
 	}
 
 	if (result == ISC_R_NOMORE) {
@@ -1757,7 +1770,7 @@ dns_master_dumptostream(isc_mem_t *mctx, dns_db_t *db, dns_dbversion_t *version,
 	RETERR(dumpctx_create(mctx, db, version, style, f, &dctx, format,
 			      header));
 
-	result = dumptostream(dctx);
+	result = dumptostream(dctx, true);
 	INSIST(result != DNS_R_CONTINUE);
 	dns_dumpctx_detach(&dctx);
 
@@ -1864,7 +1877,7 @@ dns_master_dump(isc_mem_t *mctx, dns_db_t *db, dns_dbversion_t *version,
 	CHECK(dumpctx_create(mctx, db, version, style, f, &dctx, format,
 			     header));
 
-	result = dumptostream(dctx);
+	result = dumptostream(dctx, false);
 	INSIST(result != DNS_R_CONTINUE);
 	dns_dumpctx_detach(&dctx);
 

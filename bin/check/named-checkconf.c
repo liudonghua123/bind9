@@ -15,6 +15,7 @@
 
 #include <defaultconfig.h>
 #include <errno.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,8 +26,10 @@
 #include <isc/hash.h>
 #include <isc/lib.h>
 #include <isc/log.h>
+#include <isc/loop.h>
 #include <isc/mem.h>
 #include <isc/result.h>
+#include <isc/signal.h>
 #include <isc/string.h>
 #include <isc/util.h>
 
@@ -457,6 +460,9 @@ configure_view(const char *vclass, const char *view, const cfg_obj_t *config,
 	}
 
 	CFG_LIST_FOREACH(zonelist, element) {
+		if (isc_loopmgr_shuttingdown()) {
+			return ISC_R_CANCELED;
+		}
 		const cfg_obj_t *zconfig = cfg_listelt_value(element);
 		tresult = configure_zone(vclass, view, zconfig, vconfig, config,
 					 list);
@@ -493,6 +499,9 @@ load_zones_fromconfig(const cfg_obj_t *config, bool list_zones) {
 
 	(void)cfg_map_get(config, CFG_CLAUSE_VIEW, &views);
 	CFG_LIST_FOREACH(views, element) {
+		if (isc_loopmgr_shuttingdown()) {
+			return ISC_R_CANCELED;
+		}
 		const cfg_obj_t *classobj;
 		dns_rdataclass_t viewclass;
 		const char *vname;
@@ -735,8 +744,20 @@ main(int argc, char **argv) {
 	CHECK(cfg_parse_file(conffile, &cfg_type_namedconf, parserflags,
 			     &config));
 	CHECK(isccfg_check_namedconf(config, checkflags, isc_g_mctx));
-	if (load_zones || list_zones) {
-		CHECK(load_zones_fromconfig(config, list_zones));
+	if (load_zones && !list_zones) {
+		const isc_signal_callback_t callbacks[] = {
+			[SIGINT] = { .cb = cancel_check },
+			[SIGTERM] = { .cb = cancel_check },
+		};
+		isc_signal_start(isc_g_mctx, callbacks, ARRAY_SIZE(callbacks));
+		result = load_zones_fromconfig(config, false);
+		isc_signal_stop();
+		if (isc_loopmgr_shuttingdown()) {
+			result = ISC_R_CANCELED;
+		}
+		CHECK(result);
+	} else if (list_zones) {
+		CHECK(load_zones_fromconfig(config, true));
 	}
 
 	if (effective) {

@@ -1620,7 +1620,7 @@ assignwork(void *arg) {
 	if (atomic_load(&finished)) {
 		ended++;
 		if (ended == nloops) {
-			isc_loopmgr_shutdown();
+			isc_loopmgr_stop();
 		}
 		UNLOCK(&namelock);
 		return;
@@ -1701,7 +1701,7 @@ assignwork(void *arg) {
 	if (!found) {
 		ended++;
 		if (ended == nloops) {
-			isc_loopmgr_shutdown();
+			isc_loopmgr_stop();
 		}
 		UNLOCK(&namelock);
 		return;

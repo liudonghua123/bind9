@@ -14,6 +14,7 @@
 /*! \file */
 
 #include <inttypes.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdlib.h>
 
@@ -23,9 +24,11 @@
 #include <isc/hash.h>
 #include <isc/lib.h>
 #include <isc/log.h>
+#include <isc/loop.h>
 #include <isc/mem.h>
 #include <isc/parseint.h>
 #include <isc/result.h>
+#include <isc/signal.h>
 #include <isc/string.h>
 #include <isc/timer.h>
 #include <isc/util.h>
@@ -535,6 +538,12 @@ main(int argc, char **argv) {
 
 	isc_commandline_index++;
 
+	const isc_signal_callback_t callbacks[] = {
+		[SIGINT] = { .cb = cancel_check },
+		[SIGTERM] = { .cb = cancel_check },
+	};
+	isc_signal_start(isc_g_mctx, callbacks, ARRAY_SIZE(callbacks));
+
 	result = load_zone(isc_g_mctx, origin, filename, inputformat, classname,
 			   maxttl, &zone);
 
@@ -543,6 +552,10 @@ main(int argc, char **argv) {
 		header.flags = DNS_MASTERRAW_SOURCESERIALSET;
 		header.sourceserial = serialnum;
 		dns_zone_setrawdata(zone, &header);
+	}
+
+	if (isc_loopmgr_shuttingdown()) {
+		result = ISC_R_CANCELED;
 	}
 
 	if (result == ISC_R_SUCCESS && dumpzone) {
@@ -555,6 +568,11 @@ main(int argc, char **argv) {
 		if (logdump) {
 			fprintf(errout, "done\n");
 		}
+	}
+
+	isc_signal_stop();
+	if (isc_loopmgr_shuttingdown()) {
+		result = ISC_R_CANCELED;
 	}
 
 	if (!quiet && result == ISC_R_SUCCESS) {

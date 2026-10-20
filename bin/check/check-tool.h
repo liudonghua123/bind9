@@ -25,6 +25,9 @@
 #include <dns/types.h>
 #include <dns/zone.h>
 
+void
+cancel_check(void *arg, int signum);
+
 isc_result_t
 setup_logging(FILE *errout);
 

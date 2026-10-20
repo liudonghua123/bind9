@@ -644,6 +644,35 @@ ISC_RUN_TEST_IMPL(deleg_escapes) {
 	assert_int_equal(result, ISC_R_SUCCESS);
 }
 
+static isc_result_t
+cancel_generate(void *arg, const dns_name_t *owner ISC_ATTR_UNUSED,
+		dns_rdataset_t *dataset ISC_ATTR_UNUSED,
+		dns_diffop_t op ISC_ATTR_UNUSED DNS__DB_FLARG) {
+	size_t *count = arg;
+
+	(*count)++;
+	isc_loopmgr_shutdown();
+	return ISC_R_SUCCESS;
+}
+
+ISC_LOOP_TEST_IMPL(generate_cancel) {
+	char text[] = "$TTL 300\n$GENERATE 1-3 host$ A 192.0.2.1\n";
+	isc_buffer_t buffer;
+	size_t count = 0;
+
+	assert_int_equal(setup_master(nullmsg, nullmsg), ISC_R_SUCCESS);
+	callbacks.update = cancel_generate;
+	callbacks.add_private = &count;
+	isc_buffer_init(&buffer, text, sizeof(text) - 1);
+	isc_buffer_add(&buffer, sizeof(text) - 1);
+
+	isc_result_t result = dns_master_loadbuffer(
+		&buffer, dns_origin, dns_origin, dns_rdataclass_in,
+		DNS_MASTER_MANYERRORS, &callbacks, isc_g_mctx);
+	assert_int_equal(result, ISC_R_CANCELED);
+	assert_int_equal(count, 1);
+}
+
 ISC_TEST_LIST_START
 ISC_TEST_ENTRY(load)
 ISC_TEST_ENTRY(nulbyte)
@@ -666,6 +695,7 @@ ISC_TEST_ENTRY(toobig)
 ISC_TEST_ENTRY(maxrdata)
 ISC_TEST_ENTRY(neworigin)
 ISC_TEST_ENTRY(deleg_escapes)
+ISC_TEST_ENTRY_CUSTOM(generate_cancel, setup_loopmgr, teardown_loopmgr)
 ISC_TEST_LIST_END
 
 ISC_TEST_MAIN

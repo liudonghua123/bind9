@@ -13,9 +13,27 @@
 
 #pragma once
 
+#include <isc/types.h>
+
 typedef void (*isc_signal_cb)(void *, int);
 
 typedef struct {
 	isc_signal_cb cb;
 	void	     *arg;
 } isc_signal_callback_t;
+
+void
+isc_signal_start(isc_mem_t *mctx, const isc_signal_callback_t *callbacks,
+		 size_t count);
+/*%<
+ * Start the signal thread and wait until its watchers are installed.
+ * The callback table is indexed by signal number; NULL entries are skipped.
+ * The table and callback arguments must remain valid until isc_signal_stop()
+ * returns. Callbacks must not block or use RCU.
+ */
+
+void
+isc_signal_stop(void);
+/*%<
+ * Stop the signal thread and join it before returning.
+ */

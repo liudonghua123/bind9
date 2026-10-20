@@ -114,12 +114,10 @@ send_signal(int signum) {
 
 	/* The signal must be handled while the main loop is still busy. */
 	uint64_t deadline = uv_hrtime() + 5 * NS_PER_SEC;
-	while (!atomic_load(&isc__loopmgr->shuttingdown) &&
-	       uv_hrtime() < deadline)
-	{
+	while (!isc_loopmgr_shuttingdown() && uv_hrtime() < deadline) {
 		isc_thread_yield();
 	}
-	assert_true(atomic_load(&isc__loopmgr->shuttingdown));
+	assert_true(isc_loopmgr_shuttingdown());
 }
 
 static void
@@ -140,6 +138,24 @@ send_sigterm(void *arg ISC_ATTR_UNUSED) {
 ISC_RUN_TEST_IMPL(isc_loopmgr_sigterm) {
 	isc_loop_setup(isc_loop_main(), send_sigterm, NULL);
 	isc_loopmgr_run(NULL, 0);
+}
+
+static void
+request_shutdown(void *arg ISC_ATTR_UNUSED, int signum ISC_ATTR_UNUSED) {
+	isc_loopmgr_shutdown();
+}
+
+ISC_RUN_TEST_IMPL(signal_without_loopmgr) {
+	const isc_signal_callback_t callbacks[] = {
+		[SIGTERM] = { .cb = request_shutdown },
+	};
+
+	assert_null(isc__loopmgr);
+	assert_false(isc_loopmgr_shuttingdown());
+	isc_signal_start(isc_g_mctx, callbacks, ARRAY_SIZE(callbacks));
+	send_signal(SIGTERM);
+	isc_signal_stop();
+	assert_null(isc__loopmgr);
 }
 
 static atomic_uint received;
@@ -184,6 +200,7 @@ ISC_RUN_TEST_IMPL(isc_loopmgr_signal_thread) {
 }
 
 ISC_TEST_LIST_START
+ISC_TEST_ENTRY(signal_without_loopmgr)
 ISC_TEST_ENTRY_CUSTOM(isc_loopmgr, setup_loopmgr, teardown_loopmgr)
 ISC_TEST_ENTRY_CUSTOM(isc_loopmgr_pause, setup_loopmgr, teardown_loopmgr)
 ISC_TEST_ENTRY_CUSTOM(isc_loopmgr_runjob, setup_loopmgr, teardown_loopmgr)

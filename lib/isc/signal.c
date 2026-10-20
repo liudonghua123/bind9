@@ -19,8 +19,6 @@
 #include <isc/urcu.h>
 #include <isc/uv.h>
 
-#include "signal_p.h"
-
 static struct {
 	isc_mem_t *mctx;
 	uv_loop_t loop;
@@ -82,8 +80,8 @@ signal_run(void *arg ISC_ATTR_UNUSED) {
 }
 
 void
-isc__signal_start(isc_mem_t *mctx, const isc_signal_callback_t *callbacks,
-		  size_t count) {
+isc_signal_start(isc_mem_t *mctx, const isc_signal_callback_t *callbacks,
+		 size_t count) {
 	REQUIRE(signals.mctx == NULL);
 	REQUIRE(callbacks != NULL);
 	REQUIRE(count > 0);
@@ -101,7 +99,7 @@ isc__signal_start(isc_mem_t *mctx, const isc_signal_callback_t *callbacks,
 }
 
 void
-isc__signal_shutdown(void) {
+isc_signal_stop(void) {
 	REQUIRE(signals.mctx != NULL);
 	int r = uv_async_send(&signals.shutdown);
 	UV_RUNTIME_CHECK(uv_async_send, r);
