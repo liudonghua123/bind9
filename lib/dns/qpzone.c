@@ -3379,7 +3379,8 @@ wrap_nsec3(qpz_search_t *search, qpznode_t **nodep) {
  * Find the NSEC3 which is at or before the name being sought.
  */
 static qpz_match_t
-qpz_search_closest_nsec3(qpz_search_t *search, bool is_secure_zone) {
+qpz_search_closest_nsec3(qpz_search_t *search) {
+	bool is_secure_zone = search->version->secure != QPZ_SECURITY_INSECURE;
 	qpznode_t *node = NULL, *prevnode = NULL;
 	bool wraps = true;
 	isc_result_t result;
@@ -3729,7 +3730,6 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 			options);
 
 	bool glueok = (options & DNS_DBFIND_GLUEOK) != 0;
-	bool is_secure_zone = search.version->secure != QPZ_SECURITY_INSECURE;
 	bool zone_uses_nsec = search.version->secure == QPZ_SECURITY_NSEC;
 	if ((options & DNS_DBFIND_FORCENSEC3) != 0) {
 		/*
@@ -3900,8 +3900,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 
 	if (nsec3_lookup || zone_uses_nsec) {
 		qpz_match_t nsec_match =
-			nsec3_lookup ? qpz_search_closest_nsec3(&search,
-								is_secure_zone)
+			nsec3_lookup ? qpz_search_closest_nsec3(&search)
 				     : qpz_search_closest_nsec(&search);
 
 		if (nsec_match.result == ISC_R_SUCCESS) {
