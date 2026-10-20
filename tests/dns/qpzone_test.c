@@ -824,23 +824,24 @@ ISC_RUN_TEST_IMPL(match_header_lifetime) {
 	isc_rwlock_t *nlock = qpzone_get_lock(node);
 	NODE_WRLOCK(nlock, &nlocktype);
 	for (unsigned int i = 0; i < 4; i++) {
-		matches[i] = qpznode_find_rrset(
-			node, (qpz_version_t *)version,
-			DNS_TYPEPAIR(dns_rdatatype_a), true);
-		assert_int_equal(matches[i].result, ISC_R_SUCCESS);
-		/* Change scheduling after selection to exercise the snapshots. */
+		result = qpznode_find_rrset(node, (qpz_version_t *)version,
+					    DNS_TYPEPAIR(dns_rdatatype_a), true,
+					    &matches[i]);
+		assert_int_equal(result, ISC_R_SUCCESS);
+		/* Change scheduling after selection to exercise the snapshots.
+		 */
 		matches[i].header->resign = 100 + i;
 		matches[i].sigheader->resign = 200 + i;
 		if ((i & 1) == 0) {
 			DNS_VECHEADER_SETATTR(matches[i].header,
-					     DNS_VECHEADERATTR_RESIGN);
+					      DNS_VECHEADERATTR_RESIGN);
 			DNS_VECHEADER_SETATTR(matches[i].sigheader,
-					     DNS_VECHEADERATTR_RESIGN);
+					      DNS_VECHEADERATTR_RESIGN);
 		} else {
 			DNS_VECHEADER_CLRATTR(matches[i].header,
-					     DNS_VECHEADERATTR_RESIGN);
+					      DNS_VECHEADERATTR_RESIGN);
 			DNS_VECHEADER_CLRATTR(matches[i].sigheader,
-					     DNS_VECHEADERATTR_RESIGN);
+					      DNS_VECHEADERATTR_RESIGN);
 		}
 	}
 	NODE_UNLOCK(nlock, &nlocktype);
@@ -863,32 +864,36 @@ ISC_RUN_TEST_IMPL(match_header_lifetime) {
 		dns_rdataset_t answer, signature;
 		dns_rdataset_init(&answer);
 		dns_rdataset_init(&signature);
-		bindrdataset_move(qpdb, &matches[i].header, matches[i].has_resign,
-				 matches[i].resign,
-				 (i & 1) != 0 ? &answer : NULL);
-		bindrdataset_move(qpdb, &matches[i].sigheader,
-				 matches[i].has_sigresign, matches[i].sigresign,
-				 (i & 2) != 0 ? &signature : NULL);
+		bindrdataset_move(qpdb, &matches[i].header,
+				  matches[i].has_resign, matches[i].resign,
+				  (i & 1) != 0 ? &answer : NULL);
+		bindrdataset_move(
+			qpdb, &matches[i].sigheader, matches[i].has_sigresign,
+			matches[i].sigresign, (i & 2) != 0 ? &signature : NULL);
 		assert_int_equal(matches[i].header == NULL, (i & 1) != 0);
 		assert_int_equal(matches[i].sigheader == NULL, (i & 2) != 0);
-		assert_int_equal(isc_refcount_current(&header->references), 4 - i);
+		assert_int_equal(isc_refcount_current(&header->references),
+				 4 - i);
 		assert_int_equal(isc_refcount_current(&sigheader->references),
 				 4 - i);
 		if ((i & 1) != 0) {
 			assert_int_equal(answer.attributes.resign,
 					 matches[i].has_resign);
-			assert_int_equal(answer.resign, matches[i].has_resign
-							? matches[i].resign
-							: 0);
-			assert_int_equal(dns_rdataset_first(&answer), ISC_R_SUCCESS);
+			assert_int_equal(
+				answer.resign,
+				matches[i].has_resign ? matches[i].resign : 0);
+			assert_int_equal(dns_rdataset_first(&answer),
+					 ISC_R_SUCCESS);
 		}
 		if ((i & 2) != 0) {
 			assert_int_equal(signature.attributes.resign,
 					 matches[i].has_sigresign);
-			assert_int_equal(signature.resign, matches[i].has_sigresign
-							   ? matches[i].sigresign
-							   : 0);
-			assert_int_equal(dns_rdataset_first(&signature), ISC_R_SUCCESS);
+			assert_int_equal(signature.resign,
+					 matches[i].has_sigresign
+						 ? matches[i].sigresign
+						 : 0);
+			assert_int_equal(dns_rdataset_first(&signature),
+					 ISC_R_SUCCESS);
 		}
 		qpz_match_release(&matches[i]);
 		dns_rdataset_cleanup(&answer);
