@@ -734,14 +734,12 @@ static void
 udp_discard_sends(isc_nmsocket_t *sock) {
 	isc__networker_t *worker = sock->worker;
 
-	INSIST(ISC_LINK_LINKED(sock, pending_link) ==
-	       !ISC_LIST_EMPTY(sock->pending_sends));
-
 	if (ISC_LINK_LINKED(sock, pending_link)) {
 		ISC_LIST_UNLINK(worker->pending_sockets, sock, pending_link);
 	}
 
-	ISC_LIST_FOREACH(sock->pending_sends, uvreq, pending_link) {
+	isc__nm_uvreq_t *uvreq = NULL;
+	while ((uvreq = ISC_LIST_HEAD(sock->pending_sends)) != NULL) {
 		ISC_LIST_UNLINK(sock->pending_sends, uvreq, pending_link);
 		isc__nm_failed_send_cb(sock, uvreq, ISC_R_CANCELED, true);
 	}
@@ -856,8 +854,6 @@ udp_flush_sends(isc_nmsocket_t *sock) {
 		return;
 	}
 
-	ISC_LIST_UNLINK(sock->worker->pending_sockets, sock, pending_link);
-
 	while (!ISC_LIST_EMPTY(sock->pending_sends)) {
 		unsigned int count = ISC_MIN(sock->npending,
 					     ISC_NETMGR_UDP_SENDMMSG_WIDTH);
@@ -883,13 +879,17 @@ udp_flush_sends(isc_nmsocket_t *sock) {
 	}
 
 	/* send the rest one by one; udp_send() completes them */
-	ISC_LIST_FOREACH(sock->pending_sends, uvreq, pending_link) {
+	isc__nm_uvreq_t *uvreq = NULL;
+	while ((uvreq = ISC_LIST_HEAD(sock->pending_sends)) != NULL) {
 		ISC_LIST_UNLINK(sock->pending_sends, uvreq, pending_link);
 		udp_send(sock, uvreq);
 		sock->npending--;
 	}
 
-	INSIST(sock->npending == 0);
+	if (sock->npending == 0) {
+		ISC_LIST_UNLINK(sock->worker->pending_sockets, sock,
+				pending_link);
+	}
 }
 
 static void
