@@ -1796,7 +1796,7 @@ zone_check_mx(dns_zone_t *zone, dns_db_t *db, dns_name_t *name,
 		return true;
 	}
 
-	if (result == DNS_R_NXRRSET) {
+	if (result == DNS_R_NXRRSET || result == DNS_R_DELEG_NXRRSET) {
 		result = dns_db_find(db, name, NULL, dns_rdatatype_aaaa, 0, 0,
 				     foundname, NULL, NULL);
 		if (result == ISC_R_SUCCESS) {
@@ -1806,7 +1806,8 @@ zone_check_mx(dns_zone_t *zone, dns_db_t *db, dns_name_t *name,
 
 	dns_name_format(owner, ownerbuf, sizeof ownerbuf);
 	dns_name_format(name, namebuf, sizeof namebuf);
-	if (result == DNS_R_NXRRSET || result == DNS_R_NXDOMAIN ||
+	if (result == DNS_R_NXRRSET || result == DNS_R_DELEG_NXRRSET ||
+	    result == DNS_R_NXDOMAIN || result == DNS_R_DELEG_NXDOMAIN ||
 	    result == DNS_R_EMPTYNAME)
 	{
 		if (!DNS_ZONE_OPTION(zone, DNS_ZONEOPT_CHECKMXFAIL)) {
@@ -1897,7 +1898,7 @@ zone_check_srv(dns_zone_t *zone, dns_db_t *db, dns_name_t *name,
 		return true;
 	}
 
-	if (result == DNS_R_NXRRSET) {
+	if (result == DNS_R_NXRRSET || result == DNS_R_DELEG_NXRRSET) {
 		result = dns_db_find(db, name, NULL, dns_rdatatype_aaaa, 0, 0,
 				     foundname, NULL, NULL);
 		if (result == ISC_R_SUCCESS) {
@@ -1907,7 +1908,8 @@ zone_check_srv(dns_zone_t *zone, dns_db_t *db, dns_name_t *name,
 
 	dns_name_format(owner, ownerbuf, sizeof ownerbuf);
 	dns_name_format(name, namebuf, sizeof namebuf);
-	if (result == DNS_R_NXRRSET || result == DNS_R_NXDOMAIN ||
+	if (result == DNS_R_NXRRSET || result == DNS_R_DELEG_NXRRSET ||
+	    result == DNS_R_NXDOMAIN || result == DNS_R_DELEG_NXDOMAIN ||
 	    result == DNS_R_EMPTYNAME)
 	{
 		dns_zone_log(zone, level,
@@ -2024,8 +2026,8 @@ zone_check_glue(dns_zone_t *zone, dns_db_t *db, bool *has_a, bool *has_aaaa,
 		dns_rdataset_disassociate(&a);
 	}
 
-	if (result == DNS_R_NXRRSET || result == DNS_R_DELEGATION ||
-	    result == DNS_R_GLUE)
+	if (result == DNS_R_NXRRSET || result == DNS_R_DELEG_NXRRSET ||
+	    result == DNS_R_DELEGATION || result == DNS_R_GLUE)
 	{
 		tresult = dns_db_find(db, name, NULL, dns_rdatatype_aaaa,
 				      DNS_DBFIND_GLUEOK, 0, foundname, &aaaa,
@@ -2058,7 +2060,8 @@ zone_check_glue(dns_zone_t *zone, dns_db_t *db, bool *has_a, bool *has_aaaa,
 
 	dns_name_format(owner, ownerbuf, sizeof ownerbuf);
 	dns_name_format(name, namebuf, sizeof namebuf);
-	if (result == DNS_R_NXRRSET || result == DNS_R_NXDOMAIN ||
+	if (result == DNS_R_NXRRSET || result == DNS_R_DELEG_NXRRSET ||
+	    result == DNS_R_NXDOMAIN || result == DNS_R_DELEG_NXDOMAIN ||
 	    result == DNS_R_EMPTYNAME || result == DNS_R_DELEGATION)
 	{
 		const char *what;
@@ -4698,7 +4701,7 @@ zone_check_ns(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *version,
 		return true;
 	}
 
-	if (result == DNS_R_NXRRSET) {
+	if (result == DNS_R_NXRRSET || result == DNS_R_DELEG_NXRRSET) {
 		result = dns_db_find(db, name, version, dns_rdatatype_aaaa, 0,
 				     0, foundname, NULL, NULL);
 		if (result == ISC_R_SUCCESS) {
@@ -4706,7 +4709,8 @@ zone_check_ns(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *version,
 		}
 	}
 
-	if (result == DNS_R_NXRRSET || result == DNS_R_NXDOMAIN ||
+	if (result == DNS_R_NXRRSET || result == DNS_R_DELEG_NXRRSET ||
+	    result == DNS_R_NXDOMAIN || result == DNS_R_DELEG_NXDOMAIN ||
 	    result == DNS_R_EMPTYNAME)
 	{
 		if (logit) {

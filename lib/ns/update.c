@@ -530,7 +530,7 @@ foreach_rrset(dns_db_t *db, dns_dbversion_t *ver, const dns_name_t *name,
 	 * different from the current version
 	 */
 	dns_db_currentversion(db, &oldver);
-	dns_clientinfo_init(&ci, NULL, (ver != oldver) ? ver : NULL, NULL);
+	dns_clientinfo_init(&ci, NULL, (ver != oldver) ? ver : NULL);
 	dns_db_closeversion(db, &oldver, false);
 
 	node = NULL;
@@ -612,7 +612,7 @@ foreach_rr(dns_db_t *db, dns_dbversion_t *ver, const dns_name_t *name,
 	 * different from the current version
 	 */
 	dns_db_currentversion(db, &oldver);
-	dns_clientinfo_init(&ci, NULL, (ver != oldver) ? ver : NULL, NULL);
+	dns_clientinfo_init(&ci, NULL, (ver != oldver) ? ver : NULL);
 	dns_db_closeversion(db, &oldver, false);
 
 	if (type == dns_rdatatype_any) {
@@ -2103,7 +2103,7 @@ check_mx(ns_client_t *client, dns_zone_t *zone, dns_db_t *db,
 			continue;
 		}
 
-		if (result == DNS_R_NXRRSET) {
+		if (result == DNS_R_NXRRSET || result == DNS_R_DELEG_NXRRSET) {
 			result = dns_db_find(db, &mx.mx, newver,
 					     dns_rdatatype_aaaa, 0, 0,
 					     foundname, NULL, NULL);
@@ -2112,7 +2112,9 @@ check_mx(ns_client_t *client, dns_zone_t *zone, dns_db_t *db,
 			}
 		}
 
-		if (result == DNS_R_NXRRSET || result == DNS_R_NXDOMAIN) {
+		if (result == DNS_R_NXRRSET || result == DNS_R_DELEG_NXRRSET ||
+		    result == DNS_R_NXDOMAIN || result == DNS_R_DELEG_NXDOMAIN)
+		{
 			update_log(
 				client, zone, ISC_LOG_ERROR,
 				"%s/MX '%s' has no address records (A or AAAA)",

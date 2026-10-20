@@ -444,6 +444,8 @@ expecttofindkey(dns_name_t *name) {
 	case ISC_R_SUCCESS:
 	case DNS_R_NXDOMAIN:
 	case DNS_R_NXRRSET:
+	case DNS_R_DELEG_NXDOMAIN:
+	case DNS_R_DELEG_NXRRSET:
 		return true;
 	case DNS_R_DELEGATION:
 	case DNS_R_CNAME:

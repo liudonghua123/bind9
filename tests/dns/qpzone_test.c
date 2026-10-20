@@ -778,22 +778,23 @@ ISC_RUN_TEST_IMPL(deleg_boundary) {
 		isc_result_t result;
 		bool referral;
 	} cases[] = {
-		{ "cut.example.org.", dns_rdatatype_a, 0, DNS_R_NXRRSET, true },
-		{ "data.cut.example.org.", dns_rdatatype_a, 0, DNS_R_NXDOMAIN,
+		{ "cut.example.org.", dns_rdatatype_a, 0, DNS_R_DELEG_NXRRSET,
 		  true },
-		{ "absent.cut.example.org.", dns_rdatatype_a, 0, DNS_R_NXDOMAIN,
-		  true },
-		{ "cut.example.org.", dns_rdatatype_any, 0, DNS_R_NXRRSET,
+		{ "data.cut.example.org.", dns_rdatatype_a, 0,
+		  DNS_R_DELEG_NXDOMAIN, true },
+		{ "absent.cut.example.org.", dns_rdatatype_a, 0,
+		  DNS_R_DELEG_NXDOMAIN, true },
+		{ "cut.example.org.", dns_rdatatype_any, 0, DNS_R_DELEG_NXRRSET,
 		  true },
 		{ "cut.example.org.", dns_rdatatype_deleg, 0, ISC_R_SUCCESS,
 		  false },
 		{ "data.cut.example.org.", dns_rdatatype_deleg, 0,
-		  DNS_R_NXDOMAIN, true },
+		  DNS_R_DELEG_NXDOMAIN, true },
 		{ "cut.example.org.", dns_rdatatype_ds, 0, ISC_R_SUCCESS,
 		  false },
-		{ "data.cut.example.org.", dns_rdatatype_ds, 0, DNS_R_NXDOMAIN,
-		  true },
-		{ "cut.example.org.", dns_rdatatype_key, 0, DNS_R_NXRRSET,
+		{ "data.cut.example.org.", dns_rdatatype_ds, 0,
+		  DNS_R_DELEG_NXDOMAIN, true },
+		{ "cut.example.org.", dns_rdatatype_key, 0, DNS_R_DELEG_NXRRSET,
 		  true },
 		{ "cut.example.org.", dns_rdatatype_a, DNS_DBFIND_GLUEOK,
 		  DNS_R_GLUE, false },
@@ -802,9 +803,9 @@ ISC_RUN_TEST_IMPL(deleg_boundary) {
 		{ "cut.example.org.", dns_rdatatype_any, DNS_DBFIND_GLUEOK,
 		  DNS_R_ZONECUT, false },
 		{ "cut.example.org.", dns_rdatatype_mx, DNS_DBFIND_GLUEOK,
-		  DNS_R_NXRRSET, true },
+		  DNS_R_DELEG_NXRRSET, true },
 		{ "absent.cut.example.org.", dns_rdatatype_a, DNS_DBFIND_GLUEOK,
-		  DNS_R_NXDOMAIN, true },
+		  DNS_R_DELEG_NXDOMAIN, true },
 	};
 	const qpz_security_t security[] = {
 		QPZ_SECURITY_INSECURE,
@@ -887,8 +888,8 @@ ISC_RUN_TEST_IMPL(deleg_boundary) {
 					assert_false(
 						found->attributes.wildcard);
 					bool negative =
-						result == DNS_R_NXRRSET ||
-						result == DNS_R_NXDOMAIN;
+						result == DNS_R_DELEG_NXRRSET ||
+						result == DNS_R_DELEG_NXDOMAIN;
 					if (negative ||
 					    result == DNS_R_DELEGATION)
 					{
@@ -933,6 +934,11 @@ ISC_RUN_TEST_IMPL(deleg_boundary) {
 					}
 					dns_rdataset_cleanup(&answer);
 					dns_rdataset_cleanup(&signature);
+					result = dns_db_find(
+						db, dns_fixedname_name(&fqname),
+						version, cases[i].type, options,
+						0, found, NULL, NULL);
+					assert_int_equal(result, expected);
 				}
 			}
 			dns_db_closeversion(db, &version, false);

@@ -816,6 +816,12 @@ db_find:
 	 */
 	result = dns_db_find(db, name, NULL, type, options, now, foundname,
 			     rdataset, sigrdataset);
+	/* The view API reports the negative outcome without its DELEG cause. */
+	if (result == DNS_R_DELEG_NXDOMAIN) {
+		result = DNS_R_NXDOMAIN;
+	} else if (result == DNS_R_DELEG_NXRRSET) {
+		result = DNS_R_NXRRSET;
+	}
 
 	if (result == DNS_R_DELEGATION || result == ISC_R_NOTFOUND) {
 		dns_rdataset_cleanup(rdataset);

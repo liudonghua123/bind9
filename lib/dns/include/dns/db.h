@@ -969,6 +969,12 @@ dns__db_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
  *	\li	#DNS_R_NXRRSET			The desired name exists, but
  *						the desired type does not.
  *
+ *	\li	#DNS_R_DELEG_NXDOMAIN		Like NXDOMAIN, but caused by a
+ *						DELEG-only ancestor with DE=0.
+ *
+ *	\li	#DNS_R_DELEG_NXRRSET		Like NXRRSET, but caused by a
+ *						DELEG-only cut with DE=0.
+ *
  *	\li	#ISC_R_NOTFOUND			The desired name does not
  *						exist.  This result can only
  *						occur if 'db' is a cache

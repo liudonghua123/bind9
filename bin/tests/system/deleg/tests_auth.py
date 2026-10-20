@@ -210,11 +210,10 @@ def test_zonecut_answers(name, zone, qtype, do, de):
     isctest.check.noerror(res)
 
     # check that we get the EDE response for DELEG-only referrals if !DE
-    if has_deleg and not has_ns and qtype != 61440 and qtype != "nsec":
-        if not de:
-            isctest.check.ede(res, 34)
-        else:
-            isctest.check.noede(res)
+    if has_deleg and not has_ns and qtype != 61440 and qtype != "nsec" and not de:
+        isctest.check.ede(res, 34)
+    else:
+        isctest.check.noede(res)
 
     # we don't treat deleg as an atparent type if the client is
     # deleg-unaware or there's an NS that can override it.
@@ -352,8 +351,10 @@ def test_below_zonecut_answers(name, zone, do, de):
     # delegonly, which should be an NXDOMAIN
     if has_deleg and not has_ns and not de:
         isctest.check.nxdomain(res)
+        isctest.check.ede(res, 34)
     else:
         isctest.check.noerror(res)
+        isctest.check.noede(res)
 
     if not signed:
         # unsigned NS or DELEG
@@ -439,3 +440,14 @@ def test_deleg_updates(qtype, do, de):
         if de:
             expected = 4  # signed DELEG, signed NSEC/NSEC3
     isctest.check.rr_count_eq(res.authority, expected)
+
+
+@pytest.mark.requires_zones_loaded("ns1")
+@pytest.mark.parametrize("zone", ["nsec", "nsec3", "optout", "unsigned"])
+def test_additional_lookup_no_deleg_ede(zone):
+    msg = isctest.query.create(f"mail.{zone}", "MX", deleg=False)
+    res = isctest.query.tcp(msg, "10.53.0.1")
+    isctest.check.noerror(res)
+    isctest.check.aaflag(res)
+    assert any(rrset.rdtype == rdatatype.MX for rrset in res.answer)
+    isctest.check.noede(res)

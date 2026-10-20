@@ -1256,7 +1256,8 @@ deleteit(dns_db_t *db, dns_dbversion_t *ver, const dns_name_t *name,
 		return ISC_R_SUCCESS;
 	}
 	if (result == DNS_R_GLUE || result == DNS_R_DNAME ||
-	    result == DNS_R_DELEGATION || result == DNS_R_NXDOMAIN)
+	    result == DNS_R_DELEGATION || result == DNS_R_NXDOMAIN ||
+	    result == DNS_R_DELEG_NXDOMAIN)
 	{
 		*yesno = true;
 		return ISC_R_SUCCESS;

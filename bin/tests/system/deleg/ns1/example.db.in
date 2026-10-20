@@ -72,3 +72,6 @@ data			TXT	"answer"
 
 ; positive answer below an ENT
 data.empty.data		TXT	"answer below ENT"
+
+; Additional-data lookups below DELEG must not add EDE to this answer.
+mail                    MX      10 delegonly
