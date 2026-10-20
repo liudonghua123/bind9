@@ -3458,16 +3458,16 @@ qpznode_find_zonecut(qpznode_t *node, qpz_version_t *version,
 		return match;
 	}
 
-	if (exact) {
-		maybe_zonecut = (node != version->qpdb->origin &&
-				 !dns_rdatatype_atparent(type)) ||
-				IS_STUB(version->qpdb);
-		if (!maybe_zonecut) {
-			return match;
+	if (node != version->qpdb->origin || IS_STUB(version->qpdb)) {
+		if (exact && !dns_rdatatype_atparent(type)) {
+			maybe_zonecut = true;
+		} else if (!exact) {
+			maybe_zonecut = true;
 		}
-	} else {
-		maybe_zonecut = node != version->qpdb->origin ||
-				IS_STUB(version->qpdb);
+	}
+
+	if (exact && !maybe_zonecut) {
+		return match;
 	}
 
 	/*
