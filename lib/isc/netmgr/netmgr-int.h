@@ -50,11 +50,19 @@
 
 /*
  * UV__MMSG_MAXWIDTH taken from the current libuv source: libuv will not
- * receive more than 20 datagrams in a single recvmmsg call and
- * uv_udp_try_send2() will not send more than 20 datagrams in a single
- * sendmmsg call.
+ * receive more than 20 datagrams in a single recvmmsg call.
  */
 #define ISC_NETMGR_UDP_MMSG_WIDTH 20
+
+/*
+ * The responses of a listening socket are batched and sent at the end of
+ * the loop iteration, this many datagrams per sendmmsg() call (Linux
+ * accepts up to UIO_MAXIOV, 1024, per call).  Without sendmmsg() the
+ * batch goes through uv_udp_try_send2() in calls of the same size (which
+ * libuv splits into sendmmsg() calls of 20), and without that one
+ * datagram at a time.
+ */
+#define ISC_NETMGR_UDP_SENDMMSG_WIDTH 128
 
 /*
  * UV__UDP_DGRAM_MAXSIZE taken from the current libuv source: libuv splits
@@ -324,7 +332,6 @@ struct isc__nm_uvreq {
 		uv_handle_t handle;
 		uv_write_t write;
 		uv_connect_t connect;
-		uv_udp_send_t udp_send;
 	} uv_req;
 	ISC_LINK(isc__nm_uvreq_t) link;
 	ISC_LINK(isc__nm_uvreq_t) active_link;

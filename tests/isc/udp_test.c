@@ -213,14 +213,34 @@ ISC_LOOP_TEST_IMPL(udp_listener_child_ref) {
 	isc_loopmgr_shutdown();
 }
 
-/* UDP send batching */
+/*
+ * UDP send batching.  The tests script and count the calls that send a
+ * whole chunk of the batch: sendmmsg() directly, or uv_udp_try_send2()
+ * without it.  With neither the batch is sent one datagram at a time and
+ * there is nothing to script.
+ */
+#if defined(HAVE_SENDMMSG) || defined(HAVE_UV_UDP_TRY_SEND2)
 
-#ifdef HAVE_UV_UDP_TRY_SEND2
+#ifdef HAVE_SENDMMSG
+#define batch_will_return(value) WILL_RETURN(sendmmsg, value)
+#define batch_calls()		 atomic_load(&__calls_sendmmsg)
+#define batch_count()		 atomic_load(&__count_sendmmsg)
+#define batch_result()		 atomic_load(&__result_sendmmsg)
+#define BATCH_EAGAIN		 (-EAGAIN)
+#else
+#define batch_will_return(value) WILL_RETURN(uv_udp_try_send2, value)
+#define batch_calls()		 atomic_load(&__calls_uv_udp_try_send2)
+#define batch_count()		 atomic_load(&__count_uv_udp_try_send2)
+#define batch_result()		 atomic_load(&__result_uv_udp_try_send2)
+#define BATCH_EAGAIN		 UV_EAGAIN
+#endif
+#define batch_single_calls() atomic_load(&__calls_uv_udp_try_send)
 
 static isc_nmsocket_t *batch_child = NULL;
 static isc_nmhandle_t *batch_handle = NULL;
 static atomic_int batch_sent = 0;
 static atomic_int batch_canceled = 0;
+static atomic_int batch_failed = 0;
 static unsigned char batch_payload[64];
 
 static void
@@ -229,9 +249,10 @@ batch_send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 
 	if (eresult == ISC_R_SUCCESS) {
 		atomic_fetch_add(&batch_sent, 1);
-	} else {
-		assert_int_equal(eresult, ISC_R_CANCELED);
+	} else if (eresult == ISC_R_CANCELED) {
 		atomic_fetch_add(&batch_canceled, 1);
+	} else {
+		atomic_fetch_add(&batch_failed, 1);
 	}
 	isc_nmhandle_detach(&handle);
 }
@@ -267,6 +288,7 @@ batch_listen(void) {
 	batch_handle = isc__nmhandle_get(batch_child, &udp_listen_addr, NULL);
 	atomic_store(&batch_sent, 0);
 	atomic_store(&batch_canceled, 0);
+	atomic_store(&batch_failed, 0);
 }
 
 static void
@@ -285,8 +307,8 @@ batch_finish(void) {
 }
 
 /*
- * Run 'cb' after two more loop iterations; the flush, the libuv send
- * completions and the asynchronous send callbacks have all run by then.
+ * Run 'cb' after two more loop iterations; the flush and any asynchronous
+ * send callbacks have run by then.
  */
 static struct {
 	isc_job_cb cb;
@@ -315,8 +337,10 @@ udp_send_batch_check(void *arg ISC_ATTR_UNUSED) {
 	assert_int_equal(atomic_load(&batch_sent), 5);
 	assert_int_equal(batch_child->npending, 0);
 	assert_false(ISC_LINK_LINKED(batch_child, pending_link));
-	assert_int_equal(atomic_load(&__calls_uv_udp_try_send2), 1);
-	assert_int_equal(atomic_load(&__count_uv_udp_try_send2), 5);
+	assert_int_equal(batch_calls(), 1);
+	assert_int_equal(batch_count(), 5);
+	assert_int_equal(batch_result(), 5);
+	assert_int_equal(batch_single_calls(), 0);
 
 	batch_stop();
 	batch_finish();
@@ -333,22 +357,23 @@ ISC_LOOP_TEST_IMPL(udp_send_batch) {
 	assert_int_equal(atomic_load(&batch_sent), 0);
 	assert_int_equal(batch_child->npending, 5);
 	assert_true(ISC_LINK_LINKED(batch_child, pending_link));
-	assert_int_equal(atomic_load(&__calls_uv_udp_try_send2), 0);
+	assert_int_equal(batch_calls(), 0);
 
 	batch_defer(udp_send_batch_check);
 }
 
 /* A batch larger than one sendmmsg() is flushed in chunks */
-#define BATCH_CHUNKS_SENDS (2 * ISC_NETMGR_UDP_MMSG_WIDTH + 5)
+#define BATCH_CHUNKS_SENDS (2 * ISC_NETMGR_UDP_SENDMMSG_WIDTH + 5)
 
 static void
 udp_send_batch_chunks_check(void *arg ISC_ATTR_UNUSED) {
 	assert_int_equal(atomic_load(&batch_sent), BATCH_CHUNKS_SENDS);
 	assert_int_equal(batch_child->npending, 0);
 	assert_false(ISC_LINK_LINKED(batch_child, pending_link));
-	assert_int_equal(atomic_load(&__calls_uv_udp_try_send2), 3);
+	assert_int_equal(batch_calls(), 3);
 	/* The last chunk holds what was left after two full ones */
-	assert_int_equal(atomic_load(&__count_uv_udp_try_send2), 5);
+	assert_int_equal(batch_count(), 5);
+	assert_int_equal(batch_result(), 5);
 
 	batch_stop();
 	batch_finish();
@@ -365,25 +390,25 @@ ISC_LOOP_TEST_IMPL(udp_send_batch_chunks) {
 	assert_int_equal(atomic_load(&batch_sent), 0);
 	assert_int_equal(batch_child->npending, BATCH_CHUNKS_SENDS);
 	assert_true(ISC_LINK_LINKED(batch_child, pending_link));
-	assert_int_equal(atomic_load(&__calls_uv_udp_try_send2), 0);
+	assert_int_equal(batch_calls(), 0);
 
 	batch_defer(udp_send_batch_chunks_check);
 }
 
 /*
- * The datagrams sendmmsg() did not accept, and every chunk after that one,
- * are sent with uv_udp_send()
+ * The datagrams sendmmsg() did not accept are tried again with the next
+ * call, which gets the rest of the batch
  */
-#define BATCH_PARTIAL_SENDS (ISC_NETMGR_UDP_MMSG_WIDTH + 5)
+#define BATCH_PARTIAL_SENDS (ISC_NETMGR_UDP_SENDMMSG_WIDTH + 2)
 
 static void
 udp_send_batch_partial_check(void *arg ISC_ATTR_UNUSED) {
 	assert_int_equal(atomic_load(&batch_sent), BATCH_PARTIAL_SENDS);
 	assert_int_equal(batch_child->npending, 0);
-	/* Only the first chunk was tried */
-	assert_int_equal(atomic_load(&__calls_uv_udp_try_send2), 1);
-	assert_int_equal(atomic_load(&__count_uv_udp_try_send2),
-			 ISC_NETMGR_UDP_MMSG_WIDTH);
+	/* The first chunk minus the 3 accepted, plus the 2 left over */
+	assert_int_equal(batch_calls(), 2);
+	assert_int_equal(batch_count(), ISC_NETMGR_UDP_SENDMMSG_WIDTH - 1);
+	assert_int_equal(batch_result(), ISC_NETMGR_UDP_SENDMMSG_WIDTH - 1);
 
 	batch_stop();
 	batch_finish();
@@ -393,7 +418,7 @@ ISC_LOOP_TEST_IMPL(udp_send_batch_partial) {
 	batch_listen();
 
 	/* Pretend sendmmsg() accepted only 3 datagrams of the first chunk */
-	WILL_RETURN(uv_udp_try_send2, 3);
+	batch_will_return(3);
 
 	for (size_t i = 0; i < BATCH_PARTIAL_SENDS; i++) {
 		batch_send();
@@ -402,12 +427,13 @@ ISC_LOOP_TEST_IMPL(udp_send_batch_partial) {
 	batch_defer(udp_send_batch_partial_check);
 }
 
-/* UV_EAGAIN from sendmmsg(): the whole batch goes through uv_udp_send() */
+/* UV_EAGAIN from sendmmsg(): the batch is sent one datagram at a time */
 static void
 udp_send_batch_eagain_check(void *arg ISC_ATTR_UNUSED) {
 	assert_int_equal(atomic_load(&batch_sent), 5);
 	assert_int_equal(batch_child->npending, 0);
-	assert_int_equal(atomic_load(&__calls_uv_udp_try_send2), 1);
+	assert_int_equal(batch_calls(), 1);
+	assert_int_equal(batch_single_calls(), 5);
 
 	batch_stop();
 	batch_finish();
@@ -416,7 +442,7 @@ udp_send_batch_eagain_check(void *arg ISC_ATTR_UNUSED) {
 ISC_LOOP_TEST_IMPL(udp_send_batch_eagain) {
 	batch_listen();
 
-	WILL_RETURN(uv_udp_try_send2, UV_EAGAIN);
+	batch_will_return(BATCH_EAGAIN);
 
 	for (size_t i = 0; i < 5; i++) {
 		batch_send();
@@ -425,13 +451,42 @@ ISC_LOOP_TEST_IMPL(udp_send_batch_eagain) {
 	batch_defer(udp_send_batch_eagain_check);
 }
 
+/*
+ * A datagram that uv_udp_try_send() does not accept either fails instead
+ * of being queued; the others are still sent
+ */
+static void
+udp_send_batch_send_fail_check(void *arg ISC_ATTR_UNUSED) {
+	assert_int_equal(atomic_load(&batch_sent), 4);
+	assert_int_equal(atomic_load(&batch_failed), 1);
+	assert_int_equal(batch_child->npending, 0);
+	assert_int_equal(batch_calls(), 1);
+	assert_int_equal(batch_single_calls(), 5);
+
+	batch_stop();
+	batch_finish();
+}
+
+ISC_LOOP_TEST_IMPL(udp_send_batch_send_fail) {
+	batch_listen();
+
+	batch_will_return(BATCH_EAGAIN);
+	WILL_RETURN(uv_udp_try_send, UV_EAGAIN);
+
+	for (size_t i = 0; i < 5; i++) {
+		batch_send();
+	}
+
+	batch_defer(udp_send_batch_send_fail_check);
+}
+
 /* Closing a socket with a pending batch cancels the queued sends */
 static void
 udp_send_batch_close_pending_check(void *arg ISC_ATTR_UNUSED) {
 	assert_true(batch_child->closed);
 	assert_int_equal(atomic_load(&batch_sent), 0);
 	assert_int_equal(atomic_load(&batch_canceled), 5);
-	assert_int_equal(atomic_load(&__calls_uv_udp_try_send2), 0);
+	assert_int_equal(batch_calls(), 0);
 
 	batch_finish();
 }
@@ -454,54 +509,7 @@ ISC_LOOP_TEST_IMPL(udp_send_batch_close_pending) {
 	batch_defer(udp_send_batch_close_pending_check);
 }
 
-/*
- * Closing a socket right after its batch was handed to uv_udp_send()
- * leaves the completion to libuv: exactly one callback per send
- */
-static void
-udp_send_batch_close_after_flush_check(void *arg ISC_ATTR_UNUSED) {
-	assert_true(batch_child->closed);
-	/* Sent or cancelled by libuv, but never both and never neither */
-	assert_int_equal(atomic_load(&batch_sent) +
-				 atomic_load(&batch_canceled),
-			 ISC_NETMGR_UDP_MMSG_WIDTH);
-	assert_int_equal(atomic_load(&__calls_uv_udp_try_send2), 1);
-
-	batch_finish();
-}
-
-static void
-udp_send_batch_close_after_flush_stop(void *arg ISC_ATTR_UNUSED) {
-	/* The flush ran at the end of the previous loop iteration */
-	assert_int_equal(batch_child->npending, 0);
-	assert_false(ISC_LINK_LINKED(batch_child, pending_link));
-	assert_int_equal(atomic_load(&__calls_uv_udp_try_send2), 1);
-
-	batch_stop();
-
-	assert_true(batch_child->closing);
-
-	batch_defer(udp_send_batch_close_after_flush_check);
-}
-
-ISC_LOOP_TEST_IMPL(udp_send_batch_close_after_flush) {
-	batch_listen();
-
-	/* UV_EAGAIN hands the whole batch to uv_udp_send() */
-	WILL_RETURN(uv_udp_try_send2, UV_EAGAIN);
-
-	for (size_t i = 0; i < ISC_NETMGR_UDP_MMSG_WIDTH; i++) {
-		batch_send();
-	}
-
-	assert_int_equal(batch_child->npending, ISC_NETMGR_UDP_MMSG_WIDTH);
-	assert_int_equal(atomic_load(&batch_sent), 0);
-
-	/* One hop: past the flush, before the socket is stopped */
-	isc_async_current(udp_send_batch_close_after_flush_stop, NULL);
-}
-
-#endif /* HAVE_UV_UDP_TRY_SEND2 */
+#endif /* HAVE_SENDMMSG || HAVE_UV_UDP_TRY_SEND2 */
 
 ISC_LOOP_TEST_IMPL(udp_noop) { udp_noop(arg); }
 
@@ -543,16 +551,16 @@ ISC_TEST_ENTRY_CUSTOM(mock_udpconnect_uv_send_buffer_size, setup_udp_test,
 		      teardown_udp_test)
 ISC_TEST_ENTRY_CUSTOM(udp_listener_child_ref, setup_udp_test, teardown_udp_test)
 
-#ifdef HAVE_UV_UDP_TRY_SEND2
+#if defined(HAVE_SENDMMSG) || defined(HAVE_UV_UDP_TRY_SEND2)
 ISC_TEST_ENTRY_CUSTOM(udp_send_batch, setup_udp_test, teardown_udp_test)
 ISC_TEST_ENTRY_CUSTOM(udp_send_batch_chunks, setup_udp_test, teardown_udp_test)
 ISC_TEST_ENTRY_CUSTOM(udp_send_batch_partial, setup_udp_test, teardown_udp_test)
 ISC_TEST_ENTRY_CUSTOM(udp_send_batch_eagain, setup_udp_test, teardown_udp_test)
+ISC_TEST_ENTRY_CUSTOM(udp_send_batch_send_fail, setup_udp_test,
+		      teardown_udp_test)
 ISC_TEST_ENTRY_CUSTOM(udp_send_batch_close_pending, setup_udp_test,
 		      teardown_udp_test)
-ISC_TEST_ENTRY_CUSTOM(udp_send_batch_close_after_flush, setup_udp_test,
-		      teardown_udp_test)
-#endif /* HAVE_UV_UDP_TRY_SEND2 */
+#endif /* HAVE_SENDMMSG || HAVE_UV_UDP_TRY_SEND2 */
 
 ISC_TEST_ENTRY_CUSTOM(udp_noop, udp_noop_setup, udp_noop_teardown)
 ISC_TEST_ENTRY_CUSTOM(udp_noresponse, udp_noresponse_setup,

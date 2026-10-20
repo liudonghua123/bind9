@@ -569,6 +569,9 @@ foreach fn, header : {
     'free_sized': '#include <stdlib.h>',
     'free_aligned_sized': '#include <stdlib.h>',
 
+    # Batched datagram sends
+    'sendmmsg': '#include <sys/socket.h>',
+
     # Misc.
     'chroot': '#include <unistd.h>',
     'clock_gettime': '#include <time.h>',
