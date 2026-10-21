@@ -217,37 +217,9 @@ static isc_result_t
 towire_addowner(const dns_name_t *name, dns_compress_t *cctx,
 		isc_buffer_t *target, isc_buffer_t *rrbuffer,
 		uint16_t *owner_coffp) {
-	isc_result_t result;
-	unsigned int here;
-
 	*rrbuffer = *target;
 	dns_compress_setpermitted(cctx, true);
-	here = isc_buffer_usedlength(target);
-	result = dns_name_towire(name, cctx, target);
-	if (result != ISC_R_SUCCESS) {
-		return result;
-	}
-
-	/*
-	 * Reuse the result directly for the remaining records in this
-	 * rdataset. If the name was itself rendered as a pointer, reuse
-	 * its target instead of creating a chain of pointers.
-	 */
-	if (!name->attributes.nocompress && name->length > 1 &&
-	    (cctx->flags & DNS_COMPRESS_DISABLED) == 0 && here < 0x4000)
-	{
-		uint8_t *base = isc_buffer_base(target);
-		if (isc_buffer_usedlength(target) == here + 2 &&
-		    (base[here] & 0xc0) == 0xc0)
-		{
-			*owner_coffp = ((uint16_t)(base[here] & 0x3f) << 8) |
-				       base[here + 1];
-		} else {
-			*owner_coffp = (uint16_t)here;
-		}
-	}
-
-	return ISC_R_SUCCESS;
+	return dns_name_towire_getcoff(name, cctx, target, owner_coffp);
 }
 
 static isc_result_t
@@ -256,11 +228,7 @@ towire_addcompressed(uint16_t owner_coff, isc_buffer_t *target,
 	REQUIRE(owner_coff < 0x4000);
 
 	*rrbuffer = *target;
-	if (isc_buffer_availablelength(target) < 2) {
-		return ISC_R_NOSPACE;
-	}
-	isc_buffer_putuint16(target, owner_coff | 0xc000);
-	return ISC_R_SUCCESS;
+	return dns_name_towire_pointer(owner_coff, target);
 }
 
 static isc_result_t
@@ -450,7 +418,7 @@ dns_rdataset_towire(dns_rdataset_t *rdataset, const dns_name_t *owner_name,
 	isc_buffer_t rrbuffer = *target;
 	dns_fixedname_t fixed;
 	dns_name_t *name = NULL;
-	uint16_t owner_coff = UINT16_MAX;
+	uint16_t owner_coff = DNS_COMPRESS_OFFSET_INVALID;
 
 	/*
 	 * Convert 'rdataset' to wire format, compressing names as specified

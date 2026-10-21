@@ -296,6 +296,63 @@ ISC_RUN_TEST_IMPL(compression) {
 	dns_compress_invalidate(&cctx);
 }
 
+ISC_RUN_TEST_IMPL(towire_coff) {
+	unsigned char wire[512];
+	dns_compress_t cctx;
+	dns_fixedname_t fixed;
+	dns_name_t *name = dns_fixedname_initname(&fixed);
+	isc_buffer_t target;
+	uint16_t coff;
+	unsigned int here;
+
+	assert_int_equal(
+		dns_name_fromstring(name, "owner.example.", NULL, 0, NULL),
+		ISC_R_SUCCESS);
+
+	dns_compress_init(&cctx, isc_g_mctx, 0);
+	isc_buffer_init(&target, wire, sizeof(wire));
+	isc_buffer_putuint16(&target, 0xEAD);
+	assert_int_equal(dns_name_towire(name, &cctx, &target), ISC_R_SUCCESS);
+
+	here = isc_buffer_usedlength(&target);
+	assert_int_equal(dns_name_towire_getcoff(name, &cctx, &target, &coff),
+			 ISC_R_SUCCESS);
+	assert_int_equal(coff, 2);
+	assert_int_equal(isc_buffer_usedlength(&target), here + 2);
+	assert_int_equal(wire[here], 0xc0);
+	assert_int_equal(wire[here + 1], 2);
+
+	here = isc_buffer_usedlength(&target);
+	assert_int_equal(dns_name_towire_pointer(coff, &target), ISC_R_SUCCESS);
+	assert_int_equal(isc_buffer_usedlength(&target), here + 2);
+	assert_int_equal(wire[here], 0xc0);
+	assert_int_equal(wire[here + 1], 2);
+	dns_compress_invalidate(&cctx);
+
+	dns_compress_init(&cctx, isc_g_mctx, DNS_COMPRESS_DISABLED);
+	isc_buffer_clear(&target);
+	isc_buffer_putuint16(&target, 0xEAD);
+	assert_int_equal(dns_name_towire_getcoff(name, &cctx, &target, &coff),
+			 ISC_R_SUCCESS);
+	assert_int_equal(coff, DNS_COMPRESS_OFFSET_INVALID);
+	dns_compress_invalidate(&cctx);
+
+	dns_compress_init(&cctx, isc_g_mctx, 0);
+	isc_buffer_clear(&target);
+	isc_buffer_putuint16(&target, 0xEAD);
+	name->attributes.nocompress = true;
+	assert_int_equal(dns_name_towire_getcoff(name, &cctx, &target, &coff),
+			 ISC_R_SUCCESS);
+	assert_int_equal(coff, DNS_COMPRESS_OFFSET_INVALID);
+	name->attributes.nocompress = false;
+
+	assert_int_equal(
+		dns_name_towire_getcoff(dns_rootname, &cctx, &target, &coff),
+		ISC_R_SUCCESS);
+	assert_int_equal(coff, DNS_COMPRESS_OFFSET_INVALID);
+	dns_compress_invalidate(&cctx);
+}
+
 #define NAME_LO 25
 #define NAME_HI 250000
 
@@ -1366,6 +1423,7 @@ ISC_TEST_ENTRY(issubdomain)
 ISC_TEST_ENTRY(istat)
 ISC_TEST_ENTRY(maxlabels)
 ISC_TEST_ENTRY(totext)
+ISC_TEST_ENTRY(towire_coff)
 ISC_TEST_LIST_END
 
 ISC_TEST_MAIN
