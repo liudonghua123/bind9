@@ -245,8 +245,7 @@ ns_client_endrequest(ns_client_t *client) {
 	if (client->inner.view != NULL) {
 #ifdef ENABLE_AFL
 		if (client->manager->sctx->fuzztype == isc_fuzz_resolver) {
-			dns_adb_t *adb = NULL;
-			dns_view_getadb(client->inner.view, &adb);
+			dns_adb_t *adb = dns_view_getadb(client->inner.view);
 			if (adb != NULL) {
 				dns_adb_flush(adb);
 				dns_adb_detach(&adb);

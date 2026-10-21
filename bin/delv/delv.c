@@ -2125,6 +2125,7 @@ static void
 run_server(void *arg) {
 	isc_result_t result;
 	dns_cache_t *cache = NULL;
+	dns_delegdb_t *delegdb = NULL;
 	isc_sockaddr_t addr, any, any6;
 	struct in_addr in;
 
@@ -2162,8 +2163,10 @@ run_server(void *arg) {
 	dns_view_setmaxqueries(view, maxtotal);
 	dns_view_setmaxdelegationservers(view, DEFAULT_MAX_DELEGATION_SERVERS);
 
-	dns_delegdb_create(&view->deleg);
-	CHECK(dns_rootns_filldelegdb(isc_g_mctx, hintfile, view->deleg));
+	dns_delegdb_create(&delegdb);
+	CHECK(dns_rootns_filldelegdb(isc_g_mctx, hintfile, delegdb));
+	dns_view_setdelegdb(view, delegdb);
+	dns_delegdb_detach(&delegdb);
 
 	view->qminimization = qmin;
 	view->qmin_strict = qmin_strict;
@@ -2197,6 +2200,9 @@ run_server(void *arg) {
 	return;
 
 cleanup:
+	if (delegdb != NULL) {
+		dns_delegdb_detach(&delegdb);
+	}
 	if (view != NULL) {
 		dns_view_detach(&view);
 	}

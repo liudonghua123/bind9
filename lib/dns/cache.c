@@ -59,19 +59,23 @@
 struct dns_cache {
 	/* Unlocked. */
 	unsigned int magic;
-	isc_mutex_t lock;
-	isc_mem_t *mctx;  /* Memory context for the dns_cache object */
-	isc_mem_t *tmctx; /* Tree memory */
+	isc_mem_t *mctx; /* Memory context for the dns_cache object */
 	char *name;
 	isc_refcount_t references;
-
-	/* Locked by 'lock'. */
 	dns_rdataclass_t rdclass;
+	isc_stats_t *stats;
+
+	/* RCU-protected; replaced by dns_cache_flush(). */
 	dns_db_t *db;
-	size_t size;
+
+	/*
+	 * Modified only on the main loop (configuration and cache flush);
+	 * read lock-free everywhere else.
+	 */
+	isc_mem_t *tmctx; /* Tree memory */
 	dns_ttl_t serve_stale_ttl;
 	dns_ttl_t serve_stale_refresh;
-	isc_stats_t *stats;
+	size_t size;
 	uint32_t maxrrperset;
 	uint32_t maxtypepername;
 };
@@ -123,7 +127,6 @@ cleanup_mctx:
 static void
 cache_destroy(dns_cache_t *cache) {
 	isc_stats_detach(&cache->stats);
-	isc_mutex_destroy(&cache->lock);
 	isc_mem_free(cache->mctx, cache->name);
 	if (cache->tmctx != NULL) {
 		isc_mem_detach(&cache->tmctx);
@@ -148,7 +151,6 @@ dns_cache_create(dns_rdataclass_t rdclass, const char *cachename,
 		.magic = CACHE_MAGIC,
 	};
 
-	isc_mutex_init(&cache->lock);
 	isc_mem_attach(mctx, &cache->mctx);
 
 	isc_stats_create(mctx, &cache->stats, dns_cachestatscounter_max);
@@ -189,11 +191,11 @@ void
 dns_cache_attachdb(dns_cache_t *cache, dns_db_t **dbp) {
 	REQUIRE(VALID_CACHE(cache));
 	REQUIRE(dbp != NULL && *dbp == NULL);
-	REQUIRE(cache->db != NULL);
 
-	LOCK(&cache->lock);
-	dns_db_attach(cache->db, dbp);
-	UNLOCK(&cache->lock);
+	rcu_read_lock();
+	dns_db_t *cachedb = rcu_dereference(cache->db);
+	dns_db_attach(cachedb, dbp);
+	rcu_read_unlock();
 }
 
 const char *
@@ -204,9 +206,9 @@ dns_cache_getname(dns_cache_t *cache) {
 }
 
 static void
-updatewater(dns_cache_t *cache) {
-	size_t hi = cache->size - (cache->size >> 3); /* ~ 7/8ths. */
-	size_t lo = cache->size - (cache->size >> 2); /* ~ 3/4ths. */
+updatewater(dns_cache_t *cache, size_t size) {
+	size_t hi = size - (size >> 3); /* ~ 7/8ths. */
+	size_t lo = size - (size >> 2); /* ~ 3/4ths. */
 	isc_mem_setwater(cache->tmctx, hi, lo);
 }
 
@@ -222,48 +224,43 @@ dns_cache_setcachesize(dns_cache_t *cache, size_t size) {
 		size = DNS_CACHE_MINSIZE;
 	}
 
-	LOCK(&cache->lock);
-	cache->size = size;
-	updatewater(cache);
-	UNLOCK(&cache->lock);
+	CMM_STORE_SHARED(cache->size, size);
+	updatewater(cache, size);
 }
 
 size_t
 dns_cache_getcachesize(dns_cache_t *cache) {
-	size_t size;
-
 	REQUIRE(VALID_CACHE(cache));
 
-	LOCK(&cache->lock);
-	size = cache->size;
-	UNLOCK(&cache->lock);
-
-	return size;
+	return CMM_LOAD_SHARED(cache->size);
 }
 
 void
 dns_cache_setservestalettl(dns_cache_t *cache, dns_ttl_t ttl) {
 	REQUIRE(VALID_CACHE(cache));
 
-	LOCK(&cache->lock);
-	cache->serve_stale_ttl = ttl;
-	UNLOCK(&cache->lock);
+	rcu_read_lock();
+	CMM_STORE_SHARED(cache->serve_stale_ttl, ttl);
 
-	(void)dns_db_setservestalettl(cache->db, ttl);
+	dns_db_t *cachedb = rcu_dereference(cache->db);
+	(void)dns_db_setservestalettl(cachedb, ttl);
+	rcu_read_unlock();
 }
 
 dns_ttl_t
 dns_cache_getservestalettl(dns_cache_t *cache) {
-	dns_ttl_t ttl;
-	isc_result_t result;
-
 	REQUIRE(VALID_CACHE(cache));
 
 	/*
 	 * Could get it straight from the dns_cache_t, but use db
 	 * to confirm the value that the db is really using.
 	 */
-	result = dns_db_getservestalettl(cache->db, &ttl);
+	rcu_read_lock();
+	dns_ttl_t ttl;
+	dns_db_t *cachedb = rcu_dereference(cache->db);
+	isc_result_t result = dns_db_getservestalettl(cachedb, &ttl);
+	rcu_read_unlock();
+
 	return result == ISC_R_SUCCESS ? ttl : 0;
 }
 
@@ -271,42 +268,59 @@ void
 dns_cache_setservestalerefresh(dns_cache_t *cache, dns_ttl_t interval) {
 	REQUIRE(VALID_CACHE(cache));
 
-	LOCK(&cache->lock);
-	cache->serve_stale_refresh = interval;
-	UNLOCK(&cache->lock);
+	rcu_read_lock();
+	CMM_STORE_SHARED(cache->serve_stale_refresh, interval);
 
-	(void)dns_db_setservestalerefresh(cache->db, interval);
+	dns_db_t *cachedb = rcu_dereference(cache->db);
+	(void)dns_db_setservestalerefresh(cachedb, interval);
+	rcu_read_unlock();
 }
 
 dns_ttl_t
 dns_cache_getservestalerefresh(dns_cache_t *cache) {
-	isc_result_t result;
-	dns_ttl_t interval;
-
 	REQUIRE(VALID_CACHE(cache));
 
-	result = dns_db_getservestalerefresh(cache->db, &interval);
+	rcu_read_lock();
+	dns_ttl_t interval;
+	dns_db_t *cachedb = rcu_dereference(cache->db);
+	isc_result_t result = dns_db_getservestalerefresh(cachedb, &interval);
+	rcu_read_unlock();
+
 	return result == ISC_R_SUCCESS ? interval : 0;
+}
+
+typedef struct cache_flush {
+	isc_mem_t *mctx;
+	dns_db_t *db;
+	struct rcu_head rcu_head;
+} cache_flush_t;
+
+static void
+cache_flush(struct rcu_head *rcu_head) {
+	cache_flush_t *flush = caa_container_of(rcu_head, cache_flush_t,
+						rcu_head);
+	dns_db_detach(&flush->db);
+	isc_mem_putanddetach(&flush->mctx, flush, sizeof(*flush));
 }
 
 isc_result_t
 dns_cache_flush(dns_cache_t *cache) {
 	dns_db_t *db = NULL, *olddb = NULL;
 	isc_mem_t *tmctx = NULL, *oldtmctx = NULL;
+	cache_flush_t *flush = NULL;
 
 	RETERR(cache_create_db(cache, &db, &tmctx));
 
-	LOCK(&cache->lock);
-	isc_mem_clearwater(cache->tmctx);
-	oldtmctx = cache->tmctx;
-	cache->tmctx = tmctx;
-	updatewater(cache);
-	olddb = cache->db;
-	cache->db = db;
-	UNLOCK(&cache->lock);
+	oldtmctx = rcu_xchg_pointer(&cache->tmctx, tmctx);
+	olddb = rcu_xchg_pointer(&cache->db, db);
+	updatewater(cache, dns_cache_getcachesize(cache));
 
-	dns_db_detach(&olddb);
-	isc_mem_detach(&oldtmctx);
+	flush = isc_mem_get(oldtmctx, sizeof(*flush));
+	*flush = (cache_flush_t){
+		.db = olddb,
+		.mctx = oldtmctx,
+	};
+	call_rcu(&flush->rcu_head, cache_flush);
 
 	return ISC_R_SUCCESS;
 }
@@ -414,38 +428,31 @@ dns_cache_flushname(dns_cache_t *cache, const dns_name_t *name) {
 
 isc_result_t
 dns_cache_flushnode(dns_cache_t *cache, const dns_name_t *name, bool tree) {
-	isc_result_t result;
-	dns_dbnode_t *node = NULL;
-	dns_db_t *db = NULL;
-
 	REQUIRE(!(tree && dns_name_isroot(name)));
 
-	LOCK(&cache->lock);
-	if (cache->db != NULL) {
-		dns_db_attach(cache->db, &db);
-	}
-	UNLOCK(&cache->lock);
-	if (db == NULL) {
-		return ISC_R_SUCCESS;
-	}
+	isc_result_t result;
+	dns_dbnode_t *node = NULL;
+	dns_db_t *cachedb = NULL;
+	dns_cache_attachdb(cache, &cachedb);
 
 	if (tree) {
-		result = cleartree(cache->db, name);
+		result = cleartree(cachedb, name);
 	} else {
-		result = dns_db_findnode(cache->db, name, false, &node);
-		if (result == ISC_R_NOTFOUND) {
+		result = dns_db_findnode(cachedb, name, false, &node);
+		switch (result) {
+		case ISC_R_SUCCESS:
+			result = clearnode(cachedb, node);
+			dns_db_detachnode(&node);
+			break;
+		case ISC_R_NOTFOUND:
 			result = ISC_R_SUCCESS;
-			goto cleanup_db;
+			FALLTHROUGH;
+		default:
+			break;
 		}
-		if (result != ISC_R_SUCCESS) {
-			goto cleanup_db;
-		}
-		result = clearnode(cache->db, node);
-		dns_db_detachnode(&node);
 	}
 
-cleanup_db:
-	dns_db_detach(&db);
+	dns_db_detach(&cachedb);
 	return result;
 }
 
@@ -484,20 +491,24 @@ void
 dns_cache_setmaxrrperset(dns_cache_t *cache, uint32_t value) {
 	REQUIRE(VALID_CACHE(cache));
 
-	cache->maxrrperset = value;
-	if (cache->db != NULL) {
-		dns_db_setmaxrrperset(cache->db, value);
-	}
+	rcu_read_lock();
+	CMM_STORE_SHARED(cache->maxrrperset, value);
+
+	dns_db_t *cachedb = rcu_dereference(cache->db);
+	dns_db_setmaxrrperset(cachedb, value);
+	rcu_read_unlock();
 }
 
 void
 dns_cache_setmaxtypepername(dns_cache_t *cache, uint32_t value) {
 	REQUIRE(VALID_CACHE(cache));
 
-	cache->maxtypepername = value;
-	if (cache->db != NULL) {
-		dns_db_setmaxtypepername(cache->db, value);
-	}
+	rcu_read_lock();
+	CMM_STORE_SHARED(cache->maxtypepername, value);
+
+	dns_db_t *cachedb = rcu_dereference(cache->db);
+	dns_db_setmaxtypepername(cachedb, value);
+	rcu_read_unlock();
 }
 
 /*
@@ -537,6 +548,15 @@ getcounters(isc_stats_t *stats, isc_statsformat_t type, int ncounters,
 	isc_stats_dump(stats, getcounter, &dumparg, ISC_STATSDUMP_VERBOSE);
 }
 
+static unsigned int
+cache_nodecount(dns_cache_t *cache) {
+	rcu_read_lock();
+	unsigned int nodecount = dns_db_nodecount(rcu_dereference(cache->db));
+	rcu_read_unlock();
+
+	return nodecount;
+}
+
 void
 dns_cache_dumpstats(dns_cache_t *cache, FILE *fp) {
 	int indices[dns_cachestatscounter_max];
@@ -563,7 +583,7 @@ dns_cache_dumpstats(dns_cache_t *cache, FILE *fp) {
 	fprintf(fp, "%20" PRIu64 " %s\n",
 		values[dns_cachestatscounter_coveringnsec],
 		"covering nsec returned");
-	fprintf(fp, "%20u %s\n", dns_db_nodecount(cache->db),
+	fprintf(fp, "%20u %s\n", cache_nodecount(cache),
 		"cache database nodes");
 
 	fprintf(fp, "%20" PRIu64 " %s\n", (uint64_t)isc_mem_inuse(cache->tmctx),
@@ -615,7 +635,7 @@ dns_cache_renderxml(dns_cache_t *cache, void *writer0) {
 	TRY0(renderstat("CoveringNSEC",
 			values[dns_cachestatscounter_coveringnsec], writer));
 
-	TRY0(renderstat("CacheNodes", dns_db_nodecount(cache->db), writer));
+	TRY0(renderstat("CacheNodes", cache_nodecount(cache), writer));
 
 	TRY0(renderstat("TreeMemInUse", isc_mem_inuse(cache->tmctx), writer));
 error:
@@ -669,7 +689,7 @@ dns_cache_renderjson(dns_cache_t *cache, void *cstats0) {
 	CHECKMEM(obj);
 	json_object_object_add(cstats, "CoveringNSEC", obj);
 
-	obj = json_object_new_int64(dns_db_nodecount(cache->db));
+	obj = json_object_new_int64(cache_nodecount(cache));
 	CHECKMEM(obj);
 	json_object_object_add(cstats, "CacheNodes", obj);
 

@@ -756,7 +756,7 @@ dns_notify_find_address(dns_notify_t *notify) {
 
 	loop = dns_zone_getloop(notify->zone);
 	view = dns_zone_getview(notify->zone);
-	dns_view_getadb(view, &adb);
+	adb = dns_view_getadb(view);
 	if (loop == NULL || view == NULL || adb == NULL) {
 		goto destroy;
 	}

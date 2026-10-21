@@ -50,9 +50,7 @@ def test_delegdb_flush(ns1):
 
     with ns1.watch_log_from_here() as watcher:
         ns1.rndc("flush")
-        watcher.wait_for_sequence(
-            ["flushing caches in all views succeeded", "loop exclusive mode: ended"]
-        )
+        watcher.wait_for_line("flushing caches in all views succeeded")
 
     # The previous delegdb contexts can still be hanging around for a little
     # bit, until RCU reclamation run and it actually gets detached/freed.

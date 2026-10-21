@@ -259,9 +259,6 @@ destroy(dns_view_t *view) {
 		ISC_LIST_UNLINK(view->dlz_unsearched, dlzdb, link);
 		dns_dlzdestroy(&dlzdb);
 	}
-	if (view->cachedb != NULL) {
-		dns_db_detach(&view->cachedb);
-	}
 	if (view->cache != NULL) {
 		dns_cache_detach(&view->cache);
 	}
@@ -579,14 +576,7 @@ dns_view_setcache(dns_view_t *view, dns_cache_t *cache, bool shared) {
 	REQUIRE(!view->frozen);
 
 	view->cacheshared = shared;
-	if (view->cache != NULL) {
-		dns_db_detach(&view->cachedb);
-		dns_cache_detach(&view->cache);
-	}
 	dns_cache_attach(cache, &view->cache);
-	dns_cache_attachdb(cache, &view->cachedb);
-	INSIST(DNS_DB_VALID(view->cachedb));
-
 	dns_cache_setmaxrrperset(view->cache, view->maxrrperset);
 	dns_cache_setmaxtypepername(view->cache, view->maxtypepername);
 }
@@ -670,7 +660,6 @@ dns_view_freeze(dns_view_t *view) {
 	REQUIRE(!view->frozen);
 
 	if (view->resolver != NULL) {
-		INSIST(view->cachedb != NULL);
 		dns_resolver_freeze(view->resolver);
 	}
 	view->frozen = true;
@@ -792,18 +781,22 @@ dns_view_find(dns_view_t *view, const dns_name_t *name, dns_rdatatype_t type,
 	}
 	if (result == ISC_R_SUCCESS || result == DNS_R_PARTIALMATCH) {
 		result = dns_zone_getdb(zone, &db);
-		if (result != ISC_R_SUCCESS && view->cachedb != NULL) {
-			dns_db_attach(view->cachedb, &db);
-		} else if (result != ISC_R_SUCCESS) {
-			goto cleanup;
+		if (result != ISC_R_SUCCESS) {
+			db = dns_view_getcachedb(view);
+			if (db == NULL) {
+				goto cleanup;
+			}
 		}
 		if (dns_zone_gettype(zone) == dns_zone_staticstub &&
 		    dns_name_equal(name, dns_zone_getorigin(zone)))
 		{
 			is_staticstub_zone = true;
 		}
-	} else if (result == ISC_R_NOTFOUND && view->cachedb != NULL) {
-		dns_db_attach(view->cachedb, &db);
+	} else if (result == ISC_R_NOTFOUND) {
+		db = dns_view_getcachedb(view);
+		if (db == NULL) {
+			goto cleanup;
+		}
 	} else {
 		goto cleanup;
 	}
@@ -822,17 +815,21 @@ db_find:
 		dns_rdataset_cleanup(sigrdataset);
 		if (!is_cache) {
 			dns_db_detach(&db);
-			if (view->cachedb != NULL && !is_staticstub_zone) {
-				/*
-				 * Either the answer is in the cache, or we
-				 * don't know it.
-				 * Note that if the result comes from a
-				 * static-stub zone we stop the search here
-				 * (see the function description in view.h).
-				 */
-				is_cache = true;
-				dns_db_attach(view->cachedb, &db);
-				goto db_find;
+			if (!is_staticstub_zone) {
+				db = dns_view_getcachedb(view);
+				if (db != NULL) {
+					/*
+					 * Either the answer is in the cache, or
+					 * we don't know it.
+					 *
+					 * Note that if the result comes from a
+					 * static-stub zone we stop the search
+					 * here (see the function description in
+					 * view.h).
+					 */
+					is_cache = true;
+					goto db_find;
+				}
 			}
 		} else {
 			/*
@@ -1001,10 +998,13 @@ bestzonecut_delegdb(dns_view_t *view, const dns_name_t *name, dns_name_t *fname,
 		    dns_delegset_t **delegsetp) {
 	isc_result_t result = DNS_R_NXDOMAIN;
 
-	if (view->deleg != NULL) {
-		result = dns_delegdb_lookup(view->deleg, name, now, options,
-					    fname, dcname, delegsetp);
+	rcu_read_lock();
+	dns_delegdb_t *delegdb = rcu_dereference(view->deleg);
+	if (delegdb != NULL) {
+		result = dns_delegdb_lookup(delegdb, name, now, options, fname,
+					    dcname, delegsetp);
 	}
+	rcu_read_unlock();
 
 	if (result == DNS_R_EXPIRED) {
 		dns_resolver_t *res = NULL;
@@ -1251,18 +1251,15 @@ dns_view_checksig(dns_view_t *view, isc_buffer_t *source, dns_message_t *msg) {
 
 isc_result_t
 dns_view_flushcache(dns_view_t *view, bool fixuponly) {
-	dns_adb_t *adb = NULL;
-
 	REQUIRE(DNS_VIEW_VALID(view));
 
-	if (view->cachedb == NULL) {
+	if (view->cache == NULL) {
 		return ISC_R_SUCCESS;
 	}
 	if (!fixuponly) {
 		RETERR(dns_cache_flush(view->cache));
 	}
-	dns_db_detach(&view->cachedb);
-	dns_cache_attachdb(view->cache, &view->cachedb);
+
 	if (view->failcache != NULL) {
 		dns_badcache_flush(view->failcache);
 	}
@@ -1271,7 +1268,7 @@ dns_view_flushcache(dns_view_t *view, bool fixuponly) {
 	}
 
 	rcu_read_lock();
-	adb = rcu_dereference(view->adb);
+	dns_adb_t *adb = rcu_dereference(view->adb);
 	if (adb != NULL) {
 		dns_adb_flush(adb);
 	}
@@ -1401,7 +1398,9 @@ dns_view_issecuredomain(dns_view_t *view, const dns_name_t *name,
 
 	REQUIRE(DNS_VIEW_VALID(view));
 
-	if (!view->enablevalidation || view->secroots_priv == NULL) {
+	if (!CMM_LOAD_SHARED(view->enablevalidation) ||
+	    view->secroots_priv == NULL)
+	{
 		return false;
 	}
 
@@ -1862,24 +1861,22 @@ dns_view_setviewrevert(dns_view_t *view) {
 
 bool
 dns_view_staleanswerenabled(dns_view_t *view) {
-	uint32_t stale_ttl = 0;
-	bool result = false;
-
 	REQUIRE(DNS_VIEW_VALID(view));
 
-	if (dns_db_getservestalettl(view->cachedb, &stale_ttl) != ISC_R_SUCCESS)
-	{
+	dns_ttl_t stale_ttl = dns_cache_getservestalettl(view->cache);
+	if (stale_ttl == 0) {
 		return false;
 	}
-	if (stale_ttl > 0) {
-		if (view->staleanswersok == dns_stale_answer_yes) {
-			result = true;
-		} else if (view->staleanswersok == dns_stale_answer_conf) {
-			result = view->staleanswersenable;
-		}
-	}
 
-	return result;
+	switch (dns_view_getstaleanswersok(view)) {
+	case dns_stale_answer_yes:
+		return true;
+	case dns_stale_answer_conf:
+		return view->staleanswersenable;
+	case dns_stale_answer_no:
+		return false;
+	}
+	UNREACHABLE();
 }
 
 void
@@ -2033,19 +2030,66 @@ dns_view_apply(dns_view_t *view, bool stop, isc_result_t *sub,
 	return result;
 }
 
-void
-dns_view_getadb(dns_view_t *view, dns_adb_t **adbp) {
+dns_adb_t *
+dns_view_getadb(dns_view_t *view) {
 	dns_adb_t *adb = NULL;
 
 	REQUIRE(DNS_VIEW_VALID(view));
-	REQUIRE(adbp != NULL && *adbp == NULL);
 
 	rcu_read_lock();
 	adb = rcu_dereference(view->adb);
 	if (adb != NULL) {
-		dns_adb_attach(adb, adbp);
+		dns_adb_ref(adb);
 	}
 	rcu_read_unlock();
+
+	return adb;
+}
+
+dns_delegdb_t *
+dns_view_getdelegdb(dns_view_t *view) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	rcu_read_lock();
+	dns_delegdb_t *delegdb = rcu_dereference(view->deleg);
+	if (delegdb != NULL) {
+		dns_delegdb_ref(delegdb);
+	}
+	rcu_read_unlock();
+
+	return delegdb;
+}
+
+typedef struct reclaim_deleg {
+	isc_mem_t *mctx;
+	dns_delegdb_t *delegdb;
+	struct rcu_head rcu_head;
+} reclaim_deleg_t;
+
+static void
+reclaim_deleg(struct rcu_head *rcu_head) {
+	reclaim_deleg_t *reclaim = caa_container_of(rcu_head, reclaim_deleg_t,
+						    rcu_head);
+	dns_delegdb_detach(&reclaim->delegdb);
+	isc_mem_putanddetach(&reclaim->mctx, reclaim, sizeof(*reclaim));
+}
+
+void
+dns_view_setdelegdb(dns_view_t *view, dns_delegdb_t *delegdb) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	dns_delegdb_ref(delegdb);
+	dns_delegdb_t *olddelegdb = rcu_xchg_pointer(&view->deleg, delegdb);
+	if (olddelegdb == NULL) {
+		return;
+	}
+
+	reclaim_deleg_t *reclaim = isc_mem_get(view->mctx, sizeof(*reclaim));
+	*reclaim = (reclaim_deleg_t){
+		.mctx = isc_mem_ref(view->mctx),
+		.delegdb = olddelegdb,
+	};
+	call_rcu(&reclaim->rcu_head, reclaim_deleg);
 }
 
 void
@@ -2075,4 +2119,64 @@ dns_view_setmaxdelegationservers(dns_view_t *view, uint32_t max_servers) {
 	view->max_delegation_servers = max_servers;
 
 	return ISC_R_SUCCESS;
+}
+
+void
+dns_view_setstaleanswersok(dns_view_t *view,
+			   dns_stale_answer_t staleanswersok) {
+	REQUIRE(DNS_VIEW_VALID(view));
+	CMM_STORE_SHARED(view->staleanswersok, staleanswersok);
+}
+
+dns_stale_answer_t
+dns_view_getstaleanswersok(dns_view_t *view) {
+	REQUIRE(DNS_VIEW_VALID(view));
+	return CMM_LOAD_SHARED(view->staleanswersok);
+}
+
+dns_db_t *
+dns_view_getcachedb(dns_view_t *view) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	dns_db_t *cachedb = NULL;
+	if (view->cache != NULL) {
+		dns_cache_attachdb(view->cache, &cachedb);
+	}
+
+	return cachedb;
+}
+
+bool
+dns_view_recursionenabled(dns_view_t *view) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	return view->recursion && view->cache != NULL;
+}
+
+dns_ttl_t
+dns_view_getservestalerefresh(dns_view_t *view) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	return dns_cache_getservestalerefresh(view->cache);
+}
+
+void
+dns_view_updatecachestats(dns_view_t *view, isc_result_t result) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	if (view->cache != NULL) {
+		dns_cache_updatestats(view->cache, result);
+	}
+}
+
+void
+dns_view_enablevalidation(dns_view_t *view, bool enablevalidation) {
+	REQUIRE(DNS_VIEW_VALID(view));
+
+	CMM_STORE_SHARED(view->enablevalidation, enablevalidation);
+}
+
+bool
+dns_view_validationenabled(dns_view_t *view) {
+	return CMM_LOAD_SHARED(view->enablevalidation);
 }

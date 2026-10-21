@@ -1686,7 +1686,8 @@ cache_reusable(dns_view_t *originview, dns_view_t *view,
 	if (originview->rdclass != view->rdclass ||
 	    originview->checknames != view->checknames ||
 	    originview->acceptexpired != view->acceptexpired ||
-	    originview->enablevalidation != view->enablevalidation ||
+	    dns_view_validationenabled(originview) !=
+		    dns_view_validationenabled(view) ||
 	    originview->maxcachettl != view->maxcachettl ||
 	    originview->maxncachettl != view->maxncachettl ||
 	    originview->resolver == NULL ||
@@ -3700,16 +3701,19 @@ configure_view_delegdb(const cfg_obj_t **maps, dns_view_t *pview,
 	isc_result_t result;
 	const cfg_obj_t *obj;
 	uint32_t minttl, maxttl;
+	dns_delegdb_t *delegdb = NULL;
 
 	/*
 	 * The deleg DB cache is preserved if reconfiguring/reloading the
 	 * server.
 	 */
 	if (pview != NULL) {
-		dns_delegdb_attach(pview->deleg, &view->deleg);
-	} else {
-		dns_delegdb_create(&view->deleg);
+		delegdb = dns_view_getdelegdb(pview);
 	}
+	if (delegdb == NULL) {
+		dns_delegdb_create(&delegdb);
+	}
+	dns_view_setdelegdb(view, delegdb);
 
 	obj = NULL;
 	result = named_config_get(maps, "min-delegation-ttl", &obj);
@@ -3728,13 +3732,13 @@ configure_view_delegdb(const cfg_obj_t **maps, dns_view_t *pview,
 			"When 'min-delegation-ttl' and 'max-delegation-ttl' "
 			"are both positive, 'min-delegation-ttl' must be "
 			"strictly less than 'max-delegation-ttl'");
-		return ISC_R_RANGE;
+		CLEANUP(ISC_R_RANGE);
 	}
 
 	dns_delegdb_config_t config = { .dbsize = cachesz,
 					.minttl = minttl,
 					.maxttl = maxttl };
-	dns_delegdb_setconfig(view->deleg, &config);
+	dns_delegdb_setconfig(delegdb, &config);
 
 	/*
 	 * Fill the DB with root hints. That will override an existing root
@@ -3742,8 +3746,11 @@ configure_view_delegdb(const cfg_obj_t **maps, dns_view_t *pview,
 	 */
 	if (view->rdclass == dns_rdataclass_in) {
 		result = dns_rootns_filldelegdb(view->mctx, hintsfilename,
-						view->deleg);
+						delegdb);
 	}
+
+cleanup:
+	dns_delegdb_detach(&delegdb);
 
 	return result;
 }
@@ -4141,13 +4148,13 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 	result = named_config_get(maps, "dnssec-validation", &obj);
 	INSIST(result == ISC_R_SUCCESS);
 	if (cfg_obj_isboolean(obj)) {
-		view->enablevalidation = cfg_obj_asboolean(obj);
+		dns_view_enablevalidation(view, cfg_obj_asboolean(obj));
 	} else {
 		/*
 		 * If dnssec-validation is set but not boolean,
 		 * then it must be "auto"
 		 */
-		view->enablevalidation = true;
+		dns_view_enablevalidation(view, true);
 		auto_root = true;
 	}
 
@@ -4198,10 +4205,11 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 	result = dns_viewlist_find(&named_g_server->viewlist, view->name,
 				   view->rdclass, &pview);
 	if (result == ISC_R_SUCCESS) {
-		view->staleanswersok = pview->staleanswersok;
+		dns_view_setstaleanswersok(view,
+					   dns_view_getstaleanswersok(pview));
 		dns_view_detach(&pview);
 	} else {
-		view->staleanswersok = dns_stale_answer_conf;
+		dns_view_setstaleanswersok(view, dns_stale_answer_conf);
 	}
 
 	obj = NULL;
@@ -4434,7 +4442,7 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 	{
 		max_adb_size = MAX_ADB_SIZE_FOR_CACHESHARE;
 		if (!nsc->adbsizeadjusted) {
-			dns_view_getadb(nsc->primaryview, &adb);
+			adb = dns_view_getadb(nsc->primaryview);
 			if (adb != NULL) {
 				dns_adb_setadbsize(adb,
 						   MAX_ADB_SIZE_FOR_CACHESHARE);
@@ -4443,7 +4451,7 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 			}
 		}
 	}
-	dns_view_getadb(view, &adb);
+	adb = dns_view_getadb(view);
 	if (adb != NULL) {
 		dns_adb_setadbsize(adb, max_adb_size);
 		dns_adb_detach(&adb);
@@ -4494,7 +4502,7 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 		obj2 = cfg_tuple_get(obj, "discount");
 		discount = (double)cfg_obj_asfixedpoint(obj2) / 100.0;
 
-		dns_view_getadb(view, &adb);
+		adb = dns_view_getadb(view);
 		if (adb != NULL) {
 			dns_adb_setquota(adb, fps, freq, low, high, discount);
 			dns_adb_detach(&adb);
@@ -6707,7 +6715,9 @@ tat_timer_tick(void *arg) {
 	dns_keytable_t *secroots = NULL;
 
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
-		if (!view->trust_anchor_telemetry || !view->enablevalidation) {
+		if (!view->trust_anchor_telemetry ||
+		    !dns_view_validationenabled(view))
+		{
 			continue;
 		}
 
@@ -10898,9 +10908,7 @@ resume:
 			style = &dns_master_style_cache;
 		}
 		/* start cache dump */
-		if (dctx->view->view->cachedb != NULL) {
-			dns_db_attach(dctx->view->view->cachedb, &dctx->cache);
-		}
+		dctx->cache = dns_view_getcachedb(dctx->view->view);
 		if (dctx->cache != NULL) {
 			fprintf(dctx->fp,
 				";\n; Cache dump of view '%s' (cache %s)\n;\n",
@@ -10921,22 +10929,22 @@ resume:
 		}
 	}
 
-	if ((dctx->dumpadb || dctx->dumpfail) && dctx->cache == NULL &&
-	    dctx->view->view->cachedb != NULL)
-	{
-		dns_db_attach(dctx->view->view->cachedb, &dctx->cache);
+	if ((dctx->dumpadb || dctx->dumpfail) && dctx->cache == NULL) {
+		dctx->cache = dns_view_getcachedb(dctx->view->view);
 	}
 
 	if (dctx->dumpdeleg) {
 		fprintf(dctx->fp, ";\n; Delegation cache\n;\n");
-		dns_delegdb_dump(dctx->view->view->deleg, dctx->dumpexpired,
-				 dctx->fp);
+		dns_delegdb_t *delegdb = dns_view_getdelegdb(dctx->view->view);
+		if (delegdb != NULL) {
+			dns_delegdb_dump(delegdb, dctx->dumpexpired, dctx->fp);
+			dns_delegdb_detach(&delegdb);
+		}
 	}
 
 	if (dctx->cache != NULL) {
 		if (dctx->dumpadb) {
-			dns_adb_t *adb = NULL;
-			dns_view_getadb(dctx->view->view, &adb);
+			dns_adb_t *adb = dns_view_getadb(dctx->view->view);
 			if (adb != NULL) {
 				dns_adb_dump(adb, dctx->fp);
 				dns_adb_detach(&adb);
@@ -11352,7 +11360,6 @@ named_server_validation(named_server_t *server, isc_lex_t *lex,
 	/* Look for the view name. */
 	ptr = next_token(lex, text);
 
-	isc_loopmgr_pause();
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
 		if ((ptr != NULL && strcasecmp(ptr, view->name) != 0) ||
 		    strcasecmp("_bind", view->name) == 0)
@@ -11361,15 +11368,15 @@ named_server_validation(named_server_t *server, isc_lex_t *lex,
 		}
 
 		if (set) {
+			dns_view_enablevalidation(view, enable);
 			CHECK(dns_view_flushcache(view, false));
-			view->enablevalidation = enable;
 			changed = true;
 		} else {
 			if (!first) {
 				CHECK(putstr(text, "\n"));
 			}
 			CHECK(putstr(text, "DNSSEC validation is "));
-			CHECK(putstr(text, view->enablevalidation
+			CHECK(putstr(text, dns_view_validationenabled(view)
 						   ? "enabled"
 						   : "disabled"));
 			CHECK(putstr(text, " (view "));
@@ -11388,54 +11395,54 @@ named_server_validation(named_server_t *server, isc_lex_t *lex,
 		result = ISC_R_FAILURE;
 	}
 cleanup:
-	isc_loopmgr_resume();
 	return result;
 }
 
 static void
 flush_delegdb(dns_view_t *view) {
-	REQUIRE(view->deleg != NULL);
+	dns_delegdb_t *delegdb = dns_view_getdelegdb(view);
+	INSIST(delegdb != NULL);
 
-	dns_delegdb_t *newdelegdb = NULL;
 	dns_delegset_t *roothints = NULL;
-	dns_delegdb_config_t config = dns_delegdb_getconfig(view->deleg);
-	isc_result_t result = dns_delegdb_lookup(view->deleg, dns_rootname, 0,
+	dns_delegdb_config_t config = dns_delegdb_getconfig(delegdb);
+	isc_result_t result = dns_delegdb_lookup(delegdb, dns_rootname, 0,
 						 DNS_DBFIND_HINTOK, NULL, NULL,
 						 &roothints);
+	dns_delegdb_detach(&delegdb);
 
-	dns_delegdb_create(&newdelegdb);
+	dns_delegdb_create(&delegdb);
 
 	if (result == ISC_R_SUCCESS || result == DNS_R_EXPIRED) {
 		dns_delegset_t *troothints = NULL;
 
-		dns_delegset_copy(roothints, newdelegdb, &troothints);
+		dns_delegset_copy(roothints, delegdb, &troothints);
 		dns_delegset_detach(&roothints);
 		roothints = MOVE_OWNERSHIP(troothints);
 	} else {
 		INSIST(roothints == NULL);
 	}
 
-	dns_delegdb_detach(&view->deleg);
-	view->deleg = MOVE_OWNERSHIP(newdelegdb);
-
-	dns_delegdb_setconfig(view->deleg, &config);
+	dns_delegdb_setconfig(delegdb, &config);
 	if (roothints != NULL) {
 		/*
 		 * TTL of 0, so it will prime again next time root hints are
 		 * used.
 		 */
-		result = dns_delegset_insert(view->deleg, dns_rootname, 0,
+		result = dns_delegset_insert(delegdb, dns_rootname, 0,
 					     roothints);
 		INSIST(result == ISC_R_SUCCESS);
 		dns_delegset_detach(&roothints);
 	}
+
+	dns_view_setdelegdb(view, delegdb);
+	dns_delegdb_detach(&delegdb);
 }
 
 isc_result_t
 named_server_flushcache(named_server_t *server, isc_lex_t *lex) {
 	char *ptr = NULL;
-	bool flushed;
-	bool found;
+	bool flushed = true;
+	bool found = false;
 	isc_result_t result;
 
 	/* Skip the command name. */
@@ -11446,10 +11453,6 @@ named_server_flushcache(named_server_t *server, isc_lex_t *lex) {
 
 	/* Look for the view name. */
 	ptr = next_token(lex, NULL);
-
-	isc_loopmgr_pause();
-	flushed = true;
-	found = false;
 
 	/*
 	 * Flushing a cache is tricky when caches are shared by multiple views.
@@ -11499,13 +11502,13 @@ named_server_flushcache(named_server_t *server, isc_lex_t *lex) {
 	}
 
 	/*
-	 * Fix up views that share a flushed cache: let the views update the
-	 * cache DB they're referring to.  This could also be an expensive
-	 * operation, but should typically be marginal: the inner loop is only
-	 * necessary for views that share a cache, and if there are many such
-	 * views the number of shared cache should normally be small.
-	 * A worst case is that we have n views and n/2 caches, each shared by
-	 * two views.  Then this will be a O(n^2/4) operation.
+	 * Flush the per-view caches (ADB, bad cache, unreachable cache) of
+	 * the views that share a flushed cache.  This could also be an
+	 * expensive operation, but should typically be marginal: the inner
+	 * loop is only necessary for views that share a cache, and if there
+	 * are many such views the number of shared caches should normally be
+	 * small.  A worst case is that we have n views and n/2 caches, each
+	 * shared by two views.  Then this will be a O(n^2/4) operation.
 	 */
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
 		flush_delegdb(view);
@@ -11560,7 +11563,7 @@ named_server_flushcache(named_server_t *server, isc_lex_t *lex) {
 			result = ISC_R_FAILURE;
 		}
 	}
-	isc_loopmgr_resume();
+
 	return result;
 }
 
@@ -11594,9 +11597,10 @@ flushnode_cache(dns_view_t *view, const dns_name_t *name, const char *target,
 static bool
 flushnode_delegcache(dns_view_t *view, const dns_name_t *name,
 		     const char *target, bool tree) {
-	isc_result_t result;
+	dns_delegdb_t *delegdb = dns_view_getdelegdb(view);
+	INSIST(delegdb != NULL);
 
-	result = dns_delegdb_delete(view->deleg, name, tree);
+	isc_result_t result = dns_delegdb_delete(delegdb, name, tree);
 	if (result != ISC_R_SUCCESS) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 			      ISC_LOG_ERROR,
@@ -11605,6 +11609,7 @@ flushnode_delegcache(dns_view_t *view, const dns_name_t *name,
 			      tree ? "tree" : "name", target, view->name,
 			      isc_result_totext(result));
 	}
+	dns_delegdb_detach(&delegdb);
 
 	return result == ISC_R_SUCCESS;
 }
@@ -11662,7 +11667,6 @@ named_server_flushnode(named_server_t *server, isc_lex_t *lex, bool tree) {
 	/* Look for the view name. */
 	viewname = next_token(lex, NULL);
 
-	isc_loopmgr_pause();
 	found = false;
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
 		if (viewname != NULL && strcasecmp(viewname, view->name) != 0) {
@@ -11701,7 +11705,7 @@ named_server_flushnode(named_server_t *server, isc_lex_t *lex, bool tree) {
 		}
 		result = ISC_R_FAILURE;
 	}
-	isc_loopmgr_resume();
+
 	return result;
 }
 
@@ -14151,7 +14155,6 @@ named_server_nta(named_server_t *server, isc_lex_t *lex, bool readonly,
 
 	now = isc_stdtime_now();
 
-	isc_loopmgr_pause();
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
 		if (viewname != NULL && strcmp(view->name, viewname) != 0) {
 			continue;
@@ -14219,7 +14222,7 @@ named_server_nta(named_server_t *server, isc_lex_t *lex, bool readonly,
 			} else if (result == ISC_R_NOTFOUND) {
 				wasremoved = false;
 			} else {
-				goto cleanup_exclusive;
+				goto cleanup;
 			}
 
 			if (!first) {
@@ -14259,9 +14262,6 @@ named_server_nta(named_server_t *server, isc_lex_t *lex, bool readonly,
 	} else {
 		(void)putnull(text);
 	}
-
-cleanup_exclusive:
-	isc_loopmgr_resume();
 
 cleanup:
 
@@ -14885,8 +14885,6 @@ named_server_servestale(named_server_t *server, isc_lex_t *lex,
 		}
 	}
 
-	isc_loopmgr_pause();
-
 	ISC_LIST_FOREACH(server->viewlist, view, link) {
 		dns_ttl_t stale_ttl = 0;
 		uint32_t stale_refresh = 0;
@@ -14901,13 +14899,12 @@ named_server_servestale(named_server_t *server, isc_lex_t *lex,
 		}
 
 		if (!wantstatus) {
-			view->staleanswersok = staleanswersok;
+			dns_view_setstaleanswersok(view, staleanswersok);
 			found = true;
 			continue;
 		}
 
-		db = NULL;
-		dns_db_attach(view->cachedb, &db);
+		db = dns_view_getcachedb(view);
 		(void)dns_db_getservestalettl(db, &stale_ttl);
 		(void)dns_db_getservestalerefresh(db, &stale_refresh);
 		dns_db_detach(&db);
@@ -14916,7 +14913,7 @@ named_server_servestale(named_server_t *server, isc_lex_t *lex,
 		}
 		CHECK(putstr(text, view->name));
 		CHECK(putstr(text, ": "));
-		switch (view->staleanswersok) {
+		switch (dns_view_getstaleanswersok(view)) {
 		case dns_stale_answer_yes:
 			if (stale_ttl > 0) {
 				CHECK(putstr(text, "stale cache "
@@ -14972,8 +14969,6 @@ named_server_servestale(named_server_t *server, isc_lex_t *lex,
 	}
 
 cleanup:
-	isc_loopmgr_resume();
-
 	if (isc_buffer_usedlength(text) > 0) {
 		(void)putnull(text);
 	}
@@ -15013,7 +15008,7 @@ named_server_fetchlimit(named_server_t *server, isc_lex_t *lex,
 			continue;
 		}
 
-		dns_view_getadb(view, &adb);
+		adb = dns_view_getadb(view);
 		if (adb == NULL) {
 			continue;
 		}

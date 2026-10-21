@@ -30,6 +30,7 @@
 #include <isc/util.h>
 
 #include <dns/adb.h>
+#include <dns/cache.h>
 #include <dns/client.h>
 #include <dns/db.h>
 #include <dns/dispatch.h>
@@ -184,6 +185,7 @@ createview(isc_mem_t *mctx, dns_rdataclass_t rdclass,
 	   dns_dispatch_t *dispatchv6, dns_view_t **viewp) {
 	isc_result_t result;
 	dns_view_t *view = NULL;
+	dns_cache_t *cache = NULL;
 
 	dns_view_create(mctx, dispatchmgr, rdclass, DNS_CLIENTVIEW_NAME, &view);
 
@@ -192,9 +194,9 @@ createview(isc_mem_t *mctx, dns_rdataclass_t rdclass,
 
 	CHECK(dns_view_createresolver(view, 0, tlsctx_client_cache, dispatchv4,
 				      dispatchv6));
-	CHECK(dns_db_create(mctx, CACHEDB_DEFAULT, dns_rootname,
-			    dns_dbtype_cache, rdclass, 0, NULL,
-			    &view->cachedb));
+	CHECK(dns_cache_create(rdclass, "client", mctx, &cache));
+	dns_view_setcache(view, cache, false);
+	dns_cache_detach(&cache);
 
 	*viewp = view;
 	return ISC_R_SUCCESS;

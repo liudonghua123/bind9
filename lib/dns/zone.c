@@ -9939,8 +9939,7 @@ zone_maintenance(dns_zone_t *zone) {
 	load_pending = DNS_ZONE_FLAG(zone, DNS_ZONEFLG_LOADPENDING);
 	exiting = DNS_ZONE_FLAG(zone, DNS_ZONEFLG_EXITING);
 	if (!load_pending && !exiting && zone->view != NULL) {
-		dns_adb_t *adb = NULL;
-		dns_view_getadb(zone->view, &adb);
+		dns_adb_t *adb = dns_view_getadb(zone->view);
 		if (adb != NULL) {
 			dns_adb_detach(&adb);
 			viewok = true;
@@ -17445,7 +17444,7 @@ checkds_find_address(dns_checkds_t *checkds) {
 		options |= DNS_ADBFIND_INET6;
 	}
 
-	dns_view_getadb(view, &adb);
+	adb = dns_view_getadb(view);
 	if (adb == NULL) {
 		goto destroy;
 	}

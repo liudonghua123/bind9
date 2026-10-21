@@ -98,7 +98,6 @@ struct dns_view {
 	dns_requestmgr_t  *requestmgr;
 	dns_dispatchmgr_t *dispatchmgr;
 	dns_cache_t	  *cache;
-	dns_db_t	  *cachedb;
 	dns_delegdb_t	  *deleg;
 
 	/*
@@ -816,10 +815,11 @@ dns_view_checksig(dns_view_t *view, isc_buffer_t *source, dns_message_t *msg);
 isc_result_t
 dns_view_flushcache(dns_view_t *view, bool fixuponly);
 /*%<
- * Flush the view's cache (and ADB).  If 'fixuponly' is true, it only updates
- * the internal reference to the cache DB, omitting actual flush operation.
- * 'fixuponly' is intended to be used for a view that shares a cache with
- * a different view.
+ * Flush the view's cache, ADB, badcache, and unreachable cache.
+ *
+ * If 'fixuponly' is true, it omits the actual flush operation on the cache
+ * database.  'fixuponly' is intended to be used for a view that shares a cache
+ * with a different view.
  *
  * Requires:
  * 	'view' is valid.
@@ -1224,15 +1224,39 @@ dns_view_apply(dns_view_t *view, bool stop, isc_result_t *sub,
  * \li ISC_R_SHUTTINGDOWN if the view is in the process of shutting down.
  */
 
-void
-dns_view_getadb(dns_view_t *view, dns_adb_t **adbp);
+dns_adb_t *
+dns_view_getadb(dns_view_t *view);
 /*%<
- * Get the view's adb if it exist.
+ * Get a reference to the view's ADB, or NULL if the view has none or
+ * is shutting down.  The caller must detach the returned ADB.
  *
  * Requires:
  *
  *\li	'view' is a valid view.
- *\li	'adbp' is non-NULL and '*adbp' is NULL.
+ */
+
+dns_delegdb_t *
+dns_view_getdelegdb(dns_view_t *view);
+/*%<
+ * Get a reference to the view's delegation database, or NULL if the
+ * view has none.  The caller must detach the returned database.
+ *
+ * Requires:
+ *
+ *\li	'view' is a valid view.
+ */
+
+void
+dns_view_setdelegdb(dns_view_t *view, dns_delegdb_t *delegdb);
+/*%<
+ * Make 'delegdb' the view's delegation database, taking a new
+ * reference to it.  The previous database, if any, is released once
+ * all readers have left their RCU read-side critical sections.
+ *
+ * Requires:
+ *
+ *\li	'view' is a valid view.
+ *\li	'delegdb' is a valid delegation database.
  */
 
 void
@@ -1264,4 +1288,74 @@ dns_view_setmaxdelegationservers(dns_view_t *view, uint32_t max_servers);
 /*%
  * Set the maximum number of delegation nameservers processed when looking up
  * their IP addresses.
+ */
+
+void
+dns_view_setstaleanswersok(dns_view_t *view, dns_stale_answer_t staleanswersok);
+dns_stale_answer_t
+dns_view_getstaleanswersok(dns_view_t *view);
+/*%
+ * Set/get the staleanswersok flag on the view.
+ */
+
+dns_db_t *
+dns_view_getcachedb(dns_view_t *view);
+/*%<
+ * Get a reference to the view's cache database.  The cache database may
+ * be replaced at any time by dns_view_flushcache(), so callers must use
+ * this function instead of reading the pointer directly.
+ *
+ * Requires:
+ *\li	'view' is a valid view.
+ *
+ * Returns:
+ *\li	A new reference to the cache database, which the caller must
+ *	release with dns_db_detach(), or NULL if the view has no cache.
+ */
+
+bool
+dns_view_recursionenabled(dns_view_t *view);
+/*%<
+ * Check whether the view has recursion enabled and a cache database to
+ * recurse into.
+ *
+ * Requires:
+ *\li	'view' is a valid view.
+ */
+
+dns_ttl_t
+dns_view_getservestalerefresh(dns_view_t *view);
+/*%<
+ * Get the stale-refresh-time interval of the view's cache database; see
+ * dns_db_getservestalerefresh().
+ *
+ * Requires:
+ *\li	'view' is a valid view with a cache database.
+ */
+
+void
+dns_view_updatecachestats(dns_view_t *view, isc_result_t result);
+/*%<
+ * Update the cache statistics of the view's cache (if any) according to
+ * 'result', the outcome of a cache lookup; see dns_cache_updatestats().
+ *
+ * Requires:
+ *\li	'view' is a valid view.
+ */
+
+void
+dns_view_enablevalidation(dns_view_t *view, bool enablevalidation);
+/*%<
+ * Enable or disable DNSSEC validation for 'view'.  The setting is read
+ * lock-free by the query and resolver code, so it can be changed while
+ * the server is running.
+ *
+ * Requires:
+ *\li	'view' is a valid view.
+ */
+
+bool
+dns_view_validationenabled(dns_view_t *view);
+/*%<
+ * Return whether DNSSEC validation is enabled for 'view'.
  */
