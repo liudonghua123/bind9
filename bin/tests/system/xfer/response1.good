@@ -19,6 +19,7 @@ amtrelay03.example. 3600 IN AMTRELAY 0 0 1 0.0.0.0
 amtrelay04.example. 3600 IN AMTRELAY 0 0 2 ::
 amtrelay05.example. 3600 IN AMTRELAY 0 0 3 example.net.
 apl01.example. 3600 IN APL !1:10.0.0.1/32 1:10.0.0.0/24
+apl02.example. 3600 IN APL \# 0
 atma01.example. 3600 IN TYPE34 \# 12 013631323030303030303030
 atma02.example. 3600 IN TYPE34 \# 12 013631323030303030303030
 atma03.example. 3600 IN TYPE34 \# 9 001234567890abcdef
