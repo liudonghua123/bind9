@@ -319,6 +319,21 @@ static void
 http_initsocket(isc_nmsocket_t *sock);
 
 static void
+http_endpoints_destroy(isc_nm_http_endpoints_t *endpoints) {
+	ISC_LIST_FOREACH(endpoints->handlers, handler, link) {
+		ISC_LIST_DEQUEUE(endpoints->handlers, handler, link);
+		isc_mem_free(endpoints->mctx, handler->path);
+		handler->magic = 0;
+		isc_mem_put(endpoints->mctx, handler, sizeof(*handler));
+	}
+
+	endpoints->magic = 0;
+	isc_mem_putanddetach(&endpoints->mctx, endpoints, sizeof(*endpoints));
+}
+
+ISC_REFCOUNT_IMPL(isc_nm_http_endpoints, http_endpoints_destroy);
+
+static void
 listener_destroy(isc_nm_httplistener_t *listener) {
 	REQUIRE(listener->closing);
 
@@ -2168,11 +2183,11 @@ server_on_begin_headers_callback(nghttp2_session *ngsession,
 		.request_type = ISC_HTTP_REQ_UNSUPPORTED,
 		.request_scheme = ISC_HTTP_SCHEME_UNSUPPORTED,
 		.link = ISC_LINK_INITIALIZER,
+		.peer_endpoints =
+			isc_nm_http_endpoints_ref(session->listener->endpoints),
 	};
 	isc_buffer_initnull(&socket->h2->rbuf);
 	isc_buffer_initnull(&socket->h2->wbuf);
-	isc_nm_http_endpoints_attach(session->listener->endpoints,
-				     &socket->h2->peer_endpoints);
 	session->nsstreams++;
 	isc__nm_httpsession_attach(session, &socket->h2->session);
 	ISC_LIST_APPEND(session->sstreams, socket->h2, link);
@@ -3132,47 +3147,6 @@ isc_nm_http_endpoints_new(isc_mem_t *mctx) {
 	eps->magic = HTTP_ENDPOINTS_MAGIC;
 
 	return eps;
-}
-
-void
-isc_nm_http_endpoints_detach(isc_nm_http_endpoints_t **restrict epsp) {
-	isc_nm_http_endpoints_t *restrict eps;
-	isc_mem_t *mctx;
-
-	REQUIRE(epsp != NULL);
-	eps = *epsp;
-	REQUIRE(VALID_HTTP_ENDPOINTS(eps));
-
-	if (isc_refcount_decrement(&eps->references) > 1) {
-		*epsp = NULL;
-		return;
-	}
-
-	mctx = eps->mctx;
-
-	/* Delete all handlers */
-	ISC_LIST_FOREACH(eps->handlers, handler, link) {
-		ISC_LIST_DEQUEUE(eps->handlers, handler, link);
-		isc_mem_free(mctx, handler->path);
-		handler->magic = 0;
-		isc_mem_put(mctx, handler, sizeof(*handler));
-	}
-
-	eps->magic = 0;
-
-	isc_mem_putanddetach(&mctx, eps, sizeof(*eps));
-	*epsp = NULL;
-}
-
-void
-isc_nm_http_endpoints_attach(isc_nm_http_endpoints_t *source,
-			     isc_nm_http_endpoints_t **targetp) {
-	REQUIRE(VALID_HTTP_ENDPOINTS(source));
-	REQUIRE(targetp != NULL && *targetp == NULL);
-
-	isc_refcount_increment(&source->references);
-
-	*targetp = source;
 }
 
 static isc_nm_httphandler_t *

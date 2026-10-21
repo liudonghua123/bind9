@@ -798,6 +798,8 @@ void
 isc_nm_httplistener_set_max_streams(isc_nm_httplistener_t *listener,
 				    const uint32_t max_concurrent_streams);
 
+ISC_REFCOUNT_DECL(isc_nm_http_endpoints);
+
 isc_nm_http_endpoints_t *
 isc_nm_http_endpoints_new(isc_mem_t *mctx);
 /*%<
@@ -821,29 +823,6 @@ isc_nm_http_endpoints_add(isc_nm_http_endpoints_t *restrict eps,
  * object;
  * \li 'uri' is a valid pointer to a string of length > 0;
  * \li 'cb' is a valid pointer to a read callback function.
- */
-
-void
-isc_nm_http_endpoints_attach(isc_nm_http_endpoints_t  *source,
-			     isc_nm_http_endpoints_t **targetp);
-/*%<
- * Attaches to an HTTP endpoints set object.
- *
- * Requires:
- * \li 'source' is a non-NULL pointer to a valid
- * isc_nm_http_endpoints_t object;
- * \li 'target' is a pointer to a pointer, containing NULL.
- */
-
-void
-isc_nm_http_endpoints_detach(isc_nm_http_endpoints_t **restrict epsp);
-/*%<
- * Detaches from an HTTP endpoints set object. When reference count
- * reaches 0, the object get deleted.
- *
- * Requires:
- * \li 'epsp' is a pointer to a pointer to a valid
- * isc_nm_http_endpoints_t object.
  */
 
 bool
