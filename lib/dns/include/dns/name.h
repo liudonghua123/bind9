@@ -955,20 +955,6 @@ dns_name_towire_getcoff(const dns_name_t *name, dns_compress_t *cctx,
  */
 
 isc_result_t
-dns_name_towire_pointer(uint16_t coff, isc_buffer_t *target);
-/*%<
- * Write a compression pointer referring to 'coff' to 'target'.
- *
- * Requires:
- * \li	'coff' is less than 0x4000.
- * \li	'target' is a valid buffer.
- *
- * Returns:
- * \li	Success
- * \li	Resource Limit: Not enough space in buffer
- */
-
-isc_result_t
 dns_name_fromtext(dns_name_t *name, isc_buffer_t *source,
 		  const dns_name_t *origin, unsigned int options);
 /*%<

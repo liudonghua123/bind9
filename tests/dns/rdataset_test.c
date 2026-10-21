@@ -273,8 +273,8 @@ ISC_RUN_TEST_IMPL(towire_reuses_owner) {
 	dns_rdatalist_t rdatalist;
 	dns_rdataset_t rdataset;
 	isc_buffer_t target;
-	isc_region_t region1 = { ns1_wire, sizeof(ns1_wire) };
-	isc_region_t region2 = { ns2_wire, sizeof(ns2_wire) };
+	isc_region_t region1 = { .base = ns1_wire, .length = sizeof(ns1_wire) };
+	isc_region_t region2 = { .base = ns2_wire, .length = sizeof(ns2_wire) };
 	unsigned int count = 0;
 	unsigned int second_owner;
 

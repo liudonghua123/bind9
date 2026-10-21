@@ -322,11 +322,6 @@ ISC_RUN_TEST_IMPL(towire_coff) {
 	assert_int_equal(wire[here], 0xc0);
 	assert_int_equal(wire[here + 1], 2);
 
-	here = isc_buffer_usedlength(&target);
-	assert_int_equal(dns_name_towire_pointer(coff, &target), ISC_R_SUCCESS);
-	assert_int_equal(isc_buffer_usedlength(&target), here + 2);
-	assert_int_equal(wire[here], 0xc0);
-	assert_int_equal(wire[here + 1], 2);
 	dns_compress_invalidate(&cctx);
 
 	dns_compress_init(&cctx, isc_g_mctx, DNS_COMPRESS_DISABLED);

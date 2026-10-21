@@ -1564,18 +1564,6 @@ dns_name_towire_getcoff(const dns_name_t *name, dns_compress_t *cctx,
 }
 
 isc_result_t
-dns_name_towire_pointer(uint16_t coff, isc_buffer_t *target) {
-	REQUIRE(coff < 0x4000);
-	REQUIRE(ISC_BUFFER_VALID(target));
-
-	if (isc_buffer_availablelength(target) < 2) {
-		return ISC_R_NOSPACE;
-	}
-	isc_buffer_putuint16(target, coff | 0xc000);
-	return ISC_R_SUCCESS;
-}
-
-isc_result_t
 dns_name_concatenate(const dns_name_t *prefix, const dns_name_t *suffix,
 		     dns_name_t *name) {
 	unsigned char *ndata = NULL;
