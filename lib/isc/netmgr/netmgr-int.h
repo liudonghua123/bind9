@@ -492,9 +492,7 @@ typedef struct isc_nmsocket_h2 {
 	void *cbarg;
 	ISC_LINK(struct isc_nmsocket_h2) link;
 
-	isc_nm_http_endpoints_t **listener_endpoints;
-	size_t n_listener_endpoints;
-
+	isc_nm_http_endpoints_t *listener_endpoint;
 	isc_nm_http_endpoints_t *peer_endpoints;
 
 	bool request_received;
@@ -631,6 +629,8 @@ struct isc_nmsocket {
 	isc_sockaddr_t iface;
 	isc_nmhandle_t *statichandle;
 	isc_nmhandle_t *outerhandle;
+
+	isc_nm_tcplistener_t *tcplistener;
 
 	/*% TCP backlog */
 	int backlog;

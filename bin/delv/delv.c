@@ -2199,11 +2199,12 @@ run_server(void *arg) {
 
 	ns_interface_create(interfacemgr, &addr, NULL, &ifp);
 
-	CHECK(isc_nm_listenstreamdns(
-		ISC_NM_LISTEN_ONE, &addr, ns_client_request, ifp, accept_cb,
-		ifp, 10, NULL, NULL, ISC_NM_PROXY_NONE, &ifp->tcplistensocket));
+	CHECK(isc_nm_listenstreamdns(ISC_NM_LISTEN_ONE, &addr,
+				     ns_client_request, ifp, accept_cb, ifp, 10,
+				     NULL, NULL, ISC_NM_PROXY_NONE,
+				     &ifp->streamdnslistener));
 	ifp->flags |= NS_INTERFACEFLAG_LISTENING;
-	isc_async_current(sendquery, ifp->tcplistensocket);
+	isc_async_current(sendquery, ifp->streamdnslistener);
 
 	return;
 

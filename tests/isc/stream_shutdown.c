@@ -87,10 +87,9 @@ proxystreamtls_shutdownconnect_teardown(void **state) {
 
 void
 stream_shutdownconnect(void **state ISC_ATTR_UNUSED) {
-	isc_result_t result = stream_listen(stream_accept_cb, NULL, 128, NULL,
-					    &listen_sock);
+	isc_result_t result = stream_listen(stream_accept_cb, NULL, 128, NULL);
+
 	assert_int_equal(result, ISC_R_SUCCESS);
-	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
 	/* Schedule the shutdown before the connect */
 	isc_loopmgr_shutdown();
@@ -202,11 +201,8 @@ proxystreamtls_shutdownread_teardown(void **state) {
 
 void
 stream_shutdownread(void **state ISC_ATTR_UNUSED) {
-	isc_result_t result = stream_listen(stream_accept_cb, NULL, 128, NULL,
-					    &listen_sock);
+	isc_result_t result = stream_listen(stream_accept_cb, NULL, 128, NULL);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
-
 	stream_connect(shutdownread_connectcb, NULL, T_CONNECT);
 }
 

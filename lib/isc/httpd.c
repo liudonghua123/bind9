@@ -120,7 +120,7 @@ struct isc_httpdmgr {
 	unsigned int magic; /* HTTPDMGR_MAGIC */
 	isc_refcount_t references;
 	isc_mem_t *mctx;
-	isc_nmsocket_t *sock;
+	isc_nm_tcplistener_t *tcplistener;
 
 	isc_httpdclientok_t *client_ok;	 /*%< client validator */
 	isc_httpdondestroy_t *ondestroy; /*%< cleanup callback */
@@ -244,7 +244,7 @@ isc_httpdmgr_create(isc_mem_t *mctx, isc_sockaddr_t *addr,
 	isc_refcount_init(&httpdmgr->references, 1);
 
 	CHECK(isc_nm_listentcp(ISC_NM_LISTEN_ONE, addr, httpd_newconn, httpdmgr,
-			       5, NULL, &httpdmgr->sock));
+			       5, NULL, &httpdmgr->tcplistener));
 
 	httpdmgr->magic = HTTPDMGR_MAGIC;
 	*httpdmgrp = httpdmgr;
@@ -273,8 +273,9 @@ destroy_httpdmgr(isc_httpdmgr_t *httpdmgr) {
 
 	httpdmgr->magic = 0;
 
-	if (httpdmgr->sock != NULL) {
-		isc_nmsocket_close(&httpdmgr->sock);
+	if (httpdmgr->tcplistener != NULL) {
+		isc_nm_tcplistener_detach(&httpdmgr->tcplistener);
+		// isc_nmsocket_close(&httpdmgr->sock);
 	}
 
 	/*
@@ -969,7 +970,7 @@ isc_httpdmgr_shutdown(isc_httpdmgr_t **httpdmgrp) {
 	httpdmgr = *httpdmgrp;
 	*httpdmgrp = NULL;
 
-	isc_nm_stoplistening(httpdmgr->sock);
+	isc_nm_tcplistener_stop(httpdmgr->tcplistener);
 
 	LOCK(&httpdmgr->lock);
 
@@ -984,7 +985,7 @@ isc_httpdmgr_shutdown(isc_httpdmgr_t **httpdmgrp) {
 
 	UNLOCK(&httpdmgr->lock);
 
-	isc_nmsocket_close(&httpdmgr->sock);
+	isc_nm_tcplistener_detach(&httpdmgr->tcplistener);
 
 	isc_httpdmgr_detach(&httpdmgr);
 }

@@ -40,10 +40,6 @@
 #include <isc/util.h>
 #include <isc/uv.h>
 
-#include "uv_wrap.h"
-#define KEEP_BEFORE
-
-#include "netmgr/tcp.c"
 #include "netmgr_common.h"
 
 #include <tests/isc.h>
