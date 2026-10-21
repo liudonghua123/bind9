@@ -124,6 +124,12 @@ typedef struct qpz_resigned {
 
 typedef ISC_LIST(qpz_resigned_t) qpz_resignedlist_t;
 
+typedef enum {
+	QPZ_SECURITY_INSECURE,
+	QPZ_SECURITY_NSEC,
+	QPZ_SECURITY_NSEC3,
+} qpz_security_t;
+
 typedef struct qpz_version qpz_version_t;
 struct qpz_version {
 	/* Not locked */
@@ -135,8 +141,7 @@ struct qpz_version {
 	qpz_changedlist_t changed_list;
 	qpz_resignedlist_t resigned_list;
 	ISC_LINK(qpz_version_t) link;
-	bool secure;
-	bool havensec3;
+	qpz_security_t secure;
 	/* NSEC3 parameters */
 	dns_hash_t hash;
 	uint8_t flags;
@@ -269,13 +274,25 @@ typedef struct {
 	 */
 	unsigned int chain_base;
 	dns_qpiter_t iter;
-	bool copy_name;
-	bool wild;
-	qpznode_t *zonecut;
-	dns_vecheader_t *zonecut_header;
-	dns_vecheader_t *zonecut_sigheader;
-	dns_fixedname_t zonecut_name;
 } qpz_search_t;
+
+typedef struct qpz_match {
+	/* Borrowed until dns_qpread_destroy(); headers are owned references. */
+	qpznode_t *node;
+	dns_vecheader_t *header;
+	dns_vecheader_t *sigheader;
+	isc_result_t result;
+	/* Re-signing snapshots taken while holding the node lock. */
+	isc_stdtime_t resign;
+	isc_stdtime_t sigresign;
+	bool has_resign;
+	bool has_sigresign;
+	bool active;
+	bool wild;
+} qpz_match_t;
+
+#define QPZ_MATCH_INIT \
+	(qpz_match_t) { .result = ISC_R_NOTFOUND }
 
 /*%
  * Load Context
@@ -1008,10 +1025,11 @@ first_header(dns_vectop_t *top) {
 }
 
 static dns_vecheader_t *
-first_existing_header(dns_vectop_t *top, uint32_t serial) {
+first_existing_header(dns_vectop_t *top, uint32_t serial, bool *active) {
 	ISC_SLIST_FOREACH(header, top->headers, next_header) {
 		if (header->serial <= serial && !IGNORE(header)) {
 			if (header->count != 0) {
+				SET_IF_NOT_NULL(active, true);
 				return header;
 			}
 			break;
@@ -1177,13 +1195,16 @@ unref:
 	return has_erefs;
 }
 
+/* Transfer a header reference only when an output rdataset is provided. */
 static void
-bindrdataset(qpzonedb_t *qpdb, dns_vecheader_t *header,
-	     dns_rdataset_t *rdataset DNS__DB_FLARG) {
+bindrdataset_move(qpzonedb_t *qpdb, dns_vecheader_t **headerp, bool has_resign,
+		  isc_stdtime_t resign, dns_rdataset_t *rdataset) {
 	if (rdataset == NULL) {
 		return;
 	}
 
+	dns_vecheader_t *header = *headerp;
+	INSIST(header != NULL);
 	INSIST(rdataset->methods == NULL); /* We must be disassociated. */
 
 	rdataset->methods = &dns_rdatavec_rdatasetmethods;
@@ -1197,8 +1218,7 @@ bindrdataset(qpzonedb_t *qpdb, dns_vecheader_t *header,
 		rdataset->attributes.optout = true;
 	}
 
-	rdataset->vec.header = header;
-	dns_vecheader_ref(header);
+	rdataset->vec.header = MOVE_OWNERSHIP(*headerp);
 	rdataset->vec.iter.iter_pos = NULL;
 	rdataset->vec.iter.iter_count = 0;
 
@@ -1209,12 +1229,24 @@ bindrdataset(qpzonedb_t *qpdb, dns_vecheader_t *header,
 	/*
 	 * Copy out re-signing information.
 	 */
-	if (RESIGN(header)) {
+	if (has_resign) {
 		rdataset->attributes.resign = true;
-		rdataset->resign = header->resign;
+		rdataset->resign = resign;
 	} else {
 		rdataset->resign = 0;
 	}
+}
+
+static void
+bindrdataset(qpzonedb_t *qpdb, dns_vecheader_t *header,
+	     dns_rdataset_t *rdataset) {
+	if (rdataset == NULL) {
+		return;
+	}
+
+	dns_vecheader_ref(header);
+	bindrdataset_move(qpdb, &header, RESIGN(header), header->resign,
+			  rdataset);
 }
 
 static void
@@ -1225,8 +1257,8 @@ setnsec3parameters(dns_db_t *db, qpz_version_t *version) {
 	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
 	isc_rwlock_t *nlock = NULL;
 	dns_vecheader_t *found = NULL;
+	bool havensec3 = false;
 
-	version->havensec3 = false;
 	node = qpdb->origin;
 	nlock = qpzone_get_lock(node);
 
@@ -1236,7 +1268,7 @@ setnsec3parameters(dns_db_t *db, qpz_version_t *version) {
 		if (top->typepair != dns_rdatatype_nsec3param) {
 			continue;
 		}
-		found = first_existing_header(top, version->serial);
+		found = first_existing_header(top, version->serial, NULL);
 	}
 
 	if (found != NULL) {
@@ -1269,7 +1301,7 @@ setnsec3parameters(dns_db_t *db, qpz_version_t *version) {
 			version->salt_length = nsec3param.salt.length;
 			version->iterations = nsec3param.iterations;
 			version->flags = nsec3param.flags;
-			version->havensec3 = true;
+			havensec3 = true;
 			/*
 			 * Look for a better algorithm than the
 			 * unknown test algorithm.
@@ -1281,6 +1313,10 @@ setnsec3parameters(dns_db_t *db, qpz_version_t *version) {
 	}
 
 	NODE_UNLOCK(nlock, &nlocktype);
+
+	if (havensec3) {
+		version->secure = QPZ_SECURITY_NSEC3;
+	}
 }
 
 static void
@@ -1309,11 +1345,9 @@ setsecure(dns_db_t *db, qpz_version_t *version, dns_dbnode_t *origin) {
 	dns_rdataset_t keyset;
 	dns_rdataset_t nsecset, signsecset;
 	bool haszonekey = false;
-	bool hasnsec = false;
 	isc_result_t result;
 
-	version->secure = false;
-	version->havensec3 = false;
+	version->secure = QPZ_SECURITY_INSECURE;
 
 	dns_rdataset_init(&keyset);
 	result = dns_db_findrdataset(db, origin, (dns_dbversion_t *)version,
@@ -1333,21 +1367,13 @@ setsecure(dns_db_t *db, qpz_version_t *version, dns_dbnode_t *origin) {
 				     &signsecset);
 	if (result == ISC_R_SUCCESS) {
 		if (dns_rdataset_isassociated(&signsecset)) {
-			hasnsec = true;
+			version->secure = QPZ_SECURITY_NSEC;
 			dns_rdataset_disassociate(&signsecset);
 		}
 		dns_rdataset_disassociate(&nsecset);
 	}
 
 	setnsec3parameters(db, version);
-
-	/*
-	 * If we don't have a valid NSEC/NSEC3 chain,
-	 * clear the secure flag.
-	 */
-	if (version->havensec3 || hasnsec) {
-		version->secure = true;
-	}
 }
 
 static void
@@ -1394,8 +1420,7 @@ newversion(dns_db_t *db, dns_dbversion_t **versionp) {
 				   true);
 	version->qpdb = qpdb;
 	version->secure = qpdb->current_version->secure;
-	version->havensec3 = qpdb->current_version->havensec3;
-	if (version->havensec3) {
+	if (version->secure == QPZ_SECURITY_NSEC3) {
 		version->flags = qpdb->current_version->flags;
 		version->iterations = qpdb->current_version->iterations;
 		version->hash = qpdb->current_version->hash;
@@ -1723,7 +1748,8 @@ qpzone_findrdataset(dns_db_t *db, dns_dbnode_t *dbnode,
 	}
 
 	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
-		dns_vecheader_t *header = first_existing_header(top, serial);
+		dns_vecheader_t *header = first_existing_header(top, serial,
+								NULL);
 		if (header != NULL) {
 			/*
 			 * We have an active, extant rdataset.  If it's a
@@ -1743,10 +1769,9 @@ qpzone_findrdataset(dns_db_t *db, dns_dbnode_t *dbnode,
 		}
 	}
 	if (found != NULL) {
-		bindrdataset(qpdb, found, rdataset DNS__DB_FLARG_PASS);
+		bindrdataset(qpdb, found, rdataset);
 		if (foundsig != NULL) {
-			bindrdataset(qpdb, foundsig,
-				     sigrdataset DNS__DB_FLARG_PASS);
+			bindrdataset(qpdb, foundsig, sigrdataset);
 		}
 	}
 
@@ -1841,13 +1866,12 @@ cname_and_other(qpznode_t *node, uint32_t serial) {
 	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
 		dns_rdatatype_t rdtype = DNS_TYPEPAIR_TYPE(top->typepair);
 		if (rdtype == dns_rdatatype_cname) {
-			if (first_existing_header(top, serial) != NULL) {
-				cname = true;
-			}
+			(void)first_existing_header(top, serial, &cname);
 		} else if (rdtype != dns_rdatatype_nsec &&
 			   rdtype != dns_rdatatype_rrsig)
 		{
-			if (first_existing_header(top, serial) != NULL) {
+			if (first_existing_header(top, serial, &other) != NULL)
+			{
 				if (!prio_type(rdtype)) {
 					/*
 					 * CNAME is in the priority list, so if
@@ -1857,7 +1881,6 @@ cname_and_other(qpznode_t *node, uint32_t serial) {
 					 */
 					return cname;
 				}
-				other = true;
 			}
 		}
 
@@ -2177,7 +2200,7 @@ add(qpzonedb_t *qpdb, qpznode_t *node, const dns_name_t *nodename,
 		return DNS_R_CNAMEANDOTHER;
 	}
 
-	bindrdataset(qpdb, newheader, addedrdataset DNS__DB_FLARG_PASS);
+	bindrdataset(qpdb, newheader, addedrdataset);
 
 	return ISC_R_SUCCESS;
 }
@@ -2415,7 +2438,7 @@ issecure(dns_db_t *db) {
 	REQUIRE(VALID_QPZONE(qpdb));
 
 	RWLOCK(&qpdb->lock, isc_rwlocktype_read);
-	secure = qpdb->current_version->secure;
+	secure = qpdb->current_version->secure != QPZ_SECURITY_INSECURE;
 	RWUNLOCK(&qpdb->lock, isc_rwlocktype_read);
 
 	return secure;
@@ -2439,7 +2462,7 @@ getnsec3parameters(dns_db_t *db, dns_dbversion_t *dbversion, dns_hash_t *hash,
 		version = qpdb->current_version;
 	}
 
-	if (version->havensec3) {
+	if (version->secure == QPZ_SECURITY_NSEC3) {
 		SET_IF_NOT_NULL(hash, version->hash);
 		if (salt != NULL && salt_length != NULL) {
 			REQUIRE(*salt_length >= version->salt_length);
@@ -2750,25 +2773,25 @@ qpzone_findnsec3node(dns_db_t *db, const dns_name_t *name, bool create,
 }
 
 static bool
-matchparams(dns_vecheader_t *header, qpz_search_t *search) {
+matchparams(dns_vecheader_t *header, qpz_version_t *version) {
 	dns_rdata_nsec3_t nsec3;
 	isc_result_t result;
 
 	REQUIRE(header->typepair == DNS_TYPEPAIR(dns_rdatatype_nsec3));
 
 	rdatavec_iter_t iter;
-	DNS_VECHEADER_FOREACH(&iter, header, search->qpdb->common.rdclass) {
+	DNS_VECHEADER_FOREACH(&iter, header, version->qpdb->common.rdclass) {
 		dns_rdata_t rdata = DNS_RDATA_INIT;
 		vecheader_current(&iter, &rdata);
 
 		result = dns_rdata_tostruct(&rdata, &nsec3);
 		INSIST(result == ISC_R_SUCCESS);
 
-		if (nsec3.hash == search->version->hash &&
-		    nsec3.iterations == search->version->iterations &&
-		    nsec3.salt.length == search->version->salt_length &&
-		    memcmp(nsec3.salt.base, search->version->salt,
-			   nsec3.salt.length) == 0)
+		if (nsec3.hash == version->hash &&
+		    nsec3.iterations == version->iterations &&
+		    nsec3.salt.length == version->salt_length &&
+		    memcmp(nsec3.salt.base, version->salt, nsec3.salt.length) ==
+			    0)
 		{
 			return true;
 		}
@@ -2777,86 +2800,172 @@ matchparams(dns_vecheader_t *header, qpz_search_t *search) {
 	return false;
 }
 
+static void
+qpz_match_release(qpz_match_t *match) {
+	if (match->header != NULL) {
+		dns_vecheader_detach(&match->header);
+	}
+	if (match->sigheader != NULL) {
+		dns_vecheader_detach(&match->sigheader);
+	}
+	match->node = NULL;
+	match->result = ISC_R_NOTFOUND;
+}
+
+static bool
+qpz_match_found(const qpz_match_t *match) {
+	return match->node != NULL;
+}
+
 static isc_result_t
-qpzone_setup_delegation(qpz_search_t *search, dns_name_t *foundname,
-			dns_rdataset_t *rdataset,
-			dns_rdataset_t *sigrdataset DNS__DB_FLARG) {
-	dns_name_t *zcname = NULL;
-	dns_typepair_t typepair;
-	qpznode_t *node = NULL;
+qpz_match_bind(isc_result_t result, qpznode_t *node, dns_vecheader_t *header,
+	       dns_vecheader_t *sigheader, qpz_match_t *match) {
+	INSIST(node != NULL);
+	INSIST(header != NULL || result == DNS_R_NXRRSET);
+	INSIST(result == ISC_R_SUCCESS || result == DNS_R_CNAME ||
+	       result == DNS_R_DNAME || result == DNS_R_DELEGATION ||
+	       result == DNS_R_NXRRSET);
 
-	REQUIRE(search != NULL);
-	REQUIRE(search->zonecut != NULL);
-	REQUIRE(search->zonecut_header != NULL);
+	*match = (qpz_match_t){
+		.node = node,
+		.active = true,
+		.result = result,
+	};
 
-	/*
-	 * The caller MUST NOT be holding any node locks.
-	 */
-
-	node = search->zonecut;
-	typepair = search->zonecut_header->typepair;
-
-	/*
-	 * If we have to set foundname, we do it before anything else.
-	 * If we were to set foundname after we had set nodep or bound the
-	 * rdataset, then we'd have to undo that work if dns_name_copy()
-	 * failed.  By setting foundname first, there's nothing to undo if
-	 * we have trouble.
-	 */
-	if (foundname != NULL && search->copy_name) {
-		zcname = dns_name(&search->zonecut_name);
-		dns_name_copy(zcname, foundname);
+	/* The caller holds the node lock while acquiring header references. */
+	if (header != NULL) {
+		dns_vecheader_attach(header, &match->header);
+		match->has_resign = RESIGN(header);
+		match->resign = header->resign;
 	}
-	if (rdataset != NULL) {
-		isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
-		isc_rwlock_t *nlock = qpzone_get_lock(node);
-		NODE_RDLOCK(nlock, &nlocktype);
-		bindrdataset(search->qpdb, search->zonecut_header,
-			     rdataset DNS__DB_FLARG_PASS);
-		if (sigrdataset != NULL && search->zonecut_sigheader != NULL) {
-			bindrdataset(search->qpdb, search->zonecut_sigheader,
-				     sigrdataset DNS__DB_FLARG_PASS);
+	if (sigheader != NULL) {
+		dns_vecheader_attach(sigheader, &match->sigheader);
+		match->has_sigresign = RESIGN(sigheader);
+		match->sigresign = sigheader->resign;
+	}
+
+	return match->result;
+}
+
+static isc_result_t
+qpznode_find_rrset(qpznode_t *node, qpz_version_t *version,
+		   dns_typepair_t typepair, bool require_sig,
+		   qpz_match_t *match) {
+	dns_vecheader_t *found = NULL, *foundsig = NULL;
+	dns_typepair_t sigpair = DNS_SIGTYPEPAIR(DNS_TYPEPAIR_TYPE(typepair));
+
+	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
+		if (top->typepair == typepair) {
+			found = first_existing_header(top, version->serial,
+						      NULL);
+		} else if (top->typepair == sigpair) {
+			foundsig = first_existing_header(top, version->serial,
+							 NULL);
+		} else {
+			first_existing_header(top, version->serial, NULL);
 		}
-		NODE_UNLOCK(nlock, &nlocktype);
+		if (found != NULL && foundsig != NULL) {
+			break;
+		}
 	}
 
-	if (typepair == DNS_TYPEPAIR(dns_rdatatype_dname)) {
-		return DNS_R_DNAME;
+	/* Ignore the whole candidate, including its signature, on a mismatch.
+	 */
+	if (typepair == DNS_TYPEPAIR(dns_rdatatype_nsec3) && found != NULL &&
+	    !matchparams(found, version))
+	{
+		return ISC_R_NOTFOUND;
 	}
-	return DNS_R_DELEGATION;
+
+	if (found != NULL && (foundsig != NULL || !require_sig)) {
+		return qpz_match_bind(ISC_R_SUCCESS, node, found, foundsig,
+				      match);
+	}
+
+	if (found != NULL || foundsig != NULL) {
+		return DNS_R_BADDB;
+	}
+
+	return ISC_R_NOTFOUND;
+}
+
+static void
+qpz_match_move(qpz_match_t *dest, qpz_match_t *source) {
+	if (dest != source) {
+		*dest = *source;
+		*source = QPZ_MATCH_INIT;
+	}
+}
+
+static isc_result_t
+qpz_match_coalesce(qpz_match_t *primary, qpz_match_t *fallback,
+		   qpz_match_t *match) {
+	/* Move the primary match out if present; release the fallback. */
+	if (qpz_match_found(primary)) {
+		qpz_match_release(fallback);
+		qpz_match_move(match, primary);
+		return match->result;
+	}
+
+	qpz_match_release(primary);
+	qpz_match_move(match, fallback);
+	return match->result;
+}
+
+static isc_result_t
+exact_or_zonecut(qpz_match_t *answer, qpz_match_t *zonecut,
+		 dns_rdatatype_t type, bool glueok, qpz_match_t *match) {
+	if (answer->result == ISC_R_SUCCESS && glueok) {
+		if (qpz_match_found(zonecut)) {
+			answer->result = DNS_R_GLUE;
+			if (zonecut->node == answer->node &&
+			    type == dns_rdatatype_any)
+			{
+				answer->result = DNS_R_ZONECUT;
+			}
+		}
+		return qpz_match_coalesce(answer, zonecut, match);
+	} else {
+		return qpz_match_coalesce(zonecut, answer, match);
+	}
+}
+
+static bool
+node_active(qpz_search_t *search, qpznode_t *node) {
+	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
+		if (first_existing_header(top, search->serial, NULL) != NULL) {
+			return true;
+		}
+	}
+	return false;
 }
 
 typedef enum { FORWARD, BACK } direction_t;
 
 /*
  * Step backwards or forwards through the database until we find a
- * node with data in it for the desired version. If 'nextname' is not NULL,
- * and we found a predecessor or successor, save the name we found in it.
- * Return true if we found a predecessor or successor.
+ * node with data in it for the desired version. Return that node through
+ * 'node_p', or return false if no active node is found.
  */
 static bool
 step(qpz_search_t *search, dns_qpiter_t *it, direction_t direction,
      qpznode_t **node_p) {
 	REQUIRE(node_p != NULL && *node_p == NULL);
 
-	qpznode_t *node = NULL, *previous_node = NULL;
-	isc_result_t result = ISC_R_SUCCESS;
+	qpznode_t *node = NULL;
+	isc_result_t result;
 
 	result = dns_qpiter_current(it, (void **)&node, NULL);
 	while (result == ISC_R_SUCCESS) {
-		previous_node = node;
-
 		isc_rwlock_t *nlock = qpzone_get_lock(node);
 		isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
-		dns_vecheader_t *found = NULL;
 
 		NODE_RDLOCK(nlock, &nlocktype);
-		ISC_SLIST_FOREACH(top, node->next_type, next_type) {
-			found = first_existing_header(top, search->serial);
-		}
+		bool active = node_active(search, node);
 		NODE_UNLOCK(nlock, &nlocktype);
-		if (found != NULL) {
-			break;
+		if (active) {
+			*node_p = node;
+			return true;
 		}
 
 		if (direction == FORWARD) {
@@ -2864,13 +2973,6 @@ step(qpz_search_t *search, dns_qpiter_t *it, direction_t direction,
 		} else {
 			result = dns_qpiter_prev(it, (void **)&node, NULL);
 		}
-	};
-
-	if (result == ISC_R_SUCCESS) {
-		if (previous_node != NULL) {
-			*node_p = previous_node;
-		}
-		return true;
 	}
 
 	return false;
@@ -2964,16 +3066,6 @@ wildcard_blocked(qpz_search_t *search, const dns_name_t *qname,
 		dns_name_getlabelsequence(&rname, 1, n - 1, &rname);
 	} while (!dns_name_equal(&rname, &tname));
 
-	return false;
-}
-
-static bool
-node_active(qpz_search_t *search, qpznode_t *node) {
-	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
-		if (first_existing_header(top, search->serial) != NULL) {
-			return true;
-		}
-	}
 	return false;
 }
 
@@ -3109,103 +3201,142 @@ prev_in_zone(dns_qpiter_t *it, qpznode_t *first, qpznode_t **nodep) {
 }
 
 /*
- * Find node of the NSEC/NSEC3 record preceding 'name'.
+ * Find the NSEC which is at or before the name being sought.
  */
 static isc_result_t
-previous_closest_nsec(dns_rdatatype_t type, qpz_search_t *search,
-		      dns_name_t *name, qpznode_t **nodep, dns_qpiter_t *nit,
-		      bool *firstp) {
-	isc_result_t result;
+qpz_search_closest_nsec(qpz_search_t *search, qpz_match_t *match) {
+	qpznode_t *node = NULL;
+	dns_qpiter_t nseciter;
+	bool first_nsec = true;
+	dns_typepair_t typepair = DNS_TYPEPAIR(dns_rdatatype_nsec);
 
-	REQUIRE(nodep != NULL && *nodep == NULL);
-	REQUIRE(type == dns_rdatatype_nsec3 || firstp != NULL);
-
-	if (type == dns_rdatatype_nsec3) {
-		result = prev_in_zone(&search->iter, search->qpdb->nsec3_origin,
-				      nodep);
-		if (result == ISC_R_SUCCESS) {
-			dns_name_copy(&(*nodep)->name, name);
-		}
+	/*
+	 * When a lookup is unsuccessful, the QP iterator will already
+	 * be pointing at the node preceding the searched-for name in
+	 * the normal namespace. We'll check there first, assuming it will
+	 * be right much of the time. If we don't find an NSEC there,
+	 * then we start using the auxiliary NSEC namespace to find
+	 * the next predecessor.
+	 */
+	isc_result_t result = dns_qpiter_current(&search->iter, (void **)&node,
+						 NULL);
+	if (result != ISC_R_SUCCESS) {
 		return result;
 	}
 
 	for (;;) {
-		qpznode_t *nsec_node = NULL;
+		isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
+		isc_rwlock_t *nlock = qpzone_get_lock(node);
 
-		if (*firstp) {
+		NODE_RDLOCK(nlock, &nlocktype);
+		/*
+		 * Candidates from the auxiliary NSEC tree contain only NSEC
+		 * owner names, but the first predecessor check can still be
+		 * a normal-tree node without any NSEC (e.g. glue below a
+		 * zone cut). That is not an error here; only an NSEC missing
+		 * its RRSIG (or vice versa) is DNS_R_BADDB.
+		 */
+		result = qpznode_find_rrset(node, search->version, typepair,
+					    true, match);
+		NODE_UNLOCK(nlock, &nlocktype);
+		if (qpz_match_found(match)) {
 			/*
-			 * This is the first attempt to find 'name' in the
+			 * We've found the right NSEC record.
+			 *
+			 * Note: for this to really be the right NSEC record,
+			 * it's essential that the NSEC records of any nodes
+			 * obscured by a zone cut have been removed; we assume
+			 * this is the case.
+			 */
+			return result;
+		} else if (result != ISC_R_NOTFOUND) {
+			return result;
+		}
+
+		qpznode_t *nsec_node = NULL;
+		if (first_nsec) {
+			/*
+			 * This is the first attempt to find the node in the
 			 * NSEC namespace.
 			 */
-			*firstp = false;
-			result = dns_qp_lookup(&search->qpr, name,
-					       DNS_DBNAMESPACE_NSEC, nit, NULL,
-					       NULL, NULL);
+			first_nsec = false;
+			result = dns_qp_lookup(&search->qpr, &node->name,
+					       DNS_DBNAMESPACE_NSEC, &nseciter,
+					       NULL, NULL, NULL);
 
 			INSIST(result != ISC_R_NOTFOUND);
 			if (result == ISC_R_SUCCESS) {
 				/*
 				 * If we find an exact match in the NSEC
-				 * namespace on our first attempt, it
-				 * implies that the corresponding node in
-				 * the normal namespace had an unacceptable
-				 * NSEC record; we want the previous node
-				 * in the NSEC tree.
+				 * namespace on our first attempt, it implies
+				 * that the corresponding node in the normal
+				 * namespace had an unacceptable NSEC record;
+				 * we want the previous node in the NSEC tree.
 				 */
-				result = prev_in_zone(nit,
-						      search->qpdb->nsec_origin,
-						      &nsec_node);
+				CHECK(prev_in_zone(&nseciter,
+						   search->qpdb->nsec_origin,
+						   &nsec_node));
 			} else if (result == DNS_R_PARTIALMATCH) {
 				/*
-				 * This was a partial match, so the
-				 * iterator is already at the previous
-				 * node in the NSEC namespace, which is
-				 * what we want.
+				 * This was a partial match, so the iterator is
+				 * already at the previous node in the NSEC
+				 * namespace, which is what we want.
 				 */
 				isc_result_t iresult = dns_qpiter_current(
-					nit, (void **)&nsec_node, NULL);
+					&nseciter, (void **)&nsec_node, NULL);
 				REQUIRE(iresult == ISC_R_SUCCESS);
 				result = ISC_R_SUCCESS;
 			}
 		} else {
 			/*
 			 * We've taken at least two steps back through the
-			 * NSEC namespace. The previous steps must have
-			 * found nodes with NSEC records, but they didn't
-			 * work; perhaps they lacked signature records.
-			 * Keep searching.
+			 * NSEC namespace. The previous steps must have found
+			 * nodes with NSEC records, but they didn't work;
+			 * perhaps they lacked signature records. Keep
+			 * searching.
 			 */
-			result = prev_in_zone(nit, search->qpdb->nsec_origin,
-					      &nsec_node);
+			CHECK(prev_in_zone(&nseciter, search->qpdb->nsec_origin,
+					   &nsec_node));
 		}
+		CHECK(result);
 
-		if (result != ISC_R_SUCCESS) {
-			break;
-		}
+		for (;;) {
+			qpznode_t *normal_node = NULL;
 
-		*nodep = NULL;
-		result = dns_qp_lookup(&search->qpr, &nsec_node->name,
-				       DNS_DBNAMESPACE_NORMAL, &search->iter,
-				       &search->chain, (void **)nodep, NULL);
-		if (result == ISC_R_SUCCESS) {
-			dns_name_copy(&nsec_node->name, name);
-			break;
-		}
+			result = dns_qp_lookup(&search->qpr, &nsec_node->name,
+					       DNS_DBNAMESPACE_NORMAL,
+					       &search->iter, &search->chain,
+					       (void **)&normal_node, NULL);
+			if (result == ISC_R_SUCCESS) {
+				node = normal_node;
+				break;
+			}
 
-		/*
-		 * There should always be a node in the normal namespace
-		 * with the same name as the node in the NSEC namespace,
-		 * except when nodes in the NSEC namespace are awaiting
-		 * deletion.
-		 */
-		if (result != DNS_R_PARTIALMATCH && result != ISC_R_NOTFOUND) {
-			isc_log_write(DNS_LOGCATEGORY_DATABASE,
-				      DNS_LOGMODULE_DB, ISC_LOG_ERROR,
-				      "previous_closest_nsec(): %s",
-				      isc_result_totext(result));
-			result = DNS_R_BADDB;
-			break;
+			/*
+			 * There should always be a node in the normal
+			 * namespace with the same name as the node in the
+			 * NSEC namespace, except when nodes in the NSEC
+			 * namespace are awaiting deletion.
+			 */
+			if (result != DNS_R_PARTIALMATCH &&
+			    result != ISC_R_NOTFOUND)
+			{
+				isc_log_write(DNS_LOGCATEGORY_DATABASE,
+					      DNS_LOGMODULE_DB, ISC_LOG_ERROR,
+					      "qpz_search_closest_nsec(): %s",
+					      isc_result_totext(result));
+				result = DNS_R_BADDB;
+				goto cleanup;
+			}
+
+			CHECK(prev_in_zone(&nseciter, search->qpdb->nsec_origin,
+					   &nsec_node));
 		}
+	}
+
+cleanup:
+	if (result == ISC_R_NOMORE) {
+		result = DNS_R_BADDB;
 	}
 
 	return result;
@@ -3235,137 +3366,45 @@ wrap_nsec3(qpz_search_t *search, qpznode_t **nodep) {
 }
 
 /*
- * Find the NSEC/NSEC3 which is at or before the name being sought.
- * For NSEC3 records only NSEC3 records that match the
- * current NSEC3PARAM record are considered.
+ * Find the NSEC3 which is at or before the name being sought.
  */
 static isc_result_t
-find_closest_nsec(qpz_search_t *search, dns_name_t *foundname,
-		  dns_rdataset_t *rdataset, dns_rdataset_t *sigrdataset,
-		  bool nsec3, bool secure DNS__DB_FLARG) {
+qpz_search_closest_nsec3(qpz_search_t *search, qpz_match_t *match) {
+	bool is_secure_zone = search->version->secure != QPZ_SECURITY_INSECURE;
 	qpznode_t *node = NULL, *prevnode = NULL;
-	dns_qpiter_t nseciter;
-	bool empty_node;
-	isc_result_t result;
-	dns_fixedname_t fname;
-	dns_name_t *name = dns_fixedname_initname(&fname);
-	dns_rdatatype_t matchtype = nsec3 ? dns_rdatatype_nsec3
-					  : dns_rdatatype_nsec;
-	dns_typepair_t typepair = DNS_TYPEPAIR(matchtype);
-	dns_typepair_t sigpair = DNS_SIGTYPEPAIR(matchtype);
-	bool wraps = nsec3;
-	bool first = true;
-	bool need_sig = secure;
+	bool wraps = true;
+	dns_typepair_t typepair = DNS_TYPEPAIR(dns_rdatatype_nsec3);
 
-	/*
-	 * When a lookup is unsuccessful, the QP iterator will already
-	 * be pointing at the node preceding the searched-for name in
-	 * the normal namespace. We'll check there first, assuming it will
-	 * be right much of the time. If we don't find an NSEC there,
-	 * then we start using the auxiliary NSEC namespace to find
-	 * the next predecessor.
-	 */
-	result = dns_qpiter_current(&search->iter, (void **)&node, NULL);
+	isc_result_t result = dns_qpiter_current(&search->iter, (void **)&node,
+						 NULL);
 	if (result != ISC_R_SUCCESS) {
 		return result;
 	}
-	dns_name_copy(&node->name, name);
+
 again:
-	do {
-		dns_vecheader_t *found = NULL, *foundsig = NULL;
+	for (;;) {
 		isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
 		isc_rwlock_t *nlock = qpzone_get_lock(node);
+
 		NODE_RDLOCK(nlock, &nlocktype);
-		empty_node = true;
-		ISC_SLIST_FOREACH(top, node->next_type, next_type) {
-			/*
-			 * Look for an active, extant NSEC or RRSIG NSEC.
-			 */
-			dns_vecheader_t *header =
-				first_existing_header(top, search->serial);
-			if (header != NULL) {
-				/*
-				 * We now know that there is at least one
-				 * active rdataset at this node.
-				 */
-				empty_node = false;
-				if (top->typepair == typepair) {
-					found = header;
-					if (foundsig != NULL) {
-						break;
-					}
-				} else if (top->typepair == sigpair) {
-					foundsig = header;
-					if (found != NULL) {
-						break;
-					}
-				}
-			}
-		}
-		if (!empty_node) {
-			if (found != NULL && search->version->havensec3 &&
-			    found->typepair ==
-				    DNS_TYPEPAIR(dns_rdatatype_nsec3) &&
-			    !matchparams(found, search))
-			{
-				empty_node = true;
-				found = NULL;
-				foundsig = NULL;
-				result = previous_closest_nsec(typepair, search,
-							       name, &prevnode,
-							       NULL, NULL);
-			} else if (found != NULL &&
-				   (foundsig != NULL || !need_sig))
-			{
-				/*
-				 * We've found the right NSEC/NSEC3 record.
-				 *
-				 * Note: for this to really be the right
-				 * NSEC record, it's essential that the NSEC
-				 * records of any nodes obscured by a zone
-				 * cut have been removed; we assume this is
-				 * the case.
-				 */
-				dns_name_copy(name, foundname);
-				bindrdataset(search->qpdb, found,
-					     rdataset DNS__DB_FLARG_PASS);
-				if (foundsig != NULL) {
-					bindrdataset(
-						search->qpdb, foundsig,
-						sigrdataset DNS__DB_FLARG_PASS);
-				}
-			} else if (found == NULL && foundsig == NULL) {
-				/*
-				 * This node is active, but has no NSEC or
-				 * RRSIG NSEC.  That means it's glue or
-				 * other obscured zone data that isn't
-				 * relevant for our search.  Treat the
-				 * node as if it were empty and keep looking.
-				 */
-				empty_node = true;
-				result = previous_closest_nsec(
-					typepair, search, name, &prevnode,
-					&nseciter, &first);
-			} else {
-				/*
-				 * We found an active node, but either the
-				 * NSEC or the RRSIG NSEC is missing.  This
-				 * shouldn't happen.
-				 */
-				result = DNS_R_BADDB;
-			}
-		} else {
-			/*
-			 * This node isn't active.  We've got to keep
-			 * looking.
-			 */
-			result = previous_closest_nsec(typepair, search, name,
-						       &prevnode, &nseciter,
-						       &first);
-		}
+		result = qpznode_find_rrset(node, search->version, typepair,
+					    is_secure_zone, match);
 		NODE_UNLOCK(nlock, &nlocktype);
-		node = MOVE_OWNERSHIP(prevnode);
-	} while (empty_node && result == ISC_R_SUCCESS);
+
+		if (qpz_match_found(match)) {
+			return result;
+		} else if (result != ISC_R_NOTFOUND) {
+			return result;
+		}
+
+		result = prev_in_zone(&search->iter, search->qpdb->nsec3_origin,
+				      &prevnode);
+		if (result != ISC_R_SUCCESS) {
+			break;
+		}
+		node = prevnode;
+		prevnode = NULL;
+	}
 
 	if (result == ISC_R_NOMORE && wraps) {
 		/*
@@ -3373,9 +3412,7 @@ again:
 		 * namespace, skipping any nodes that sort after it.
 		 */
 		result = wrap_nsec3(search, &node);
-
 		if (result == ISC_R_SUCCESS) {
-			dns_name_copy(&node->name, name);
 			wraps = false;
 			goto again;
 		}
@@ -3383,7 +3420,7 @@ again:
 
 	/*
 	 * If the result is ISC_R_NOMORE, then we got to the beginning of
-	 * the database and didn't find a NSEC record.  This shouldn't
+	 * the database and didn't find a NSEC3 record.  This shouldn't
 	 * happen.
 	 */
 	if (result == ISC_R_NOMORE) {
@@ -3394,118 +3431,77 @@ again:
 }
 
 static isc_result_t
-qpzone_check_zonecut(qpznode_t *node, void *arg DNS__DB_FLARG) {
-	qpz_search_t *search = arg;
+qpznode_find_zonecut(qpznode_t *node, qpz_version_t *version,
+		     dns_rdatatype_t type, bool exact, qpz_match_t *match) {
 	dns_vecheader_t *dname_header = NULL, *sigdname_header = NULL;
 	dns_vecheader_t *ns_header = NULL;
 	dns_vecheader_t *found = NULL;
-	isc_result_t result = DNS_R_CONTINUE;
-	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
-	isc_rwlock_t *nlock = qpzone_get_lock(node);
+	bool delegating = node->delegating;
+	bool maybe_zonecut = false;
 
-	NODE_RDLOCK(nlock, &nlocktype);
+	if (!delegating) {
+		return ISC_R_NOTFOUND;
+	}
+
+	if (node != version->qpdb->origin || IS_STUB(version->qpdb)) {
+		if (exact && !dns_rdatatype_atparent(type)) {
+			maybe_zonecut = true;
+		} else if (!exact) {
+			maybe_zonecut = true;
+		}
+	}
+
+	if (exact && !maybe_zonecut) {
+		return ISC_R_NOTFOUND;
+	}
 
 	/*
 	 * Look for an NS or DNAME rdataset active in our version.
 	 */
 	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
-		if (top->typepair == DNS_TYPEPAIR(dns_rdatatype_ns) ||
-		    top->typepair == DNS_TYPEPAIR(dns_rdatatype_dname) ||
-		    top->typepair == DNS_SIGTYPEPAIR(dns_rdatatype_dname))
+		if (maybe_zonecut &&
+		    top->typepair == DNS_TYPEPAIR(dns_rdatatype_ns))
 		{
-			dns_vecheader_t *header =
-				first_existing_header(top, search->serial);
-			if (header != NULL) {
-				if (top->typepair ==
-				    DNS_TYPEPAIR(dns_rdatatype_dname))
-				{
-					dname_header = header;
-				} else if (top->typepair ==
-					   DNS_SIGTYPEPAIR(dns_rdatatype_dname))
-				{
-					sigdname_header = header;
-				} else if (node != search->qpdb->origin ||
-					   IS_STUB(search->qpdb))
-				{
-					/*
-					 * We've found an NS rdataset that
-					 * isn't at the origin node.
-					 */
-					ns_header = header;
-				}
-			}
+			ns_header = first_existing_header(top, version->serial,
+							  NULL);
+		} else if (!exact &&
+			   top->typepair == DNS_TYPEPAIR(dns_rdatatype_dname))
+		{
+			dname_header = first_existing_header(
+				top, version->serial, NULL);
+		} else if (!exact &&
+			   top->typepair ==
+				   DNS_SIGTYPEPAIR(dns_rdatatype_dname))
+		{
+			sigdname_header = first_existing_header(
+				top, version->serial, NULL);
 		}
 	}
 
 	/*
 	 * Did we find anything?
 	 */
-	if (!IS_STUB(search->qpdb) && ns_header != NULL) {
+	dns_vecheader_t *foundsig = NULL;
+	if (!IS_STUB(version->qpdb) && ns_header != NULL) {
 		/*
 		 * Note that NS has precedence over DNAME if both exist
 		 * in a zone.  Otherwise DNAME take precedence over NS.
 		 */
 		found = ns_header;
-		search->zonecut_sigheader = NULL;
 	} else if (dname_header != NULL) {
 		found = dname_header;
-		search->zonecut_sigheader = sigdname_header;
+		foundsig = sigdname_header;
 	} else if (ns_header != NULL) {
 		found = ns_header;
-		search->zonecut_sigheader = NULL;
 	}
 
 	if (found != NULL) {
-		/*
-		 * We increment the reference count on node to ensure that
-		 * search->zonecut_header will still be valid later.
-		 */
-		qpznode_acquire(node DNS__DB_FLARG_PASS);
-		search->zonecut = node;
-		search->zonecut_header = found;
-		/*
-		 * Since we've found a zonecut, anything beneath it is
-		 * glue and is not subject to wildcard matching, so we
-		 * may clear search->wild.
-		 */
-		search->wild = false;
-		if ((search->options & DNS_DBFIND_GLUEOK) == 0) {
-			/*
-			 * If the caller does not want to find glue, then
-			 * this is the best answer and the search should
-			 * stop now.
-			 */
-			result = DNS_R_PARTIALMATCH;
-		} else {
-			dns_name_t *zcname = NULL;
-
-			/*
-			 * The search will continue beneath the zone cut.
-			 * This may or may not be the best match.  In case it
-			 * is, we need to remember the node name.
-			 */
-			zcname = dns_name(&search->zonecut_name);
-			dns_name_copy(&node->name, zcname);
-			search->copy_name = true;
-		}
-	} else {
-		/*
-		 * There is no zonecut at this node which is active in this
-		 * version.
-		 *
-		 * If this is a "wild" node and the caller hasn't disabled
-		 * wildcard matching, remember that we've seen a wild node
-		 * in case we need to go searching for wildcard matches
-		 * later on.
-		 */
-		if (node->wild && (search->options & DNS_DBFIND_NOWILD) == 0) {
-			search->wild = true;
-		}
+		isc_result_t result = found == dname_header ? DNS_R_DNAME
+							    : DNS_R_DELEGATION;
+		return qpz_match_bind(result, node, found, foundsig, match);
 	}
 
-	NODE_UNLOCK(nlock, &nlocktype);
-
-	return result;
+	return ISC_R_NOTFOUND;
 }
 
 static void
@@ -3528,12 +3524,100 @@ qpz_search_init(qpz_search_t *search, qpzonedb_t *db, qpz_version_t *version,
 	 * qpiter -- init in dns_qp_lookup
 	 */
 	search->chain_base = 0;
-	search->copy_name = false;
-	search->wild = false;
-	search->zonecut = NULL;
-	search->zonecut_header = NULL;
-	search->zonecut_sigheader = NULL;
-	dns_fixedname_init(&search->zonecut_name);
+}
+
+static isc_result_t
+qpznode_find_answer(qpznode_t *node, qpz_version_t *version,
+		    dns_rdatatype_t type, bool force_nsec3,
+		    qpz_match_t *match) {
+	dns_vecheader_t *answer = NULL, *answersig = NULL;
+	dns_vecheader_t *cname = NULL, *cnamesig = NULL;
+	dns_vecheader_t *nsecheader = NULL, *nsecsig = NULL;
+	dns_typepair_t answersigpair = DNS_SIGTYPEPAIR(type);
+	bool cname_ok = type != dns_rdatatype_cname &&
+			type != dns_rdatatype_nsec;
+
+	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
+		if (top->typepair == type || type == dns_rdatatype_any) {
+			dns_vecheader_t *header = first_existing_header(
+				top, version->serial, NULL);
+			if (header == NULL) {
+				continue;
+			}
+
+			/*
+			 * If the NSEC3 record doesn't match the chain we are
+			 * using, behave as if it isn't here.
+			 */
+			if (top->typepair ==
+				    DNS_TYPEPAIR(dns_rdatatype_nsec3) &&
+			    !matchparams(header, version))
+			{
+				continue;
+			}
+
+			match->active = true;
+			if (answer == NULL) {
+				answer = header;
+			}
+			if (answersig != NULL) {
+				break;
+			}
+		} else if (cname_ok &&
+			   top->typepair == DNS_TYPEPAIR(dns_rdatatype_cname))
+		{
+			cname = first_existing_header(top, version->serial,
+						      &match->active);
+		} else if (top->typepair == answersigpair) {
+			answersig = first_existing_header(top, version->serial,
+							  &match->active);
+			if (answer != NULL && answersig != NULL) {
+				break;
+			}
+		} else if (cname_ok &&
+			   top->typepair ==
+				   DNS_SIGTYPEPAIR(dns_rdatatype_cname))
+		{
+			cnamesig = first_existing_header(top, version->serial,
+							 &match->active);
+		} else if (!force_nsec3 &&
+			   top->typepair == DNS_TYPEPAIR(dns_rdatatype_nsec) &&
+			   version->secure == QPZ_SECURITY_NSEC)
+		{
+			nsecheader = first_existing_header(top, version->serial,
+							   &match->active);
+		} else if (!force_nsec3 &&
+			   top->typepair ==
+				   DNS_SIGTYPEPAIR(dns_rdatatype_nsec) &&
+			   version->secure == QPZ_SECURITY_NSEC)
+		{
+			nsecsig = first_existing_header(top, version->serial,
+							&match->active);
+		} else if (!force_nsec3) {
+			(void)first_existing_header(top, version->serial,
+						    &match->active);
+		}
+	}
+
+	if (answer != NULL) {
+		return qpz_match_bind(ISC_R_SUCCESS, node, answer, answersig,
+				      match);
+	}
+	if (cname != NULL) {
+		return qpz_match_bind(DNS_R_CNAME, node, cname, cnamesig,
+				      match);
+	}
+	if (match->active && !force_nsec3) {
+		if (version->secure == QPZ_SECURITY_NSEC &&
+		    (nsecheader == NULL || nsecsig == NULL))
+		{
+			match->result = DNS_R_BADDB;
+			return DNS_R_BADDB;
+		}
+		return qpz_match_bind(DNS_R_NXRRSET, node, nsecheader, nsecsig,
+				      match);
+	}
+	return ISC_R_NOTFOUND;
 }
 
 /*
@@ -3567,6 +3651,31 @@ qpz_search_setbase(qpz_search_t *search, qpznode_t *origin) {
 }
 
 static isc_result_t
+bind_results(qpzonedb_t *qpdb, qpz_match_t *match, dns_rdatatype_t type,
+	     dns_name_t *foundname, dns_rdataset_t *rdataset,
+	     dns_rdataset_t *sigrdataset) {
+	isc_result_t result = match->result;
+	bool should_bind = type != dns_rdatatype_any ||
+			   (result != ISC_R_SUCCESS && result != DNS_R_CNAME &&
+			    result != DNS_R_GLUE && result != DNS_R_ZONECUT);
+
+	dns_name_copy(&match->node->name, foundname);
+	foundname->attributes.wildcard = match->wild;
+
+	if (match->header != NULL && should_bind) {
+		bindrdataset_move(qpdb, &match->header, match->has_resign,
+				  match->resign, rdataset);
+		if (match->sigheader != NULL) {
+			bindrdataset_move(qpdb, &match->sigheader,
+					  match->has_sigresign,
+					  match->sigresign, sigrdataset);
+		}
+	}
+
+	return result;
+}
+
+static isc_result_t
 qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	    dns_rdatatype_t type, unsigned int options,
 	    isc_stdtime_t now ISC_ATTR_UNUSED, dns_name_t *foundname,
@@ -3574,16 +3683,17 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	    dns_clientinfo_t *clientinfo ISC_ATTR_UNUSED,
 	    dns_rdataset_t *rdataset,
 	    dns_rdataset_t *sigrdataset DNS__DB_FLARG) {
-	isc_result_t result;
+	isc_result_t result = ISC_R_NOTFOUND;
+	isc_result_t lookup_result;
 	qpzonedb_t *qpdb = (qpzonedb_t *)db;
 	qpznode_t *node = NULL;
-	bool cname_ok = true, close_version = false;
-	bool maybe_zonecut = false;
-	bool wild = false, empty_node = false;
+	bool close_version = false;
+	bool exact_node_inactive = false;
+	bool wildcard_possible = false;
+	bool wild = false;
 	bool nsec3 = false;
-	dns_vecheader_t *found = NULL, *nsecheader = NULL;
-	dns_vecheader_t *foundsig = NULL, *cnamesig = NULL, *nsecsig = NULL;
-	dns_typepair_t sigpair;
+	qpz_match_t selected_match = QPZ_MATCH_INIT;
+	qpz_match_t zonecut_match = QPZ_MATCH_INIT;
 	bool active;
 	isc_rwlock_t *nlock = NULL;
 	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
@@ -3606,7 +3716,14 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	qpz_search_init(&search, (qpzonedb_t *)db, (qpz_version_t *)version,
 			options);
 
+	bool glueok = (options & DNS_DBFIND_GLUEOK) != 0;
+	bool zone_uses_nsec = search.version->secure == QPZ_SECURITY_NSEC;
 	if ((options & DNS_DBFIND_FORCENSEC3) != 0) {
+		/*
+		 * NSEC3 and RRSIG(NSEC3) rdatasets are stored only in the
+		 * NSEC3 namespace. Without FORCENSEC3, NSEC3 records are not
+		 * visible to this lookup.
+		 */
 		nsec3 = true;
 		nspace = DNS_DBNAMESPACE_NSEC3;
 	} else {
@@ -3617,16 +3734,14 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	/*
 	 * Search down from the root of the tree.
 	 */
-	result = dns_qp_lookup(&search.qpr, name, nspace, &search.iter,
-			       &search.chain, (void **)&node, NULL);
+	lookup_result = dns_qp_lookup(&search.qpr, name, nspace, &search.iter,
+				      &search.chain, (void **)&node, NULL);
 	if (!qpz_search_setbase(&search,
 				nsec3 ? qpdb->nsec3_origin : qpdb->origin))
 	{
 		/* The name is not in the zone. */
-		result = ISC_R_NOTFOUND;
-		goto tree_exit;
+		CLEANUP(ISC_R_NOTFOUND);
 	}
-	dns_name_copy(&node->name, foundname);
 
 	/*
 	 * Check the QP chain to see if there's a node above us with a
@@ -3636,423 +3751,166 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 	 * was success, then we skip the last item in the chain.
 	 */
 	unsigned int clen = dns_qpchain_length(&search.chain);
-	if (result == ISC_R_SUCCESS) {
+	if (lookup_result == ISC_R_SUCCESS) {
 		clen--;
 	}
-	for (unsigned int i = search.chain_base;
-	     i < clen && search.zonecut == NULL; i++)
-	{
+	for (unsigned int i = search.chain_base; i < clen; i++) {
 		qpznode_t *n = NULL;
-		isc_result_t tresult;
+		qpz_match_t candidate_zonecut = QPZ_MATCH_INIT;
 
 		dns_qpchain_node(&search.chain, i, (void **)&n, NULL);
-		tresult = qpzone_check_zonecut(n, &search DNS__DB_FLARG_PASS);
-		if (tresult != DNS_R_CONTINUE) {
-			result = tresult;
-			dns_name_copy(&n->name, foundname);
-			node = n;
+		nlock = qpzone_get_lock(n);
+		NODE_RDLOCK(nlock, &nlocktype);
+		result = qpznode_find_zonecut(n, search.version, type, false,
+					      &candidate_zonecut);
+		NODE_UNLOCK(nlock, &nlocktype);
+
+		if (qpz_match_found(&candidate_zonecut)) {
+			qpz_match_move(&zonecut_match, &candidate_zonecut);
+			wildcard_possible = false;
+			break;
+		} else if (n->wild && (options & DNS_DBFIND_NOWILD) == 0) {
+			wildcard_possible = true;
 		}
 	}
 
-	if (result == DNS_R_PARTIALMATCH) {
-	partial_match:
-		if (search.zonecut != NULL) {
-			result = qpzone_setup_delegation(
-				&search, foundname, rdataset,
-				sigrdataset DNS__DB_FLARG_PASS);
-			goto tree_exit;
-		}
+	bool no_ancestor_zonecut = !qpz_match_found(&zonecut_match);
 
-		if (search.wild) {
-			/*
-			 * At least one of the levels in the search chain
-			 * potentially has a wildcard.  For each such level,
-			 * we must see if there's a matching wildcard active
-			 * in the current version.
-			 */
-			result = find_wildcard(&search, &node, name, nspace);
-			if (result == ISC_R_SUCCESS) {
-				dns_name_copy(&node->name, foundname);
+	if (lookup_result == ISC_R_SUCCESS && (no_ancestor_zonecut || glueok)) {
+		qpz_match_t exact_match = QPZ_MATCH_INIT;
+
+		nlock = qpzone_get_lock(node);
+		NODE_RDLOCK(nlock, &nlocktype);
+		result = qpznode_find_answer(node, search.version, type, nsec3,
+					     &exact_match);
+		exact_node_inactive = !exact_match.active;
+		bool exact_nsec_found = dns_rdatatype_isnsec(type) &&
+					result == ISC_R_SUCCESS;
+		if (no_ancestor_zonecut && !exact_nsec_found) {
+			(void)qpznode_find_zonecut(node, search.version, type,
+						   true, &zonecut_match);
+		}
+		NODE_UNLOCK(nlock, &nlocktype);
+
+		result = exact_or_zonecut(&exact_match, &zonecut_match, type,
+					  glueok, &selected_match);
+	} else {
+		qpz_match_move(&selected_match, &zonecut_match);
+	}
+	if (qpz_match_found(&selected_match)) {
+		CLEANUP(bind_results(qpdb, &selected_match, type, foundname,
+				     rdataset, sigrdataset));
+	} else if (result != ISC_R_NOTFOUND) {
+		CLEANUP(result);
+	}
+
+	if (exact_node_inactive) {
+		/*
+		 * We found an exact physical node, but it has no active data in
+		 * this version. Treat it as a partial match, as older versions
+		 * did, so a later-version node is not returned in foundname.
+		 */
+		unsigned int len = dns_qpchain_length(&search.chain);
+		if (len > search.chain_base + 1) {
+			dns_qpchain_node(&search.chain, len - 2, (void **)&node,
+					 NULL);
+		}
+	}
+
+	if (wildcard_possible) {
+		/*
+		 * At least one of the levels in the search chain potentially
+		 * has a wildcard.  For each such level, we must see if there's
+		 * a matching wildcard active in the current version.
+		 */
+		result = find_wildcard(&search, &node, name, nspace);
+		if (result == ISC_R_SUCCESS) {
+			qpz_match_t wild_match = QPZ_MATCH_INIT;
+			qpz_match_t wild_zonecut = QPZ_MATCH_INIT;
+
+			nlock = qpzone_get_lock(node);
+			NODE_RDLOCK(nlock, &nlocktype);
+			result = qpznode_find_answer(node, search.version, type,
+						     nsec3, &wild_match);
+			bool wild_nsec_found = dns_rdatatype_isnsec(type) &&
+					       result == ISC_R_SUCCESS;
+			if (!wild_nsec_found) {
+				(void)qpznode_find_zonecut(node, search.version,
+							   type, true,
+							   &wild_zonecut);
+			}
+			result = exact_or_zonecut(&wild_match, &wild_zonecut,
+						  type, glueok, &wild_match);
+			if (!zone_uses_nsec && !qpz_match_found(&wild_match)) {
+				result = qpz_match_bind(DNS_R_NXRRSET, node,
+							NULL, NULL,
+							&wild_match);
+			}
+			NODE_UNLOCK(nlock, &nlocktype);
+
+			if (!wild_match.active) {
 				wild = true;
-				goto found;
-			} else if (result != ISC_R_NOTFOUND) {
-				goto tree_exit;
-			}
-		}
-
-		active = false;
-		if (!nsec3) {
-			/*
-			 * The NSEC3 tree won't have empty nodes,
-			 * so it isn't necessary to check for them.
-			 */
-			dns_qpiter_t iter = search.iter;
-			active = activeempty(&search, &iter, name);
-		}
-
-		/*
-		 * If we're here, then the name does not exist, is not
-		 * beneath a zonecut, and there's no matching wildcard.
-		 */
-		if ((search.version->secure && !search.version->havensec3) ||
-		    nsec3)
-		{
-			result = find_closest_nsec(
-				&search, foundname, rdataset, sigrdataset,
-				nsec3,
-				search.version->secure DNS__DB_FLARG_PASS);
-			if (result == ISC_R_SUCCESS) {
-				result = active ? DNS_R_EMPTYNAME
-						: DNS_R_NXDOMAIN;
-			}
-		} else {
-			result = active ? DNS_R_EMPTYNAME : DNS_R_NXDOMAIN;
-		}
-		goto tree_exit;
-	} else if (result != ISC_R_SUCCESS) {
-		goto tree_exit;
-	}
-
-found:
-	/*
-	 * We have found a node whose name is the desired name, or we
-	 * have matched a wildcard.
-	 */
-
-	nlock = qpzone_get_lock(node);
-	NODE_RDLOCK(nlock, &nlocktype);
-
-	if (search.zonecut != NULL) {
-		/*
-		 * If we're beneath a zone cut, we don't want to look for
-		 * CNAMEs because they're not legitimate zone glue.
-		 */
-		cname_ok = false;
-	} else {
-		/*
-		 * The node may be a zone cut itself.  If it might be one,
-		 * make sure we check for it later.
-		 *
-		 * DS records live above the zone cut in ordinary zone so
-		 * we want to ignore any referral.
-		 *
-		 * Stub zones don't have anything "above" the delegation so
-		 * we always return a referral.
-		 */
-		if (node->delegating && ((node != search.qpdb->origin &&
-					  !dns_rdatatype_atparent(type)) ||
-					 IS_STUB(search.qpdb)))
-		{
-			maybe_zonecut = true;
-		}
-	}
-
-	/*
-	 * Certain DNSSEC types are not subject to CNAME matching
-	 * (RFC4035, section 2.5).
-	 *
-	 * We don't check for RRSIG, because we don't store RRSIG records
-	 * directly.
-	 */
-	if (type == dns_rdatatype_nsec) {
-		cname_ok = false;
-	}
-
-	/*
-	 * We now go looking for rdata...
-	 */
-
-	sigpair = DNS_SIGTYPEPAIR(type);
-	empty_node = true;
-	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
-		/*
-		 * Look for an active, extant rdataset.
-		 */
-		dns_vecheader_t *header = first_existing_header(top,
-								search.serial);
-		if (header != NULL) {
-			/*
-			 * We now know that there is at least one active
-			 * rdataset at this node.
-			 */
-			empty_node = false;
-
-			/*
-			 * Do special zone cut handling, if requested.
-			 */
-			if (maybe_zonecut &&
-			    top->typepair == DNS_TYPEPAIR(dns_rdatatype_ns))
-			{
-				/*
-				 * We increment the reference count on node to
-				 * ensure that search->zonecut_header will
-				 * still be valid later.
-				 */
-				qpznode_acquire(node DNS__DB_FLARG_PASS);
-				search.zonecut = node;
-				search.zonecut_header = header;
-				search.zonecut_sigheader = NULL;
-				maybe_zonecut = false;
-
-				if ((search.options & DNS_DBFIND_GLUEOK) == 0 &&
-				    type != dns_rdatatype_nsec)
-				{
-					/*
-					 * Glue is not OK, but any answer we
-					 * could return would be glue.  Return
-					 * the delegation.
-					 */
-					found = NULL;
-					break;
-				}
-				if (found != NULL && foundsig != NULL) {
-					break;
-				}
-			}
-
-			/*
-			 * If the NSEC3 record doesn't match the chain
-			 * we are using behave as if it isn't here.
-			 */
-			if (top->typepair ==
-				    DNS_TYPEPAIR(dns_rdatatype_nsec3) &&
-			    !matchparams(header, &search))
-			{
-				NODE_UNLOCK(nlock, &nlocktype);
-				goto partial_match;
-			}
-			/*
-			 * If we found a type we were looking for,
-			 * remember it.
-			 */
-			if (top->typepair == type ||
-			    type == dns_rdatatype_any ||
-			    (top->typepair ==
-				     DNS_TYPEPAIR(dns_rdatatype_cname) &&
-			     cname_ok))
-			{
-				/*
-				 * We've found the answer!
-				 */
-				found = header;
-				if (top->typepair ==
-					    DNS_TYPEPAIR(dns_rdatatype_cname) &&
-				    cname_ok)
-				{
-					/*
-					 * We may be finding a CNAME instead
-					 * of the desired type.
-					 *
-					 * If we've already got the CNAME RRSIG,
-					 * use it, otherwise change sigtype
-					 * so that we find it.
-					 */
-					if (cnamesig != NULL) {
-						foundsig = cnamesig;
-					} else {
-						sigpair = DNS_SIGTYPEPAIR(
-							dns_rdatatype_cname);
-					}
-				}
-				/*
-				 * If we've got all we need, end the search.
-				 */
-				if (!maybe_zonecut && foundsig != NULL) {
-					break;
-				}
-			} else if (top->typepair == sigpair) {
-				/*
-				 * We've found the RRSIG rdataset for our
-				 * target type.  Remember it.
-				 */
-				foundsig = header;
-				/*
-				 * If we've got all we need, end the search.
-				 */
-				if (!maybe_zonecut && found != NULL) {
-					break;
-				}
-			} else if (top->typepair ==
-					   DNS_TYPEPAIR(dns_rdatatype_nsec) &&
-				   !search.version->havensec3)
-			{
-				/*
-				 * Remember a NSEC rdataset even if we're
-				 * not specifically looking for it, because
-				 * we might need it later.
-				 */
-				nsecheader = header;
-			} else if (top->typepair ==
-					   DNS_SIGTYPEPAIR(
-						   dns_rdatatype_nsec) &&
-				   !search.version->havensec3)
-			{
-				/*
-				 * If we need the NSEC rdataset, we'll also
-				 * need its signature.
-				 */
-				nsecsig = header;
-			} else if (cname_ok &&
-				   top->typepair ==
-					   DNS_SIGTYPEPAIR(dns_rdatatype_cname))
-			{
-				/*
-				 * If we get a CNAME match, we'll also need
-				 * its signature.
-				 */
-				cnamesig = header;
-			}
-		}
-	}
-
-	if (empty_node) {
-		/*
-		 * We have an exact match for the name, but there are no
-		 * active rdatasets in the desired version.  That means that
-		 * this node doesn't exist in the desired version.
-		 * If there's a node above this one, reassign the
-		 * foundname to the parent and treat this as a partial
-		 * match.
-		 */
-		if (!wild) {
-			unsigned int len = search.chain.len - 1;
-			if (len > search.chain_base) {
-				NODE_UNLOCK(nlock, &nlocktype);
-				dns_qpchain_node(&search.chain, len - 1,
-						 (void **)&node, NULL);
-				dns_name_copy(&node->name, foundname);
-				goto partial_match;
-			}
-		}
-	}
-
-	/*
-	 * If we didn't find what we were looking for...
-	 */
-	if (found == NULL) {
-		if (search.zonecut != NULL) {
-			/*
-			 * We were trying to find glue at a node beneath a
-			 * zone cut, but didn't.
-			 *
-			 * Return the delegation.
-			 */
-			if (wild) {
-				foundname->attributes.wildcard = true;
-			}
-			NODE_UNLOCK(nlock, &nlocktype);
-			result = qpzone_setup_delegation(
-				&search, foundname, rdataset,
-				sigrdataset DNS__DB_FLARG_PASS);
-			goto tree_exit;
-		}
-		/*
-		 * The desired type doesn't exist.
-		 */
-		result = DNS_R_NXRRSET;
-		if (search.version->secure && !search.version->havensec3 &&
-		    (nsecheader == NULL || nsecsig == NULL))
-		{
-			/*
-			 * The zone is secure but there's no NSEC,
-			 * or the NSEC has no signature!
-			 */
-			if (!wild) {
-				result = DNS_R_BADDB;
-				goto node_exit;
-			}
-
-			NODE_UNLOCK(nlock, &nlocktype);
-			result = find_closest_nsec(
-				&search, foundname, rdataset, sigrdataset,
-				false,
-				search.version->secure DNS__DB_FLARG_PASS);
-			if (result == ISC_R_SUCCESS) {
-				result = DNS_R_EMPTYWILD;
-			}
-			goto tree_exit;
-		}
-		if (search.version->secure && !search.version->havensec3) {
-			bindrdataset(search.qpdb, nsecheader,
-				     rdataset DNS__DB_FLARG_PASS);
-			if (nsecsig != NULL) {
-				bindrdataset(search.qpdb, nsecsig,
-					     sigrdataset DNS__DB_FLARG_PASS);
-			}
-		}
-		if (wild) {
-			foundname->attributes.wildcard = true;
-		}
-		goto node_exit;
-	}
-
-	/*
-	 * We found what we were looking for, or we found a CNAME.
-	 */
-	if (type != found->typepair && type != dns_rdatatype_any &&
-	    found->typepair == DNS_TYPEPAIR(dns_rdatatype_cname))
-	{
-		/*
-		 * We weren't doing an ANY query and we found a CNAME instead
-		 * of the type we were looking for, so we need to indicate
-		 * that result to the caller.
-		 */
-		result = DNS_R_CNAME;
-	} else if (search.zonecut != NULL) {
-		/*
-		 * If we're beneath a zone cut, we must indicate that the
-		 * result is glue, unless we're actually at the zone cut
-		 * and the type is NSEC.
-		 */
-		if (search.zonecut == node) {
-			if (dns_rdatatype_isnsec(type)) {
-				result = ISC_R_SUCCESS;
-			} else if (type == dns_rdatatype_any) {
-				result = DNS_R_ZONECUT;
+			} else if (result == DNS_R_BADDB) {
+				CLEANUP(result);
 			} else {
-				result = DNS_R_GLUE;
+				INSIST(qpz_match_found(&wild_match));
+				wild_match.wild = true;
+				qpz_match_move(&selected_match, &wild_match);
+				CLEANUP(bind_results(qpdb, &selected_match,
+						     type, foundname, rdataset,
+						     sigrdataset));
 			}
-		} else {
-			result = DNS_R_GLUE;
+		} else if (result != ISC_R_NOTFOUND) {
+			CLEANUP(result);
 		}
-	} else {
+	}
+
+	active = false;
+	if (!nsec3 && !wild) {
 		/*
-		 * An ordinary successful query!
+		 * The NSEC3 tree won't have empty nodes, so it isn't necessary
+		 * to check for them. If a wildcard matched, activeempty()
+		 * for the original QNAME is not relevant to the result.
 		 */
-		result = ISC_R_SUCCESS;
+		dns_qpiter_t iter = search.iter;
+		active = activeempty(&search, &iter, name);
 	}
 
-	if (type != dns_rdatatype_any) {
-		bindrdataset(search.qpdb, found, rdataset DNS__DB_FLARG_PASS);
-		if (foundsig != NULL) {
-			bindrdataset(search.qpdb, foundsig,
-				     sigrdataset DNS__DB_FLARG_PASS);
+	/*
+	 * If we're here, then the name does not exist or a matching wildcard
+	 * needs the closest-NSEC negative proof.
+	 */
+	bool nsec3_lookup = nsec3 && !wild;
+	isc_result_t negative_result = wild	? DNS_R_EMPTYWILD
+				       : active ? DNS_R_EMPTYNAME
+						: DNS_R_NXDOMAIN;
+
+	if (nsec3_lookup || zone_uses_nsec) {
+		qpz_match_t nsec_match = QPZ_MATCH_INIT;
+
+		if (nsec3_lookup) {
+			result = qpz_search_closest_nsec3(&search, &nsec_match);
+		} else {
+			result = qpz_search_closest_nsec(&search, &nsec_match);
 		}
+
+		if (result == ISC_R_SUCCESS) {
+			INSIST(qpz_match_found(&nsec_match));
+			nsec_match.result = negative_result;
+			qpz_match_move(&selected_match, &nsec_match);
+			CLEANUP(bind_results(qpdb, &selected_match, type,
+					     foundname, rdataset, sigrdataset));
+		}
+		CLEANUP(result);
 	}
 
-	if (wild) {
-		foundname->attributes.wildcard = true;
-	}
+	dns_name_copy(&node->name, foundname);
+	CLEANUP(negative_result);
 
-node_exit:
-	NODE_UNLOCK(nlock, &nlocktype);
-
-tree_exit:
+cleanup:
 	dns_qpread_destroy(qpdb->tree, &search.qpr);
 
-	/*
-	 * If we found a zonecut but aren't going to use it, we have to
-	 * let go of it.
-	 */
-	if (search.zonecut != NULL) {
-		node = search.zonecut;
-		INSIST(node != NULL);
-		nlock = qpzone_get_lock(node);
-
-		NODE_RDLOCK(nlock, &nlocktype);
-		(void)qpznode_release(node DNS__DB_FLARG_PASS);
-		NODE_UNLOCK(nlock, &nlocktype);
-	}
+	qpz_match_release(&selected_match);
 
 	if (close_version) {
 		closeversion(db, &version, false DNS__DB_FLARG_PASS);
@@ -4195,7 +4053,8 @@ rdatasetiter_first(dns_rdatasetiter_t *iterator DNS__DB_FLARG) {
 	NODE_RDLOCK(nlock, &nlocktype);
 
 	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
-		qrditer->current = first_existing_header(top, version->serial);
+		qrditer->current = first_existing_header(top, version->serial,
+							 NULL);
 
 		if (qrditer->current != NULL) {
 			qrditer->currenttop = top;
@@ -4236,8 +4095,8 @@ rdatasetiter_next(dns_rdatasetiter_t *iterator DNS__DB_FLARG) {
 	 */
 	if (from != NULL) {
 		ISC_SLIST_FOREACH_FROM(top, node->next_type, next_type, from) {
-			qrditer->current =
-				first_existing_header(top, version->serial);
+			qrditer->current = first_existing_header(
+				top, version->serial, NULL);
 			if (qrditer->current != NULL) {
 				qrditer->currenttop = top;
 				break;
@@ -4268,7 +4127,7 @@ rdatasetiter_current(dns_rdatasetiter_t *iterator,
 
 	NODE_RDLOCK(nlock, &nlocktype);
 
-	bindrdataset(qpdb, header, rdataset DNS__DB_FLARG_PASS);
+	bindrdataset(qpdb, header, rdataset);
 
 	NODE_UNLOCK(nlock, &nlocktype);
 }
@@ -4473,7 +4332,7 @@ dbiterator_last(dns_dbiterator_t *iterator DNS__DB_FLARG) {
 		/* FALLTHROUGH */
 	case nonsec3:
 		/*
-		 * The final non-nsec node is before the NSEC origin node.
+		 * The final non-nsec node is before the the NSEC origin node.
 		 */
 		result = dns_qp_lookup(qpdbiter->snap, &qpdb->common.origin,
 				       DNS_DBNAMESPACE_NSEC, &qpdbiter->iter,
@@ -5235,13 +5094,13 @@ qpzone_subtractrdataset(dns_db_t *db, dns_dbnode_t *dbnode,
 	}
 
 	if (result == ISC_R_SUCCESS && newrdataset != NULL) {
-		bindrdataset(qpdb, newheader, newrdataset DNS__DB_FLARG_PASS);
+		bindrdataset(qpdb, newheader, newrdataset);
 	}
 
 	if (result == DNS_R_NXRRSET && newrdataset != NULL &&
 	    (options & DNS_DBSUB_WANTOLD) != 0)
 	{
-		bindrdataset(qpdb, header, newrdataset DNS__DB_FLARG_PASS);
+		bindrdataset(qpdb, header, newrdataset);
 	}
 
 unlock:
