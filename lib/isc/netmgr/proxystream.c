@@ -278,7 +278,7 @@ proxystream_sock_new(isc__networker_t *worker, const isc_nmsocket_type_t type,
 	       type == isc_nm_proxystreamlistener);
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, type, addr, NULL);
+	isc__nmsocket_init(sock, worker, type, addr);
 	sock->result = ISC_R_UNSET;
 	if (type == isc_nm_proxystreamsocket) {
 		sock->read_timeout = isc_nm_getinitialtimeout();
@@ -580,15 +580,6 @@ isc__nm_proxystream_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
 		isc_job_run(sock->worker->loop, &req->job,
 			    proxystream_failed_read_cb_async, req);
 	}
-}
-
-void
-isc__nm_proxystream_stoplistening(isc_nmsocket_t *sock) {
-	REQUIRE(VALID_NMSOCK(sock));
-	REQUIRE(sock->type == isc_nm_proxystreamlistener);
-	REQUIRE(sock->proxy.sock == NULL);
-
-	isc__nmsocket_stop(sock);
 }
 
 static void
@@ -1155,17 +1146,6 @@ void
 isc__nm_proxystream_senddns(isc_nmhandle_t *handle, isc_region_t *region,
 			    isc_nm_cb_t cb, void *cbarg) {
 	proxystream_send(handle, region, cb, cbarg, true);
-}
-
-void
-isc__nm_proxystream_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx) {
-	REQUIRE(VALID_NMSOCK(listener));
-	REQUIRE(listener->type == isc_nm_proxystreamlistener);
-
-	if (listener->outer != NULL) {
-		INSIST(VALID_NMSOCK(listener->outer));
-		isc_nmsocket_set_tlsctx(listener->outer, tlsctx);
-	}
 }
 
 bool

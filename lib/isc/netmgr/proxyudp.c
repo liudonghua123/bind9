@@ -258,7 +258,7 @@ proxyudp_sock_new(isc__networker_t *worker, isc_sockaddr_t *addr,
 	isc_nmsocket_t *sock;
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_proxyudpsocket, addr, NULL);
+	isc__nmsocket_init(sock, worker, isc_nm_proxyudpsocket, addr);
 	sock->result = ISC_R_UNSET;
 	sock->read_timeout = isc_nm_getinitialtimeout();
 	sock->client = !is_server;

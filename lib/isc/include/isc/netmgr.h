@@ -135,18 +135,6 @@ isc_nmsocket_close(isc_nmsocket_t **sockp);
  */
 
 void
-isc_nmsocket_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx);
-/*%<
- * Asynchronously replace the TLS context within the listener socket object.
- * The function is intended to be used during reconfiguration.
- *
- * Requires:
- * \li	'listener' is a pointer to a valid network manager listener socket
- object with TLS support;
- * \li	'tlsctx' is a valid pointer to a TLS context object.
- */
-
-void
 isc_nmsocket_set_max_streams(isc_nmsocket_t *listener,
 			     const uint32_t  max_streams);
 /*%<
@@ -349,12 +337,6 @@ isc_nm_proxyudpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
  * at the beginning of each sent datagram. The PROXYv2 headers are
  * created using the data from the `proxy_info` object. If the
  * object is omitted, then LOCAL PROXYv2 headers are used.
- */
-
-void
-isc_nm_stoplistening(isc_nmsocket_t *sock);
-/*%<
- * Stop listening on socket 'sock'.
  */
 
 void

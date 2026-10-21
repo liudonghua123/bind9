@@ -925,8 +925,8 @@ tlslisten_acceptcb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 
 	local = isc_nmhandle_localaddr(handle);
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, handle->sock->worker, isc_nm_tlssocket, &local,
-			   NULL);
+	isc__nmsocket_init(sock, handle->sock->worker, isc_nm_tlssocket,
+			   &local);
 
 	isc_tlsctx_attach(listener->tlsctx, &sock->tlsstream.ctx);
 	sock->tlsstream.tls = isc_tls_create(sock->tlsstream.ctx);
@@ -1224,16 +1224,6 @@ isc__nm_tls_close(isc_nmsocket_t *sock) {
 	sock->tlsstream.state = TLS_CLOSED;
 }
 
-void
-isc__nm_tls_stoplistening(isc_nmsocket_t *sock) {
-	REQUIRE(VALID_NMSOCK(sock));
-	REQUIRE(sock->type == isc_nm_tlslistener);
-	REQUIRE(sock->tlsstream.tls == NULL);
-	REQUIRE(sock->tlsstream.ctx == NULL);
-
-	isc__nmsocket_stop(sock);
-}
-
 static void
 tcp_connected(isc_nmhandle_t *handle, isc_result_t result, void *cbarg);
 
@@ -1253,7 +1243,7 @@ isc_nm_tlsconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
 	}
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_tlssocket, local, NULL);
+	isc__nmsocket_init(sock, worker, isc_nm_tlssocket, local);
 	sock->connect_cb = connect_cb;
 	sock->connect_cbarg = connect_cbarg;
 	sock->connect_timeout = timeout;
@@ -1350,12 +1340,7 @@ error:
 
 void
 isc__nm_tls_cleanup_data(isc_nmsocket_t *sock) {
-	if ((sock->type == isc_nm_tcplistener ||
-	     sock->type == isc_nm_proxystreamlistener) &&
-	    sock->tlsstream.tlslistener != NULL)
-	{
-		isc__nmsocket_detach(&sock->tlsstream.tlslistener);
-	} else if (sock->type == isc_nm_tlssocket) {
+	if (sock->type == isc_nm_tlssocket) {
 		if (sock->tlsstream.tls != NULL) {
 			/*
 			 * Let's shut down the TLS session properly so that

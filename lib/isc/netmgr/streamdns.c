@@ -305,7 +305,7 @@ streamdns_sock_new(isc__networker_t *worker, const isc_nmsocket_type_t type,
 	       type == isc_nm_streamdnslistener);
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, type, addr, NULL);
+	isc__nmsocket_init(sock, worker, type, addr);
 	sock->result = ISC_R_UNSET;
 	if (type == isc_nm_streamdnssocket) {
 		sock->read_timeout = isc_nm_getinitialtimeout();
@@ -922,18 +922,6 @@ isc__nm_streamdns_cleanup_data(isc_nmsocket_t *sock) {
 					       true);
 		}
 		break;
-	case isc_nm_streamdnslistener:
-		if (sock->outer) {
-			isc__nmsocket_detach(&sock->outer);
-		}
-		break;
-	case isc_nm_tlslistener:
-	case isc_nm_tcplistener:
-	case isc_nm_proxystreamlistener:
-		if (sock->streamdns.listener != NULL) {
-			isc__nmsocket_detach(&sock->streamdns.listener);
-		}
-		break;
 	case isc_nm_tlssocket:
 	case isc_nm_tcpsocket:
 	case isc_nm_proxystreamsocket:
@@ -1114,14 +1102,6 @@ isc__nm_streamdns_close(isc_nmsocket_t *sock) {
 }
 
 void
-isc__nm_streamdns_stoplistening(isc_nmsocket_t *sock) {
-	REQUIRE(VALID_NMSOCK(sock));
-	REQUIRE(sock->type == isc_nm_streamdnslistener);
-
-	isc__nmsocket_stop(sock);
-}
-
-void
 isc__nmhandle_streamdns_cleartimeout(isc_nmhandle_t *handle) {
 	isc_nmsocket_t *sock = NULL;
 
@@ -1216,17 +1196,6 @@ isc__nm_streamdns_verify_tls_peer_result_string(const isc_nmhandle_t *handle) {
 	}
 
 	return NULL;
-}
-
-void
-isc__nm_streamdns_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx) {
-	REQUIRE(VALID_NMSOCK(listener));
-	REQUIRE(listener->type == isc_nm_streamdnslistener);
-
-	if (listener->outer != NULL) {
-		INSIST(VALID_NMSOCK(listener->outer));
-		isc_nmsocket_set_tlsctx(listener->outer, tlsctx);
-	}
 }
 
 isc_result_t

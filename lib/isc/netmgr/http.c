@@ -1938,7 +1938,7 @@ isc_nm_httpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer, const char *uri,
 	}
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_httpsocket, local, NULL);
+	isc__nmsocket_init(sock, worker, isc_nm_httpsocket, local);
 	http_initsocket(sock);
 
 	sock->connect_timeout = timeout;
@@ -2158,7 +2158,7 @@ server_on_begin_headers_callback(nghttp2_session *ngsession,
 	worker = session->handle->sock->worker;
 	socket = isc_mempool_get(worker->nmsocket_pool);
 	local = isc_nmhandle_localaddr(session->handle);
-	isc__nmsocket_init(socket, worker, isc_nm_httpsocket, &local, NULL);
+	isc__nmsocket_init(socket, worker, isc_nm_httpsocket, &local);
 	http_initsocket(socket);
 	socket->peer = isc_nmhandle_peeraddr(session->handle);
 	*socket->h2 = (isc_nmsocket_h2_t){
@@ -3225,15 +3225,6 @@ isc_nm_http_endpoints_add(isc_nm_http_endpoints_t *restrict eps,
 	return ISC_R_SUCCESS;
 }
 
-void
-isc__nm_http_stoplistening(isc_nmsocket_t *sock) {
-	REQUIRE(VALID_NMSOCK(sock));
-	REQUIRE(sock->type == isc_nm_httplistener);
-	REQUIRE(isc_tid() == sock->tid);
-
-	isc__nmsocket_stop(sock);
-}
-
 static void
 http_close_direct(isc_nmsocket_t *sock) {
 	isc_nm_http_session_t *session = NULL;
@@ -3452,14 +3443,6 @@ isc__nm_http_verify_tls_peer_result_string(const isc_nmhandle_t *handle) {
 	}
 
 	return isc_nm_verify_tls_peer_result_string(session->handle);
-}
-
-void
-isc__nm_http_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx) {
-	REQUIRE(VALID_NMSOCK(listener));
-	REQUIRE(listener->type == isc_nm_httplistener);
-
-	isc_nmsocket_set_tlsctx(listener->outer, tlsctx);
 }
 
 typedef struct http_endpoints_data {

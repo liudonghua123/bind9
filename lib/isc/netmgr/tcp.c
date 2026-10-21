@@ -127,8 +127,7 @@ async_start_child(void *cbarg) {
 	struct sockaddr_storage ss;
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_tcpsocket, &listener->iface,
-			   NULL);
+	isc__nmsocket_init(sock, worker, isc_nm_tcpsocket, &listener->iface);
 	isc_nm_tcplistener_attach(listener, &sock->tcplistener);
 	sock->accept_cb = listener->accept_cb;
 	sock->accept_cbarg = listener->accept_cbarg;
@@ -487,7 +486,7 @@ isc_nm_tcpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
 	}
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_tcpsocket, local, NULL);
+	isc__nmsocket_init(sock, worker, isc_nm_tcpsocket, local);
 
 	sock->connect_timeout = timeout;
 	sock->fd = fd;
@@ -698,7 +697,7 @@ tcp_connection_cb(uv_stream_t *server, int status) {
 	/* Prepare the child socket */
 	isc_nmsocket_t *csock = isc_mempool_get(ssock->worker->nmsocket_pool);
 	isc__nmsocket_init(csock, ssock->worker, isc_nm_tcpsocket,
-			   &ssock->iface, NULL);
+			   &ssock->iface);
 	isc__nmsocket_attach(ssock, &csock->server);
 
 	tcp_dbg_log(csock, ISC_R_SUCCESS, "TCP peer connection attempt");
@@ -1319,7 +1318,6 @@ isc__nm_tcp_close(isc_nmsocket_t *sock) {
 	REQUIRE(sock->type == isc_nm_tcpsocket);
 	REQUIRE(!isc__nmsocket_active(sock));
 	REQUIRE(sock->tid == isc_tid());
-	REQUIRE(sock->parent == NULL);
 	REQUIRE(!sock->closing);
 
 	sock->closing = true;
@@ -1435,11 +1433,6 @@ isc__nm_tcp_shutdown(isc_nmsocket_t *sock) {
 		isc__nmsocket_prep_destroy(sock);
 		return;
 	}
-
-	/* Destroy the listening socket if on the same loop */
-	// if (sock->tid == sock->parent->tid) {
-	//  isc__nmsocket_prep_destroy(sock->parent);
-	//}
 }
 
 void
