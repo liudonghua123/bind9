@@ -68,7 +68,7 @@ class TcpStatus(NamedTuple):
             )
 
     @classmethod
-    def of(cls, ns: NamedInstance) -> "TcpStatus":
+    def of(cls, ns: NamedInstance) -> Self:
         status = ns.rndc("status").out
 
         def value(label: str) -> str:
@@ -98,8 +98,8 @@ class TcpStatus(NamedTuple):
         recursive_high_water: int | None = None,
         timeout: int = 2,
         delay: int = 1,
-    ) -> "TcpStatus":
-        status: TcpStatus | None = None
+    ) -> Self:
+        status: Self | None = None
 
         def check() -> bool:
             nonlocal status
