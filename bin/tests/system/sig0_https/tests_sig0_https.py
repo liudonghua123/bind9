@@ -32,13 +32,13 @@ def sig0_wire():
     now = int(time.time())
 
     # SIG(0) signs the whole message rather than an RR type, so the covered
-    # type is NONE and the labels field is zero.  The algorithm (8, RSA/SHA-256)
-    # and key tag could be anything for this attack, and so could the invalid
-    # signature, which is 256 zero bytes.
+    # type is NONE and the labels field is zero.  The algorithm and key tag
+    # could be anything for this attack, and so could the invalid signature,
+    # which is 256 zero bytes.
     sig = dns.rdata.from_text(
         dns.rdataclass.ANY,
         dns.rdatatype.SIG,
-        f"NONE 8 0 0 {now + 300} {now - 300} 123 sig0.invalid. "
+        f"NONE RSASHA256 0 0 {now + 300} {now - 300} 123 sig0.invalid. "
         + base64.b64encode(bytes(256)).decode(),
     )
 

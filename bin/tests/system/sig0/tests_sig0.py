@@ -18,6 +18,7 @@ from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+import dns.dnssec
 import dns.flags
 import dns.message
 import dns.name
@@ -82,21 +83,20 @@ def make_sig0_query(key_file, key_name_str):
     inception = now - 3600
     signer_name = dns.name.from_text(key_name_str)
 
-    # SIG(0) covers the whole message: type NONE, labels 0, TTL 0;
-    # algorithm 8 is RSASHA256.  The record starts out without a signature,
-    # as its wire form is part of the data being signed.
+    # The record starts out without a signature, as its wire form is part
+    # of the data being signed.
     unsigned_sig = dns.rdtypes.ANY.SIG.SIG(
         dns.rdataclass.ANY,
         dns.rdatatype.SIG,
-        dns.rdatatype.NONE,
-        8,
-        0,
-        0,
-        expiration,
-        inception,
-        key_tag,
-        signer_name,
-        b"",
+        type_covered=dns.rdatatype.NONE,
+        algorithm=dns.dnssec.Algorithm.RSASHA256,
+        labels=0,
+        original_ttl=0,
+        expiration=expiration,
+        inception=inception,
+        key_tag=key_tag,
+        signer=signer_name,
+        signature=b"",
     )
 
     # Sign: ( SIG RDATA sans signature ) + ( Message )
