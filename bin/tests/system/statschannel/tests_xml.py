@@ -123,7 +123,7 @@ def load_timers_xml(zone, primary=True):
 
     loaded_el = zone.find("loaded")
     assert loaded_el is not None
-    loaded = datetime.strptime(loaded_el.text, generic.FMT)
+    loaded = datetime.fromisoformat(loaded_el.text)
 
     expires_el = zone.find("expires")
     refresh_el = zone.find("refresh")
@@ -135,8 +135,8 @@ def load_timers_xml(zone, primary=True):
     else:
         assert expires_el is not None
         assert refresh_el is not None
-        expires = datetime.strptime(expires_el.text, generic.FMT)
-        refresh = datetime.strptime(refresh_el.text, generic.FMT)
+        expires = datetime.fromisoformat(expires_el.text)
+        refresh = datetime.fromisoformat(refresh_el.text)
 
     return (name, loaded, expires, refresh)
 

@@ -20,10 +20,6 @@ import dns.message
 
 import isctest
 
-# ISO datetime format without msec (the %z directive parses the trailing "Z"
-# as UTC, yielding timezone-aware datetimes)
-FMT = "%Y-%m-%dT%H:%M:%S%z"
-
 # The constants were taken from BIND 9 source code (lib/dns/zone.c)
 max_refresh = timedelta(seconds=2419200)  # 4 weeks
 max_expires = timedelta(seconds=14515200)  # 24 weeks
