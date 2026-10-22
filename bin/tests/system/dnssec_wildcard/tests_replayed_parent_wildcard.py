@@ -55,22 +55,14 @@ def _query(server, qname, qtype, cd=False):
     return isctest.query.tcp(query, server)
 
 
-def _rrset(response, section, owner, rdtype, covers=dns.rdatatype.NONE):
-    return response.get_rrset(section, owner, dns.rdataclass.IN, rdtype, covers=covers)
-
-
 def _has_a(response, section, owner, address):
-    rrset = _rrset(response, section, owner, dns.rdatatype.A)
+    rrset = response.get_rrset(section, owner, dns.rdataclass.IN, dns.rdatatype.A)
     return rrset is not None and any(rdata.address == address for rdata in rrset)
 
 
 def _check_signed_rrset(response, section, owner, rdtype, signer, labels=None):
-    rrsig = _rrset(
-        response,
-        section,
-        owner,
-        dns.rdatatype.RRSIG,
-        covers=rdtype,
+    rrsig = response.get_rrset(
+        section, owner, dns.rdataclass.IN, dns.rdatatype.RRSIG, covers=rdtype
     )
     assert rrsig is not None, response.to_text()
     assert rrsig[0].signer == dns.name.from_text(signer), response.to_text()
@@ -82,7 +74,12 @@ def prime_parent_soa():
     response = _query(RESOLVER, PARENT, "SOA")
     isctest.check.noerror(response)
     isctest.check.adflag(response)
-    assert _rrset(response, response.answer, PARENT, dns.rdatatype.SOA) is not None
+    assert (
+        response.get_rrset(
+            response.answer, PARENT, dns.rdataclass.IN, dns.rdatatype.SOA
+        )
+        is not None
+    )
     _check_signed_rrset(response, response.answer, PARENT, dns.rdatatype.SOA, PARENT)
 
 
@@ -92,7 +89,9 @@ def test_malicious_replay():
     isctest.check.noerror(response)
     isctest.check.aaflag(response)
 
-    assert _rrset(response, response.answer, QUERY, dns.rdatatype.MX)
+    assert response.get_rrset(
+        response.answer, QUERY, dns.rdataclass.IN, dns.rdatatype.MX
+    )
     _check_signed_rrset(response, response.answer, QUERY, dns.rdatatype.MX, PARENT)
 
     # The reply carries in ADDITIONAL.  Note Labels=2, signer=f045.test.
@@ -123,7 +122,9 @@ def test_replayed_parent_wildcard():
     # this single fetch.  Requires CD=1.
     response = _query(RESOLVER, QUERY, "MX", cd=True)
     isctest.check.noerror(response)
-    assert _rrset(response, response.answer, QUERY, dns.rdatatype.MX)
+    assert response.get_rrset(
+        response.answer, QUERY, dns.rdataclass.IN, dns.rdatatype.MX
+    )
 
     # Victim query — any later client, with CD=0:
     response = _query(RESOLVER, SERVICE, "A")

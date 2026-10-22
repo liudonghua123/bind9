@@ -35,15 +35,6 @@ pytestmark = pytest.mark.extra_artifacts(
 )
 
 
-def _rrset(response, section, owner, rdtype):
-    return response.get_rrset(
-        section,
-        owner,
-        dns.rdataclass.IN,
-        rdtype,
-    )
-
-
 def test_mirror_zone_ns_answer_adds_in_zone_address(ns3):
     with ns3.watch_log_from_start() as watcher:
         watcher.wait_for_line(Re(r"zone verify-csk/IN: mirror zone is now in use"))
@@ -54,15 +45,17 @@ def test_mirror_zone_ns_answer_adds_in_zone_address(ns3):
     isctest.check.noerror(response)
     isctest.check.noaaflag(response)
 
-    answer = _rrset(response, response.answer, "verify-csk.", dns.rdatatype.NS)
+    answer = response.get_rrset(
+        response.answer, "verify-csk.", dns.rdataclass.IN, dns.rdatatype.NS
+    )
     expected_answer = dns.rrset.from_text(
         "verify-csk.", 3600, "IN", "NS", "ns2.verify-csk."
     )
     assert answer is not None, response.to_text()
     isctest.check.rrsets_equal(answer, expected_answer)
 
-    additional = _rrset(
-        response, response.additional, "ns2.verify-csk.", dns.rdatatype.A
+    additional = response.get_rrset(
+        response.additional, "ns2.verify-csk.", dns.rdataclass.IN, dns.rdatatype.A
     )
     expected_additional = dns.rrset.from_text(
         "ns2.verify-csk.", 3600, "IN", "A", "10.53.0.2"

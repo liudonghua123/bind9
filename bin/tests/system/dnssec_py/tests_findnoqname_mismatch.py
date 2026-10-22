@@ -85,17 +85,15 @@ def _query(server, qname, qtype):
     return isctest.query.tcp(query, server, attempts=1, timeout=5)
 
 
-def _rrset(response, section, owner, rdtype, covers=dns.rdatatype.NONE):
-    return response.get_rrset(section, owner, dns.rdataclass.IN, rdtype, covers=covers)
-
-
 def _has_a(response, section, owner, address):
-    rrset = _rrset(response, section, owner, dns.rdatatype.A)
+    rrset = response.get_rrset(section, owner, dns.rdataclass.IN, dns.rdatatype.A)
     return rrset is not None and any(rdata.address == address for rdata in rrset)
 
 
 def _check_rrsig(response, section, owner, rdtype, signer, labels=None):
-    rrsig = _rrset(response, section, owner, dns.rdatatype.RRSIG, covers=rdtype)
+    rrsig = response.get_rrset(
+        section, owner, dns.rdataclass.IN, dns.rdatatype.RRSIG, covers=rdtype
+    )
     assert rrsig is not None, response.to_text()
     assert rrsig[0].signer == dns.name.from_text(signer), response.to_text()
     if labels is not None:
@@ -106,8 +104,12 @@ def _check_proof(response, owner, rdtype, signed):
     """
     Check the denial type 'rdtype' is present at 'owner', signed or not.
     """
-    assert _rrset(response, response.authority, owner, rdtype), response.to_text()
-    rrsig = _rrset(response, response.authority, owner, dns.rdatatype.RRSIG, rdtype)
+    assert response.get_rrset(
+        response.authority, owner, dns.rdataclass.IN, rdtype
+    ), response.to_text()
+    rrsig = response.get_rrset(
+        response.authority, owner, dns.rdataclass.IN, dns.rdatatype.RRSIG, covers=rdtype
+    )
     if signed:
         _check_rrsig(response, response.authority, owner, rdtype, CHILD)
     else:
@@ -154,7 +156,7 @@ def _check_cached_proof(qname, owner, selected, other):
     response = _check_forged_answer(RESOLVER, qname)
     _check_proof(response, owner, selected, signed=True)
     assert (
-        _rrset(response, response.authority, owner, other) is None
+        response.get_rrset(response.authority, owner, dns.rdataclass.IN, other) is None
     ), response.to_text()
 
     # named is still alive

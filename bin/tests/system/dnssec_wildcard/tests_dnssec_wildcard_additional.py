@@ -50,17 +50,15 @@ def _query(server, qname, qtype, cd=False):
     return isctest.query.tcp(query, server)
 
 
-def _rrset(response, section, owner, rdtype, covers=dns.rdatatype.NONE):
-    return response.get_rrset(section, owner, dns.rdataclass.IN, rdtype, covers=covers)
-
-
 def _has_a(response, section, owner, address):
-    rrset = _rrset(response, section, owner, dns.rdatatype.A)
+    rrset = response.get_rrset(section, owner, dns.rdataclass.IN, dns.rdatatype.A)
     return rrset is not None and any(rdata.address == address for rdata in rrset)
 
 
 def _check_rrsig(response, section, owner, rdtype, signer, labels=None):
-    rrsig = _rrset(response, section, owner, dns.rdatatype.RRSIG, covers=rdtype)
+    rrsig = response.get_rrset(
+        section, owner, dns.rdataclass.IN, dns.rdatatype.RRSIG, covers=rdtype
+    )
     assert rrsig is not None, response.to_text()
     assert rrsig[0].signer == dns.name.from_text(signer), response.to_text()
     if labels is not None:
@@ -70,7 +68,7 @@ def _check_rrsig(response, section, owner, rdtype, signer, labels=None):
 def test_direct_fromwildcard_additional_fixture():
     carrier = _query(AUTH, QUERY, "MX")
     isctest.check.noerror(carrier)
-    assert _rrset(carrier, carrier.answer, QUERY, dns.rdatatype.MX)
+    assert carrier.get_rrset(carrier.answer, QUERY, dns.rdataclass.IN, dns.rdatatype.MX)
     assert _has_a(carrier, carrier.additional, VICTIM, FORGED_A), carrier.to_text()
     _check_rrsig(
         carrier,

@@ -76,17 +76,15 @@ def _query(server, qname, qtype, cd=False):
     return isctest.query.tcp(query, server)
 
 
-def _rrset(response, section, owner, rdtype, covers=dns.rdatatype.NONE):
-    return response.get_rrset(section, owner, dns.rdataclass.IN, rdtype, covers=covers)
-
-
 def _has_a(response, section, owner, address):
-    rrset = _rrset(response, section, owner, dns.rdatatype.A)
+    rrset = response.get_rrset(section, owner, dns.rdataclass.IN, dns.rdatatype.A)
     return rrset is not None and any(rdata.address == address for rdata in rrset)
 
 
 def _check_rrsig(response, section, owner, rdtype, signer):
-    rrsig = _rrset(response, section, owner, dns.rdatatype.RRSIG, covers=rdtype)
+    rrsig = response.get_rrset(
+        section, owner, dns.rdataclass.IN, dns.rdatatype.RRSIG, covers=rdtype
+    )
     assert rrsig is not None, response.to_text()
     assert rrsig[0].signer == dns.name.from_text(signer), response.to_text()
 
@@ -98,7 +96,9 @@ def test_resolver_rejects_ancestor_signed_additional_replay():
     response = _query(AUTH, QUERY, "MX")
     isctest.check.noerror(response)
     isctest.check.noadflag(response)
-    assert _rrset(response, response.answer, QUERY, dns.rdatatype.MX)
+    assert response.get_rrset(
+        response.answer, QUERY, dns.rdataclass.IN, dns.rdatatype.MX
+    )
     assert _has_a(response, response.additional, SERVICE, FORGED_A), response.to_text()
     _check_rrsig(response, response.additional, SERVICE, dns.rdatatype.A, PARENT)
 

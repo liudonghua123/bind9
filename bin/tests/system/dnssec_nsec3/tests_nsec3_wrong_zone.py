@@ -76,12 +76,8 @@ def _query(server, qname, qtype):
     return isctest.query.tcp(query, server)
 
 
-def _rrset(response, section, owner, rdtype, covers=dns.rdatatype.NONE):
-    return response.get_rrset(section, owner, dns.rdataclass.IN, rdtype, covers=covers)
-
-
 def _has_a(response, section, owner, address):
-    rrset = _rrset(response, section, owner, dns.rdatatype.A)
+    rrset = response.get_rrset(section, owner, dns.rdataclass.IN, dns.rdatatype.A)
     return rrset is not None and any(rdata.address == address for rdata in rrset)
 
 
@@ -90,10 +86,10 @@ def _has_nsec3_signed_by(response, signer):
     for rrset in response.authority:
         if rrset.rdtype != dns.rdatatype.NSEC3:
             continue
-        rrsig = _rrset(
-            response,
+        rrsig = response.get_rrset(
             response.authority,
             rrset.name.to_text(),
+            dns.rdataclass.IN,
             dns.rdatatype.RRSIG,
             covers=dns.rdatatype.NSEC3,
         )
@@ -103,7 +99,9 @@ def _has_nsec3_signed_by(response, signer):
 
 
 def _check_rrsig(response, section, owner, rdtype, signer, labels=None):
-    rrsig = _rrset(response, section, owner, dns.rdatatype.RRSIG, covers=rdtype)
+    rrsig = response.get_rrset(
+        section, owner, dns.rdataclass.IN, dns.rdatatype.RRSIG, covers=rdtype
+    )
     assert rrsig is not None, response.to_text()
     assert rrsig[0].signer == dns.name.from_text(signer), response.to_text()
     if labels is not None:

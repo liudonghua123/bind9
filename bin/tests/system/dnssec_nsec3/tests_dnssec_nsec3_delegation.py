@@ -78,12 +78,8 @@ def _query(server, qname, qtype):
     return isctest.query.tcp(query, server)
 
 
-def _rrset(response, section, owner, rdtype, covers=dns.rdatatype.NONE):
-    return response.get_rrset(section, owner, dns.rdataclass.IN, rdtype, covers=covers)
-
-
 def _has_a(response, section, owner, address):
-    rrset = _rrset(response, section, owner, dns.rdatatype.A)
+    rrset = response.get_rrset(section, owner, dns.rdataclass.IN, dns.rdatatype.A)
     return rrset is not None and any(rdata.address == address for rdata in rrset)
 
 
@@ -92,10 +88,10 @@ def _has_forged_optout_nsec3(response):
         if rrset.rdtype != dns.rdatatype.NSEC3:
             continue
         if rrset[0].flags == 1:
-            rrsig = _rrset(
-                response,
+            rrsig = response.get_rrset(
                 response.authority,
                 rrset.name.to_text(),
+                dns.rdataclass.IN,
                 dns.rdatatype.RRSIG,
                 covers=dns.rdatatype.NSEC3,
             )
