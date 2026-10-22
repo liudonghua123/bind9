@@ -41,22 +41,12 @@ pytestmark = pytest.mark.extra_artifacts(
 def assert_full_chain(res, alias, target, address):
     isctest.check.noerror(res)
 
-    cname = res.get_rrset(
-        res.answer,
-        dns.name.from_text(alias),
-        dns.rdataclass.IN,
-        dns.rdatatype.CNAME,
-    )
-    assert cname is not None, "CNAME missing from the answer section"
-
-    answer = res.get_rrset(
-        res.answer,
-        dns.name.from_text(target),
-        dns.rdataclass.IN,
-        dns.rdatatype.A,
-    )
-    assert answer is not None, "CNAME target not resolved (partial response)"
-    assert str(answer[0]) == address
+    chain = res.resolve_chaining()
+    assert chain.cnames, "CNAME missing from the answer section"
+    assert chain.cnames[0].name == dns.name.from_text(alias)
+    assert chain.canonical_name == dns.name.from_text(target)
+    assert chain.answer is not None, "CNAME target not resolved (partial response)"
+    assert str(chain.answer[0]) == address
 
 
 @pytest.mark.requires_zones_loaded("ns1", "ns2")
