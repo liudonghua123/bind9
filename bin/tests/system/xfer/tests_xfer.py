@@ -92,9 +92,8 @@ def nsupdate(config):
 
 def validate_axfr_from_query_and_file(msg, server_ip, filename):
     res = get_response(msg, server_ip)
-    with open(filename, "r", encoding="utf-8") as file:
-        expected = dns.message.from_file(file)
-        isctest.check.rrsets_equal(expected.answer, res.answer)
+    expected = dns.message.from_file(filename)
+    isctest.check.rrsets_equal(expected.answer, res.answer)
 
 
 def test_zone_transfer_fallback_to_dns_after_dot_failed():
