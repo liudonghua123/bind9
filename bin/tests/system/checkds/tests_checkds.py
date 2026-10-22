@@ -154,12 +154,8 @@ def zone_check(server, zone):
 def keystate_check(server, zone, key):
     fqdn = f"{zone}."
     val = 0
-    deny = False
-
-    search = key
-    if key.startswith("!"):
-        deny = True
-        search = key[1:]
+    deny = key.startswith("!")
+    search = key.removeprefix("!")
 
     for _ in range(10):
         state = read_statefile(server, fqdn)
