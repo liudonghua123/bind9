@@ -141,10 +141,8 @@ class TcpConnectionPool:
         ]
 
         try:
-            results = await asyncio.wait_for(
-                asyncio.gather(*tasks, return_exceptions=True),
-                timeout=self.OPEN_TIMEOUT,
-            )
+            async with asyncio.timeout(self.OPEN_TIMEOUT):
+                results = await asyncio.gather(*tasks, return_exceptions=True)
         except TimeoutError as exc:
             for task in tasks:
                 task.cancel()
@@ -276,7 +274,8 @@ async def send_long_tcp_stream(
             with contextlib.suppress(asyncio.CancelledError):
                 await discard_task
 
-    await asyncio.wait_for(run(), timeout=10 * TIMEOUT)
+    async with asyncio.timeout(10 * TIMEOUT):
+        await run()
 
 
 def test_tcp_garbage(ns7: NamedInstance, named_port: int) -> None:

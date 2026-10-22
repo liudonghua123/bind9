@@ -224,7 +224,8 @@ class Ns1ExampleOrgHandler(ReclimitHandler):
             second_query_event = asyncio.Event()
             self._second_query_events[qctx.qname] = second_query_event
             try:
-                await asyncio.wait_for(second_query_event.wait(), timeout=0.5)
+                async with asyncio.timeout(0.5):
+                    await second_query_event.wait()
             except TimeoutError:
                 pass
             finally:
