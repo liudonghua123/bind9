@@ -19,7 +19,6 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 import dns.dnssec
-import dns.flags
 import dns.message
 import dns.name
 import dns.rdataclass
@@ -67,7 +66,6 @@ def make_sig0_query(key_file, key_name_str):
 
     qname = dns.name.from_text(".")
     query = dns.message.make_query(qname, dns.rdatatype.SOA)
-    query.flags |= dns.flags.RD
 
     # Render message to bytes (needed for signing)
     renderer = dns.renderer.Renderer()

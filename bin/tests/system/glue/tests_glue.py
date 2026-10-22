@@ -99,8 +99,7 @@ example.net. 300 IN NS ns1.example.
     ],
 )
 def test_glue_truncation(qname, dnssec):
-    msg = dns.message.make_query(qname, "A")
-    msg.flags &= ~dns.flags.RD
+    msg = dns.message.make_query(qname, "A", flags=0)
     if dnssec:
         msg.use_edns(
             payload=512,

@@ -11,7 +11,6 @@
 
 import base64
 
-import dns.flags
 import dns.message
 import dns.name
 import dns.rdata
@@ -26,7 +25,6 @@ def make_sig0_query(qname_str, key_name_str, truncate_sig):
     root = dns.name.from_text(".")
     qname = dns.name.from_text(qname_str)
     query = dns.message.make_query(qname, dns.rdatatype.A)
-    query.flags |= dns.flags.RD
 
     # Constants so that they don't affect the signature
     query.id = 1234

@@ -152,7 +152,14 @@ def create(
     """
     Create DNS query with defaults suitable for our tests.
     """
-    msg = dns.message.make_query(
+    flags = 0
+    if rd:
+        flags |= dns.flags.RD
+    if ad:
+        flags |= dns.flags.AD
+    if cd:
+        flags |= dns.flags.CD
+    return dns.message.make_query(
         qname,
         qtype,
         qclass,
@@ -160,15 +167,8 @@ def create(
         want_dnssec=dnssec,
         payload=payload,
         id=message_id,
+        flags=flags,
     )
-    msg.flags = 0
-    if rd:
-        msg.flags = dns.flags.RD
-    if ad:
-        msg.flags |= dns.flags.AD
-    if cd:
-        msg.flags |= dns.flags.CD
-    return msg
 
 
 def get_soa_serial(server_ip, zone, timeout=10):
