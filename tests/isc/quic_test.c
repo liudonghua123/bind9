@@ -768,7 +768,7 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_base) {
 		ISC_LIST_APPEND(client->state[i].stream, quic_stream, link);
 
 		result = isc_quic_conn_push_stream_data(
-			client->state[i].conn, quic_stream->id,
+			client->state[i].conn, quic_stream->id, NULL,
 			messages[quic_stream->cursor], sizeof(messages[0]));
 		assert_int_equal(result, ISC_R_SUCCESS);
 		quic_stream->cursor = (quic_stream->cursor + 1) %
@@ -803,7 +803,7 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_base) {
 		ISC_LIST_APPEND(client->state[i].stream, quic_stream, link);
 
 		result = isc_quic_conn_push_stream_data(
-			server->state[i].conn, quic_stream->id,
+			server->state[i].conn, quic_stream->id, NULL,
 			messages[quic_stream->cursor], sizeof(messages[0]));
 		assert_int_equal(result, ISC_R_SUCCESS);
 
@@ -883,7 +883,7 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_closed_stream_no_write) {
 	assert_int_equal(result, ISC_R_SUCCESS);
 	ISC_LIST_APPEND(client->state[0].stream, quic_stream, link);
 	result = isc_quic_conn_push_stream_data(
-		client->state[0].conn, quic_stream->id,
+		client->state[0].conn, quic_stream->id, NULL,
 		messages[quic_stream->cursor], sizeof(messages[0]));
 	assert_int_equal(result, ISC_R_SUCCESS);
 
@@ -893,15 +893,15 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_closed_stream_no_write) {
 	 * Enqueue data to be written by the server.
 	 */
 	result = isc_quic_conn_push_stream_data(
-		server->state[0].conn, quic_stream->id,
+		server->state[0].conn, quic_stream->id, NULL,
 		messages[quic_stream->cursor], sizeof(messages[0]));
 	assert_int_equal(result, ISC_R_SUCCESS);
 	result = isc_quic_conn_push_stream_data(
-		server->state[0].conn, quic_stream->id,
+		server->state[0].conn, quic_stream->id, NULL,
 		messages[quic_stream->cursor], sizeof(messages[0]));
 	assert_int_equal(result, ISC_R_SUCCESS);
 	result = isc_quic_conn_push_stream_data(
-		server->state[0].conn, quic_stream->id,
+		server->state[0].conn, quic_stream->id, NULL,
 		messages[quic_stream->cursor], sizeof(messages[0]));
 	assert_int_equal(result, ISC_R_SUCCESS);
 

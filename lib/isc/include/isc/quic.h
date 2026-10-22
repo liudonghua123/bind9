@@ -164,6 +164,14 @@ struct isc_quic_conn_callbacks {
 	isc_result_t (*data_read)(isc_quic_conn_t *conn, void *cbarg,
 				  isc_quic_stream_data_info_t info,
 				  isc_constregion_t	      data);
+
+	/**
+	 * \brief
+	 * Callback function for when the pushed stream data is acknowledged by
+	 * the endpoint.
+	 */
+	void (*data_acked)(isc_quic_conn_t *conn, void *cbarg, void *dataarg,
+			   isc_quic_stream_data_info_t info);
 };
 
 struct isc_quic_stream_data_info {
@@ -662,8 +670,8 @@ isc_quic_conn_open_bidi_stream(isc_quic_conn_t *conn, int64_t *stream_idp,
 
 isc_result_t
 isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
-			       const uint8_t *data, size_t len)
-	ISC_ATTR_ACCESS(read_only, 3, 4);
+			       void *dataarg, const uint8_t *data, size_t len)
+	ISC_ATTR_ACCESS(read_only, 4, 5);
 /**<
  * \brief
  * Push stream data to the QUIC connection state machine.

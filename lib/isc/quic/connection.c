@@ -77,6 +77,7 @@ struct isc__quic_stream_data {
 	bool zerortt;
 	int64_t stream_id;
 	size_t length;
+	void *dataarg;
 	ISC_LINK(isc__quic_stream_data_t) link;
 	uint8_t bytes[] ISC_ATTR_COUNTED_BY(length);
 };
@@ -1261,6 +1262,7 @@ acked_stream_data_offset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 			    int64_t stream_id, uint64_t offset,
 			    uint64_t datalen, void *user_data,
 			    void *stream_user_data) {
+	isc_quic_stream_data_info_t info;
 	isc__quic_stream_t *stream = stream_user_data;
 	isc_quic_conn_t *conn = user_data;
 	uint64_t last_acked_offset = stream->last_acked_offset;
@@ -1273,6 +1275,19 @@ acked_stream_data_offset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 		}
 		last_acked_offset += data->length;
 		ISC_LIST_UNLINK(stream->ack_data, data, link);
+
+		if (conn->cb != NULL && conn->cb->data_acked != NULL) {
+			info = (isc_quic_stream_data_info_t){
+				.final = data->finish,
+				.zerortt = data->zerortt,
+				.stream_id = stream_id,
+				.stream_data = stream->data,
+			};
+
+			conn->cb->data_acked(conn, conn->cbarg, data->dataarg,
+					     info);
+		}
+
 		isc_mem_put(conn->mem.user_data, data,
 			    STRUCT_FLEX_SIZE(data, bytes, data->length));
 	}
@@ -2838,7 +2853,7 @@ isc_quic_conn_open_bidi_stream(isc_quic_conn_t *conn, int64_t *stream_idp,
 
 isc_result_t
 isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
-			       const uint8_t *data, size_t len) {
+			       void *dataarg, const uint8_t *data, size_t len) {
 	isc__quic_stream_data_t *outgoing;
 
 	REQUIRE(VALID_CONNECTION(conn));
@@ -2859,7 +2874,9 @@ isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
 	*outgoing = (isc__quic_stream_data_t){
 		.stream_id = stream_id,
 		.length = len,
+		.dataarg = dataarg,
 		.link = ISC_LINK_INITIALIZER,
+
 	};
 	memmove(outgoing->bytes, data, len);
 
