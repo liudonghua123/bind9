@@ -40,8 +40,7 @@ MISMATCHTCP_LABEL = "queries retried over TCP after a response with mismatched q
 
 def _named_stats(ns1) -> str:
     stats_path = Path(ns1.directory) / "named.stats"
-    if stats_path.exists():
-        stats_path.unlink()
+    stats_path.unlink(missing_ok=True)
     ns1.rndc("stats")
     return stats_path.read_text(encoding="utf-8")
 

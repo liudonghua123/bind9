@@ -171,8 +171,7 @@ def test_sig_axfr_stored_opaque(ns6):
         watcher.wait_for_line(f"zone {zone}/IN: transferred serial 1")
 
     # Remove any stale dump and ask named for a fresh one.
-    if dump_path.exists():
-        dump_path.unlink()
+    dump_path.unlink(missing_ok=True)
     ns6.rndc("dumpdb -zones")
 
     # rndc dumpdb is asynchronous; wait for the file and for its
