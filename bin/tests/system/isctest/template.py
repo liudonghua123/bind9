@@ -142,10 +142,7 @@ class TemplateEngine:
         if template not in available:
             raise RuntimeError(f'No jinja2 template found for "{output}"')
 
-        if data is None:
-            data = {**self.env_vars}
-        else:
-            data = {**self.env_vars, **data}
+        data = self.env_vars | (data or {})
 
         # directory-specific "ns" var
         if "ns" not in data:
