@@ -28,7 +28,6 @@ import dns.rdata
 import dns.rdataclass
 import dns.rdatatype
 import dns.rrset
-import dns.tokenizer
 import dns.zone
 
 from isctest.asyncserver import AsyncDnsServer, QueryContext, ResponseAction
@@ -66,7 +65,9 @@ class Attack:
     # Crafted NSEC3 next-hash length; exceeds the validator's 155-byte buffer.
     CRAFTED_NEXT_LENGTH = 200
     # Crafted NSEC3 type bitmap.
-    CRAFTED_WINDOWS = Bitmap.from_text(dns.tokenizer.Tokenizer("A RRSIG")).windows
+    CRAFTED_WINDOWS = Bitmap.from_rdtypes(
+        [dns.rdatatype.A, dns.rdatatype.RRSIG]
+    ).windows
 
     # RRSIG validity window, computed at startup for portability.
     _NOW = int(time.time())
