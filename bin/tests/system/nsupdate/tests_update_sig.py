@@ -28,9 +28,6 @@ The adopted defence is to treat the legacy SIG and NXT records as normal RR
 records without any special processing.
 """
 
-from re import compile as Re
-
-import re
 import time
 
 import dns.rcode
@@ -210,51 +207,8 @@ def test_sig_axfr_stored_opaque(ns6):
     assert ttls == {600}, f"SIG rdataset should share a single TTL, got {ttls}"
 
 
-def parse_named_conf_keys(conf_text):
-    """
-    Extract TSIG keys from a BIND named.conf-style string.
-    Returns a dict suitable for dns.tsigkeyring.from_text().
-    """
-    key_re = Re(
-        r'key\s+"(?P<name>[^"]+)"\s*\{(?P<body>.*?)\};', re.DOTALL | re.IGNORECASE
-    )
-    field_re = Re(r"(?P<field>algorithm|secret)\s+(?P<value>[^;]+);", re.IGNORECASE)
-
-    keys = {}
-
-    for match in key_re.finditer(conf_text):
-        name = match.group("name")
-        body = match.group("body")
-
-        fields = {}
-        for fmatch in field_re.finditer(body):
-            field = fmatch.group("field").lower()
-            value = fmatch.group("value").strip().strip('"')
-            fields[field] = value
-
-        if "secret" not in fields:
-            continue  # skip incomplete entries
-
-        algorithm = fields.get("algorithm", "hmac-sha256")
-
-        # Ensure FQDN key name
-        key_name = name if name.endswith(".") else name + "."
-
-        keys[key_name] = (algorithm.lower(), fields["secret"])
-
-    return keys
-
-
-def keyring_from_file(keyfile):
-    with open(keyfile, "r", encoding="utf-8") as file:
-        data = file.read()
-
-    keys = parse_named_conf_keys(data)
-    return dns.tsigkeyring.from_text(keys)
-
-
 def test_prereq_sig_record(ns1):
-    keyring = keyring_from_file("ns1/ddns.key")
+    keyring = dns.tsigkeyring.from_file("ns1/ddns.key")
 
     # First, create the node.
     node_update = dns.update.UpdateMessage("example.nil.", keyring=keyring)
