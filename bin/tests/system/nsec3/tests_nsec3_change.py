@@ -12,7 +12,6 @@
 import shutil
 import time
 
-import dns.name
 import dns.rdataclass
 import dns.rdatatype
 import pytest
@@ -49,7 +48,7 @@ def after_servers_start(ns3, templates):
         response = isctest.query.tcp(query, ns3.ip, attempts=1, timeout=2)
         rrset = response.get_rrset(
             response.answer,
-            dns.name.from_text(fqdn),
+            fqdn,
             dns.rdataclass.IN,
             dns.rdatatype.SOA,
         )

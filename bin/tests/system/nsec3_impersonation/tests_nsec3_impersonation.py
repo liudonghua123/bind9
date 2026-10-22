@@ -81,7 +81,7 @@ def check_dnskey_response(zone):
     assert (
         response.get_rrset(
             response.answer,
-            dns.name.from_text(zone),
+            zone,
             dns.rdataclass.IN,
             dns.rdatatype.DNSKEY,
         )
@@ -98,7 +98,7 @@ def check_ds_response(zone):
     assert (
         response.get_rrset(
             response.answer,
-            dns.name.from_text(zone),
+            zone,
             dns.rdataclass.IN,
             dns.rdatatype.DS,
         )

@@ -18,7 +18,6 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 import dns.dnssec
 import dns.flags
-import dns.name
 import dns.rdataclass
 import dns.rdatatype
 import pytest
@@ -84,21 +83,8 @@ def _query(server, qname, qtype):
     return isctest.query.tcp(query, server)
 
 
-def _rrset(response, section, owner, rdtype, covers=None):
-    if covers is None:
-        return response.get_rrset(
-            section,
-            dns.name.from_text(owner),
-            dns.rdataclass.IN,
-            rdtype,
-        )
-    return response.get_rrset(
-        section,
-        dns.name.from_text(owner),
-        dns.rdataclass.IN,
-        rdtype,
-        covers=covers,
-    )
+def _rrset(response, section, owner, rdtype, covers=dns.rdatatype.NONE):
+    return response.get_rrset(section, owner, dns.rdataclass.IN, rdtype, covers=covers)
 
 
 def _has_a(response, owner, address):

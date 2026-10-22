@@ -18,7 +18,6 @@ import time
 import dns.exception
 import dns.flags
 import dns.message
-import dns.name
 import dns.query
 import dns.rcode
 import dns.rdataclass
@@ -192,7 +191,7 @@ def get_soa_serial(server_ip, zone, timeout=10):
         )
         soa = res.get_rrset(
             res.answer,
-            dns.name.from_text(zone),
+            zone,
             dns.rdataclass.IN,
             dns.rdatatype.SOA,
         )

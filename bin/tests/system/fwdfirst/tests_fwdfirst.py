@@ -9,7 +9,6 @@
 # See the COPYRIGHT file distributed with this work for additional
 # information regarding copyright ownership.
 
-import dns.name
 import dns.rdataclass
 import dns.rdatatype
 import pytest
@@ -22,7 +21,7 @@ import isctest
 def _a_records(response, qname: str) -> set[str]:
     rrset = response.get_rrset(
         response.answer,
-        dns.name.from_text(qname),
+        qname,
         dns.rdataclass.IN,
         dns.rdatatype.A,
     )

@@ -12,7 +12,6 @@
 import os
 import time
 
-import dns.name
 import dns.rcode
 import dns.rdataclass
 import dns.rdatatype
@@ -332,7 +331,7 @@ def test_nsec3_ent(ns3, templates):
     match = "10.0.0.3"
     rrset = response.get_rrset(
         response.answer,
-        dns.name.from_text(f"c.{fqdn}"),
+        f"c.{fqdn}",
         dns.rdataclass.IN,
         dns.rdatatype.A,
     )
@@ -383,7 +382,7 @@ def test_nsec3_ent(ns3, templates):
     match = "10.0.0.4"
     rrset = response.get_rrset(
         response.answer,
-        dns.name.from_text(f"x.y.z.{fqdn}"),
+        f"x.y.z.{fqdn}",
         dns.rdataclass.IN,
         dns.rdatatype.A,
     )

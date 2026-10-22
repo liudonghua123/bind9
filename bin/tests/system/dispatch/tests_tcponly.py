@@ -13,7 +13,6 @@ from re import compile as Re
 from re import escape
 
 import dns.message
-import dns.name
 import dns.rdataclass
 import dns.rdatatype
 
@@ -37,7 +36,7 @@ def test_tcponly_fallback(ans4):
     isctest.check.noerror(res)
     rdataset = res.find_rrset(
         res.answer,
-        dns.name.from_text("foo.tcp-only."),
+        "foo.tcp-only.",
         dns.rdataclass.IN,
         dns.rdatatype.A,
     )

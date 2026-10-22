@@ -977,7 +977,7 @@ def test_kasp_uppercase(ns3):
 
     nsec = response.get_rrset(
         response.answer,
-        dns.name.from_text(fqdn),
+        fqdn,
         dns.rdataclass.IN,
         dns.rdatatype.NSEC,
     )

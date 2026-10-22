@@ -9,9 +9,7 @@
 # See the COPYRIGHT file distributed with this work for additional
 # information regarding copyright ownership.
 
-import dns.name
 import dns.rdataclass
-import dns.rdatatype
 import pytest
 
 import isctest
@@ -20,9 +18,9 @@ import isctest
 def _answer_rrset(response, owner, rdtype):
     rrset = response.get_rrset(
         response.answer,
-        dns.name.from_text(owner),
+        owner,
         dns.rdataclass.IN,
-        dns.rdatatype.from_text(rdtype),
+        rdtype,
     )
     assert rrset is not None, response
     return rrset

@@ -14,7 +14,7 @@ from re import compile as Re
 import shutil
 import time
 
-from dns import flags, name, rdataclass, rdatatype
+from dns import flags, rdataclass, rdatatype
 from dns.edns import EDECode
 
 import pytest
@@ -520,7 +520,7 @@ def test_auth_nsec3():
     # closest encloser (a.nsec3.example):
     rrset = res.get_rrset(
         res.authority,
-        name.from_text("6OVDUHTN094ML2PV8AN90U0DPU823GH2.nsec3.example."),
+        "6OVDUHTN094ML2PV8AN90U0DPU823GH2.nsec3.example.",
         rdataclass.IN,
         rdatatype.NSEC3,
     )
@@ -529,7 +529,7 @@ def test_auth_nsec3():
     # no QNAME (b.a.nsec3.example/DSPF4R9UKOEPJ9O34E1H4539LSOTL14E)
     rrset = res.get_rrset(
         res.authority,
-        name.from_text("BEJ5GMQA872JF4DAGQ0R3O5Q7A2O5S9L.nsec3.example."),
+        "BEJ5GMQA872JF4DAGQ0R3O5Q7A2O5S9L.nsec3.example.",
         rdataclass.IN,
         rdatatype.NSEC3,
     )
@@ -538,7 +538,7 @@ def test_auth_nsec3():
     # no WILDCARD (*.a.nsec3.example/TFGQ60S97BS31IT1EBEDO63ETM0T5JFA)
     rrset = res.get_rrset(
         res.authority,
-        name.from_text("R8EVDMNIGNOKME4LH2H90OSP2PRSNJ1Q.nsec3.example."),
+        "R8EVDMNIGNOKME4LH2H90OSP2PRSNJ1Q.nsec3.example.",
         rdataclass.IN,
         rdatatype.NSEC3,
     )
@@ -552,7 +552,7 @@ def test_auth_nsec3():
     # closest encloser (a.a.nsec3.example):
     rrset = res.get_rrset(
         res.authority,
-        name.from_text("NGCJFSOLJUUE27PFNQNJIME4TQ0OU2DH.nsec3.example."),
+        "NGCJFSOLJUUE27PFNQNJIME4TQ0OU2DH.nsec3.example.",
         rdataclass.IN,
         rdatatype.NSEC3,
     )
@@ -561,7 +561,7 @@ def test_auth_nsec3():
     # noqname (b.a.a.nsec3.example):
     rrset = res.get_rrset(
         res.authority,
-        name.from_text("R8EVDMNIGNOKME4LH2H90OSP2PRSNJ1Q.nsec3.example."),
+        "R8EVDMNIGNOKME4LH2H90OSP2PRSNJ1Q.nsec3.example.",
         rdataclass.IN,
         rdatatype.NSEC3,
     )
@@ -577,7 +577,7 @@ def test_auth_nsec3():
     # closest encloser (a.a.a.nsec3.example):
     rrset = res.get_rrset(
         res.authority,
-        name.from_text("H7RHPDCHSVVRAND332F878C8AB6IBJQV.nsec3.example."),
+        "H7RHPDCHSVVRAND332F878C8AB6IBJQV.nsec3.example.",
         rdataclass.IN,
         rdatatype.NSEC3,
     )
@@ -586,7 +586,7 @@ def test_auth_nsec3():
     # noqname (b.a.a.a.nsec3.example/18Q8D89RM8GGRSSOPFRB05QS6VEGB1P4)
     rrset = res.get_rrset(
         res.authority,
-        name.from_text("0T7VH688AEK0612T69V8692OCMJD50M4.nsec3.example."),
+        "0T7VH688AEK0612T69V8692OCMJD50M4.nsec3.example.",
         rdataclass.IN,
         rdatatype.NSEC3,
     )
@@ -595,7 +595,7 @@ def test_auth_nsec3():
     # no WILDCARD (*.a.a.a.nsec3.example/8113LDMSEFPUAG4VGFF1C8KLOUT4Q6PH)
     rrset = res.get_rrset(
         res.authority,
-        name.from_text("7AT0S0RIDCJRFF2M5H5AAV22CSFJBUL4.nsec3.example."),
+        "7AT0S0RIDCJRFF2M5H5AAV22CSFJBUL4.nsec3.example.",
         rdataclass.IN,
         rdatatype.NSEC3,
     )
@@ -1151,7 +1151,7 @@ def test_expired_signatures(ns4):
     res = isctest.query.tcp(msg, "10.53.0.3")
     rrsig = res.get_rrset(
         res.answer,
-        name.from_text("expired.example."),
+        "expired.example.",
         rdataclass.IN,
         rdatatype.RRSIG,
         rdatatype.SOA,

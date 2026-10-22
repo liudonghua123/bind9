@@ -17,7 +17,7 @@ import re
 import struct
 import time
 
-from dns import dnssec, name, rdataclass, rdatatype, update
+from dns import dnssec, rdataclass, rdatatype, update
 
 import pytest
 
@@ -459,10 +459,10 @@ def test_offline_ksk_signing(ns2, default_algorithm):
             assert res.answer, str(res)
             rrset = res.get_rrset(
                 res.answer,
-                name.from_text(f"{zone}."),
+                f"{zone}.",
                 rdataclass.IN,
                 rdatatype.RRSIG,
-                rdatatype.RdataType.make(qtype),
+                qtype,
             )
             assert rrset, f"expected RRSIG({qtype}) missing from ANSWER" + str(res)
             keys = {rr.key_tag for rr in rrset}

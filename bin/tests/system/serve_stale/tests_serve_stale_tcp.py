@@ -15,7 +15,6 @@ import time
 
 import dns.edns
 import dns.exception
-import dns.name
 import dns.rdataclass
 import dns.rdatatype
 import pytest
@@ -122,7 +121,7 @@ def test_authoritative_answer_after_reenable():
     isctest.check.noede(res)
     answer = res.find_rrset(
         res.answer,
-        dns.name.from_text("data.example."),
+        "data.example.",
         dns.rdataclass.IN,
         dns.rdatatype.TXT,
     )

@@ -87,7 +87,7 @@ def test_additional_from_catz_member_zone(ns2):
     isctest.check.noerror(res)
     address = res.get_rrset(
         res.additional,
-        dns.name.from_text("ns1.member."),
+        "ns1.member.",
         dns.rdataclass.IN,
         dns.rdatatype.A,
     )
@@ -105,7 +105,7 @@ def test_nxdomain_redirect_to_catz_member_zone(ns2):
     isctest.check.noerror(res)
     answer = res.get_rrset(
         res.answer,
-        dns.name.from_text("ns1."),
+        "ns1.",
         dns.rdataclass.IN,
         dns.rdatatype.A,
     )

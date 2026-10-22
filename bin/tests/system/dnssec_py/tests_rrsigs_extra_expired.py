@@ -13,7 +13,6 @@ from re import compile as Re
 
 import time
 
-import dns.name
 import dns.rdataclass
 import dns.rdatatype
 import dns.zone
@@ -74,7 +73,7 @@ def after_servers_start(ns2):
     res = isctest.query.tcp(msg, ns2.ip)
     rrsigs = res.get_rrset(
         res.answer,
-        dns.name.from_text("a.rrsigs-extra-expired."),
+        "a.rrsigs-extra-expired.",
         dns.rdataclass.IN,
         dns.rdatatype.RRSIG,
         dns.rdatatype.A,

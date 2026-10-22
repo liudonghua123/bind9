@@ -11,7 +11,6 @@
 
 from re import compile as Re
 
-import dns.name
 import dns.rdataclass
 import dns.rdatatype
 import dns.rrset
@@ -39,7 +38,7 @@ pytestmark = pytest.mark.extra_artifacts(
 def _rrset(response, section, owner, rdtype):
     return response.get_rrset(
         section,
-        dns.name.from_text(owner),
+        owner,
         dns.rdataclass.IN,
         rdtype,
     )

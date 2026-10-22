@@ -18,7 +18,6 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from dns.rdtypes.dnskeybase import Flag
 
 import dns.dnssec
-import dns.name
 import dns.rdataclass
 import dns.rdatatype
 import dns.zone
@@ -160,7 +159,7 @@ def test_multiple_rrsigs(ns2, ns9):
     res = isctest.query.tcp(msg, ns2.ip)
     rrsigs = res.get_rrset(
         res.answer,
-        dns.name.from_text("multiple-rrsigs.dnskey-malformed."),
+        "multiple-rrsigs.dnskey-malformed.",
         dns.rdataclass.IN,
         dns.rdatatype.RRSIG,
         dns.rdatatype.A,
