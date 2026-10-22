@@ -19,6 +19,7 @@
 #include <sys/un.h>
 
 #include <isc/hash.h>
+#include <isc/list.h>
 #include <isc/net.h>
 #include <isc/types.h>
 
@@ -47,6 +48,8 @@ struct isc_sockaddr {
 #define ISC_SOCKADDR_CMPSCOPEZERO         \
 	0x0008 /*%< when comparing scopes \
 		*   zero scopes always match */
+
+#define ISC_SOCKADDR_INIT { .link = ISC_LINK_INITIALIZER }
 
 bool
 isc_sockaddr_compare(const isc_sockaddr_t *a, const isc_sockaddr_t *b,

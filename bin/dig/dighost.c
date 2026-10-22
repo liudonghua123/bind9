@@ -945,7 +945,7 @@ parse_netprefix(isc_sockaddr_t **sap, const char *value) {
 	}
 
 	sa = isc_mem_get(isc_g_mctx, sizeof(*sa));
-	*sa = (isc_sockaddr_t){ 0 };
+	*sa = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 
 	if (strcmp(buf, "0") == 0) {
 		sa->type.sa.sa_family = AF_UNSPEC;
