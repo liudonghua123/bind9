@@ -12062,15 +12062,24 @@ named_server_freeze(named_server_t *server, bool freeze, isc_lex_t *lex,
 			      "it may still be re-loading.";
 			result = DNS_R_FROZEN;
 		}
-		if (result == ISC_R_SUCCESS) {
+		if (result == ISC_R_SUCCESS && dns_zone_update_busy(mayberaw)) {
+			/*
+			 * A batch of dynamic updates is being made
+			 * durable and will be committed once the loops
+			 * resume.  Freeze now so nothing follows it, and
+			 * let the writer dump the zone after it has
+			 * committed, so the file includes the batch.
+			 */
+			dns_zone_setupdatedisabled(mayberaw, freeze);
+			dns_zone_update_flushdeferred(mayberaw);
+		} else if (result == ISC_R_SUCCESS) {
 			result = dns_zone_flush(mayberaw);
 			if (result != ISC_R_SUCCESS) {
 				msg = "Flushing the zone updates to "
 				      "disk failed.";
+			} else {
+				dns_zone_setupdatedisabled(mayberaw, freeze);
 			}
-		}
-		if (result == ISC_R_SUCCESS) {
-			dns_zone_setupdatedisabled(mayberaw, freeze);
 		}
 	} else {
 		if (frozen) {

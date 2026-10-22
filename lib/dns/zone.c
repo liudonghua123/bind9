@@ -45,6 +45,7 @@
 #include <isc/timer.h>
 #include <isc/tls.h>
 #include <isc/util.h>
+#include <isc/work.h>
 
 #include <dns/acl.h>
 #include <dns/adb.h>
@@ -511,6 +512,9 @@ dns_zone_create(dns_zone_t **zonep, isc_mem_t *mctx, isc_tid_t tid) {
 		.signing = ISC_LIST_INITIALIZER,
 		.nsec3chain = ISC_LIST_INITIALIZER,
 		.maintenance_queue = ISC_LIST_INITIALIZER,
+		.update_queue = ISC_LIST_INITIALIZER,
+		.update_batch = ISC_LIST_INITIALIZER,
+		.update_names = ISC_LIST_INITIALIZER,
 		.forwards = ISC_LIST_INITIALIZER,
 		.statelink = ISC_LINK_INITIALIZER,
 	};
@@ -610,6 +614,12 @@ dns__zone_free(dns_zone_t *zone) {
 
 	zone_clear_inline_sync(zone);
 	INSIST(zone->iss == NULL);
+
+	INSIST(!atomic_load(&zone->update_busy));
+	INSIST(ISC_LIST_EMPTY(zone->update_queue));
+	INSIST(ISC_LIST_EMPTY(zone->update_batch));
+	INSIST(ISC_LIST_EMPTY(zone->update_names));
+	INSIST(zone->update_db == NULL);
 
 	if (zone->masterfile != NULL) {
 		isc_mem_free(zone->mctx, zone->masterfile);
@@ -3960,6 +3970,7 @@ zone_maintenance_request_pending(dns_zone_t *zone) {
 	REQUIRE(LOCKED_ZONE(zone));
 
 	return zone->iss == NULL && DNS_ZONE_FLAG(zone, DNS_ZONEFLG_LOADED) &&
+	       !atomic_load_acquire(&zone->update_busy) &&
 	       !ISC_LIST_EMPTY(zone->maintenance_queue);
 }
 
@@ -9869,11 +9880,28 @@ typedef enum inline_sync_action {
  * Inline-signing secure zones pull raw-zone changes during maintenance.
  * Raw-zone updates queue immediate secure maintenance.
  */
+/*
+ * True while the raw half of an inline-signed pair is making a batch of
+ * dynamic updates durable.  Syncing the secure zone reads and rewrites
+ * the raw zone's journal, so it must wait until that batch has landed.
+ */
+static bool
+zone_raw_update_busy(dns_zone_t *zone) {
+	REQUIRE(LOCKED_ZONE(zone));
+
+	return zone->raw != NULL &&
+	       atomic_load_acquire(&zone->raw->update_busy);
+}
+
 static inline_sync_action_t
 zone_inline_sync_action(dns_zone_t *zone) {
 	REQUIRE(LOCKED_ZONE(zone));
 
 	if (!dns__zone_inline_secure(zone)) {
+		return inline_sync_none;
+	}
+
+	if (zone_raw_update_busy(zone)) {
 		return inline_sync_none;
 	}
 
@@ -9918,14 +9946,85 @@ zone_inline_sync_pending(dns_zone_t *zone) {
 		zone->inline_sync_phase == inline_sync_full);
 }
 
+/*
+ * Run one step of the secure zone's sync from its raw twin, if one is
+ * due: a bootstrap, the start of an incremental sync, or the continuation
+ * of a parked one.  Called from zone maintenance, and by the raw zone's
+ * update writer between batches (see update_idle()).
+ */
+static void
+zone_inline_sync_step(dns_zone_t *zone) {
+	inline_sync_action_t action;
+
+	LOCK_ZONE(zone);
+	action = zone_inline_sync_action(zone);
+	UNLOCK_ZONE(zone);
+
+	switch (action) {
+	case inline_sync_bootstrap:
+		zone_clear_inline_sync(zone);
+		inline_secure_bootstrap(zone);
+		break;
+	case inline_sync_incremental_start:
+		inline_sync_run(zone);
+		break;
+	case inline_sync_incremental_continue:
+		inline_sync_resume(zone);
+		break;
+	case inline_sync_none:
+		break;
+	}
+}
+
+/*
+ * The maintenance that opens a write version of the zone database: key
+ * maintenance, then whichever of the NSEC3 chain, signing and re-signing
+ * work is due.  One quantum of it; the work reschedules itself.
+ */
+static void
+zone_dnssec_maintenance(dns_zone_t *zone, isc_time_t now) {
+	bool sign = false, resign = false, chain = false, rekey = false;
+
+	switch (zone->type) {
+	case dns_zone_primary:
+	case dns_zone_redirect:
+	case dns_zone_secondary:
+		LOCK_ZONE(zone);
+		sign = time_greater_equal(now, zone->signingtime);
+		resign = time_greater_equal(now, zone->resigntime);
+		chain = time_greater_equal(now, zone->nsec3chaintime);
+		rekey = zone->type == dns_zone_primary &&
+			time_greater_equal(now, zone->refreshkeytime);
+		UNLOCK_ZONE(zone);
+		break;
+
+	default:
+		return;
+	}
+
+	if (rekey) {
+		zone_rekey(zone);
+	}
+
+	/*
+	 * Do the DNSSEC work that was due before key maintenance.
+	 */
+	if (chain) {
+		zone_nsec3chain(zone);
+	} else if (sign) {
+		zone_sign(zone);
+	} else if (resign) {
+		zone_resigninc(zone);
+	}
+}
+
 static void
 zone_maintenance(dns_zone_t *zone) {
 	isc_time_t now;
 	isc_result_t result;
 	bool load_pending, exiting, dumping, viewok = false, notify;
-	bool refreshkeys, rekey;
-	bool sign = false, resign = false, chain = false, warn_expire = false;
-	inline_sync_action_t inline_sync = inline_sync_none;
+	bool refreshkeys, update_busy;
+	bool warn_expire = false;
 
 	REQUIRE(DNS_ZONE_VALID(zone));
 	ENTER;
@@ -9953,6 +10052,14 @@ zone_maintenance(dns_zone_t *zone) {
 	}
 
 	now = isc_time_now();
+
+	/*
+	 * While a batch of dynamic updates is being made durable the
+	 * writer holds the database's write version, so everything below
+	 * that would open one is skipped; the writer re-arms the timer
+	 * when it goes idle.
+	 */
+	update_busy = atomic_load_acquire(&zone->update_busy);
 
 	/*
 	 * Expire check.
@@ -10081,30 +10188,15 @@ zone_maintenance(dns_zone_t *zone) {
 		break;
 	}
 
-	LOCK_ZONE(zone);
-	inline_sync = zone_inline_sync_action(zone);
-	UNLOCK_ZONE(zone);
-
-	switch (inline_sync) {
-	case inline_sync_bootstrap:
-		zone_clear_inline_sync(zone);
-		inline_secure_bootstrap(zone);
-		break;
-	case inline_sync_incremental_start:
-		inline_sync_run(zone);
-		break;
-	case inline_sync_incremental_continue:
-		inline_sync_resume(zone);
-		break;
-	case inline_sync_none:
-		break;
-	}
+	zone_inline_sync_step(zone);
 
 	/*
 	 * Apply one queued DB mutation before snapshotting DNSSEC maintenance
 	 * timers, so chain/sign work observes the resulting zone state.
 	 */
-	zone_process_maintenance_request(zone);
+	if (!update_busy) {
+		zone_process_maintenance_request(zone);
+	}
 
 	LOCK_ZONE(zone);
 	if (zone_inline_sync_pending(zone)) {
@@ -10114,27 +10206,10 @@ zone_maintenance(dns_zone_t *zone) {
 	}
 	UNLOCK_ZONE(zone);
 
-	switch (zone->type) {
-	case dns_zone_primary:
-	case dns_zone_redirect:
-	case dns_zone_secondary:
-		LOCK_ZONE(zone);
-		sign = time_greater_equal(now, zone->signingtime);
-		resign = time_greater_equal(now, zone->resigntime);
-		chain = time_greater_equal(now, zone->nsec3chaintime);
-		warn_expire = time_greater_equal(now, zone->keywarntime);
-		UNLOCK_ZONE(zone);
-		break;
-
-	default:
-		break;
-	}
-
 	/*
 	 * Do we need to refresh keys?
 	 */
-	switch (zone->type) {
-	case dns_zone_key:
+	if (zone->type == dns_zone_key) {
 		LOCK_ZONE(zone);
 		refreshkeys = isc_time_compare(&now, &zone->refreshkeytime) >=
 				      0 &&
@@ -10144,16 +10219,15 @@ zone_maintenance(dns_zone_t *zone) {
 		if (refreshkeys) {
 			zone_refreshkeys(zone);
 		}
-		break;
-	case dns_zone_primary:
-		LOCK_ZONE(zone);
-		rekey = time_greater_equal(now, zone->refreshkeytime);
-		UNLOCK_ZONE(zone);
-		if (rekey) {
-			zone_rekey(zone);
-		}
-	default:
-		break;
+	}
+
+	/*
+	 * Key maintenance and DNSSEC work open a write version, so they
+	 * wait while a batch of updates is in flight; the update writer
+	 * runs them between batches (see update_idle()).
+	 */
+	if (!update_busy) {
+		zone_dnssec_maintenance(zone, now);
 	}
 
 	switch (zone->type) {
@@ -10161,19 +10235,11 @@ zone_maintenance(dns_zone_t *zone) {
 	case dns_zone_redirect:
 	case dns_zone_secondary:
 		/*
-		 * Do the DNSSEC work that was due before key maintenance.
-		 */
-		if (chain) {
-			zone_nsec3chain(zone);
-		} else if (sign) {
-			zone_sign(zone);
-		} else if (resign) {
-			zone_resigninc(zone);
-		}
-
-		/*
 		 * Do we need to issue a key expiry warning?
 		 */
+		LOCK_ZONE(zone);
+		warn_expire = time_greater_equal(now, zone->keywarntime);
+		UNLOCK_ZONE(zone);
 		if (warn_expire) {
 			set_key_expiry_warning(zone, zone->key_expiry,
 					       isc_time_seconds(&now));
@@ -10186,6 +10252,542 @@ zone_maintenance(dns_zone_t *zone) {
 	LOCK_ZONE(zone);
 	dns__zone_settimer(zone, now);
 	UNLOCK_ZONE(zone);
+}
+
+/***
+ *** Batched dynamic updates.
+ ***
+ *** See dns_zone_update_enqueue() in zone.h for the contract.  All of
+ *** this runs on the zone loop except update_batch_flush(), which runs
+ *** on the loop's slow worker lane and touches only the serialized
+ *** diffs and the journal file.
+ ***/
+
+#define DNS_ZONEUPDATE_MAGIC	ISC_MAGIC('Z', 'U', 'p', 'd')
+#define DNS_ZONEUPDATE_VALID(u) ISC_MAGIC_VALID(u, DNS_ZONEUPDATE_MAGIC)
+
+/*%
+ * Upper bound on the number of updates applied into one database version
+ * before it is made durable.  It bounds how long the version stays open
+ * and the response latency of the first update in a batch; the queue
+ * depth itself is bounded by the server's update quota.
+ */
+#define ZONE_UPDATE_BATCH_MAX 64
+
+struct zone_updatename {
+	dns_fixedname_t fname;
+	ISC_LINK(struct zone_updatename) link;
+};
+
+typedef struct zone_updatename zone_updatename_t;
+
+static void
+update_batch_start(dns_zone_t *zone);
+
+void
+dns_zoneupdate_init(dns_zoneupdate_t *update, isc_mem_t *mctx,
+		    dns_zoneupdate_apply_t apply, dns_zoneupdate_done_t done,
+		    void *arg) {
+	REQUIRE(update != NULL);
+	REQUIRE(apply != NULL);
+	REQUIRE(done != NULL);
+
+	*update = (dns_zoneupdate_t){
+		.apply = apply,
+		.done = done,
+		.arg = arg,
+		.link = ISC_LINK_INITIALIZER,
+		.magic = DNS_ZONEUPDATE_MAGIC,
+	};
+	dns_diff_init(mctx, &update->diff);
+}
+
+bool
+dns_zone_update_busy(dns_zone_t *zone) {
+	REQUIRE(DNS_ZONE_VALID(zone));
+
+	return atomic_load_acquire(&zone->update_busy);
+}
+
+void
+dns_zone_update_flushdeferred(dns_zone_t *zone) {
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(atomic_load_acquire(&zone->update_busy));
+
+	LOCK_ZONE(zone);
+	zone->update_flushpending = true;
+	UNLOCK_ZONE(zone);
+}
+
+static void
+update_names_clear(dns_zone_t *zone) {
+	ISC_LIST_FOREACH(zone->update_names, un, link) {
+		ISC_LIST_UNLINK(zone->update_names, un, link);
+		isc_mem_put(zone->mctx, un, sizeof(*un));
+	}
+}
+
+bool
+dns_zone_update_nameinbatch(dns_zone_t *zone, const dns_name_t *name) {
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(zone->loop != NULL && zone->loop == isc_loop());
+
+	ISC_LIST_FOREACH(zone->update_names, un, link) {
+		if (dns_name_equal(dns_fixedname_name(&un->fname), name)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void
+dns_zone_update_claimname(dns_zone_t *zone, const dns_name_t *name) {
+	zone_updatename_t *un = NULL;
+
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(zone->loop != NULL && zone->loop == isc_loop());
+
+	un = isc_mem_get(zone->mctx, sizeof(*un));
+	*un = (zone_updatename_t){ .link = ISC_LINK_INITIALIZER };
+	dns_name_copy(name, dns_fixedname_initname(&un->fname));
+	ISC_LIST_APPEND(zone->update_names, un, link);
+}
+
+/*
+ * Report the outcome of one update and hand it back to its owner.
+ */
+static void
+update_finish(dns_zoneupdate_t *update, isc_result_t result) {
+	dns_zoneupdate_done_t done = update->done;
+
+	INSIST(!ISC_LINK_LINKED(update, link));
+
+	dns_diff_clear(&update->diff);
+	update->dirty = false;
+	update->magic = 0;
+	done(update, result);
+}
+
+static void
+update_queue_fail(dns_zone_t *zone, isc_result_t result) {
+	ISC_LIST_FOREACH(zone->update_queue, update, link) {
+		ISC_LIST_UNLINK(zone->update_queue, update, link);
+		update_finish(update, result);
+	}
+}
+
+/*
+ * Worker thread: write every transaction of the batch to the journal and
+ * make them durable with a single sync.
+ */
+static isc_result_t
+update_batch_flush(void *arg) {
+	dns_zone_t *zone = arg;
+	dns_journal_t *journal = NULL;
+	isc_result_t result;
+
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(zone->update_journal != NULL);
+
+	result = dns_journal_open(zone->mctx, zone->update_journal,
+				  DNS_JOURNAL_CREATE, &journal);
+	if (result != ISC_R_SUCCESS) {
+		dns_zone_log(zone, ISC_LOG_ERROR,
+			     "dynamic update: journal open failed: %s",
+			     isc_result_totext(result));
+		return result;
+	}
+
+	ISC_LIST_FOREACH(zone->update_batch, update, link) {
+		result = dns_journal_write_transaction_nosync(journal,
+							      &update->diff);
+		if (result != ISC_R_SUCCESS) {
+			dns_zone_log(zone, ISC_LOG_ERROR,
+				     "dynamic update: journal write failed: %s",
+				     isc_result_totext(result));
+			goto cleanup;
+		}
+	}
+
+	result = dns_journal_sync(journal);
+	if (result != ISC_R_SUCCESS) {
+		dns_zone_log(zone, ISC_LOG_ERROR,
+			     "dynamic update: journal sync failed: %s",
+			     isc_result_totext(result));
+	}
+
+cleanup:
+	dns_journal_destroy(&journal);
+	return result;
+}
+
+/*
+ * Journal compaction that dump_done() deferred because a batch was in
+ * flight (the same way it is deferred during an incoming transfer).
+ */
+static void
+update_compact_deferred(dns_zone_t *zone) {
+	dns_zone_t *secure = NULL;
+	dns_db_t *db = NULL;
+	isc_result_t result;
+
+	if (!DNS_ZONE_FLAG(zone, DNS_ZONEFLG_NEEDCOMPACT)) {
+		return;
+	}
+
+	/*
+	 * Handle lock order inversion.
+	 */
+again:
+	LOCK_ZONE(zone);
+	if (dns__zone_inline_raw(zone)) {
+		secure = zone->secure;
+		INSIST(secure != zone);
+		TRYLOCK_ZONE(result, secure);
+		if (result != ISC_R_SUCCESS) {
+			UNLOCK_ZONE(zone);
+			secure = NULL;
+			isc_thread_yield();
+			goto again;
+		}
+	}
+	if (DNS_ZONE_FLAG(zone, DNS_ZONEFLG_NEEDCOMPACT) && zone->xfr == NULL &&
+	    dns_zone_getdb(zone, &db) == ISC_R_SUCCESS)
+	{
+		zone_journal_compact(zone, db, zone->compact_serial);
+		dns_db_detach(&db);
+		DNS_ZONE_CLRFLAG(zone, DNS_ZONEFLG_NEEDCOMPACT);
+	}
+	if (secure != NULL) {
+		UNLOCK_ZONE(secure);
+	}
+	UNLOCK_ZONE(zone);
+}
+
+/*
+ * The writer went idle: run what was deferred while it was busy.
+ */
+static void
+update_idle(dns_zone_t *zone) {
+	isc_time_t now = isc_time_now();
+	dns_zone_t *secure = NULL;
+	bool flush;
+
+	bool maintain;
+
+	update_compact_deferred(zone);
+
+	LOCK_ZONE(zone);
+	flush = zone->update_flushpending;
+	zone->update_flushpending = false;
+	maintain = !DNS_ZONE_FLAG(zone, DNS_ZONEFLG_EXITING) &&
+		   !DNS_ZONE_FLAG(zone, DNS_ZONEFLG_LOADPENDING) &&
+		   zone->view != NULL && !zone_inline_sync_pending(zone);
+	UNLOCK_ZONE(zone);
+
+	if (maintain) {
+		/*
+		 * The maintenance that zone_maintenance() skipped while the
+		 * batch was in flight.  Under steady load the timer would
+		 * never find the writer idle, so run one quantum of it here,
+		 * before the next batch starts.
+		 */
+		zone_process_maintenance_request(zone);
+		zone_dnssec_maintenance(zone, now);
+	}
+
+	LOCK_ZONE(zone);
+	dns__zone_settimer(zone, now);
+	UNLOCK_ZONE(zone);
+
+	/*
+	 * Handle lock order inversion (zone, then secure).
+	 */
+again:
+	LOCK_ZONE(zone);
+	if (dns__zone_inline_raw(zone)) {
+		isc_result_t result;
+
+		INSIST(zone->secure != zone);
+		TRYLOCK_ZONE(result, zone->secure);
+		if (result != ISC_R_SUCCESS) {
+			UNLOCK_ZONE(zone);
+			isc_thread_yield();
+			goto again;
+		}
+		if (!DNS_ZONE_FLAG(zone->secure, DNS_ZONEFLG_EXITING)) {
+			zone_iattach(zone->secure, &secure);
+		}
+		UNLOCK_ZONE(zone->secure);
+	}
+	UNLOCK_ZONE(zone);
+
+	if (secure != NULL) {
+		/*
+		 * The secure twin's sync reads and rewrites our journal,
+		 * so it could not run while the batch was in flight, and
+		 * under steady load the writer is busy again before the
+		 * secure zone's timer gets to it.  Give it one step now,
+		 * before the next batch starts.
+		 */
+		zone_inline_sync_step(secure);
+		dns__zone_settimer(secure, now);
+		dns_zone_idetach(&secure);
+	}
+
+	if (flush) {
+		/*
+		 * 'rndc freeze' arrived while the batch was in flight; the
+		 * zone is frozen already, dump it now that the batch is in.
+		 */
+		isc_result_t result = dns_zone_flush(zone);
+		if (result != ISC_R_SUCCESS) {
+			dns_zone_log(
+				zone, ISC_LOG_ERROR,
+				"flushing the zone after freeze failed: %s",
+				isc_result_totext(result));
+		}
+	}
+}
+
+/*
+ * Loop thread: the batch is durable (or the journal write failed).
+ * Commit or roll back the version, then report to every member.
+ */
+static void
+update_batch_commit(dns_zone_t *zone, isc_result_t result) {
+	dns_db_t *db = zone->update_db;
+	dns_dbversion_t *ver = zone->update_ver;
+	unsigned int n = zone->update_nbatch;
+
+	INSIST(db != NULL && ver != NULL && n > 0);
+
+	zone->update_db = NULL;
+	zone->update_ver = NULL;
+	zone->update_nbatch = 0;
+	if (zone->update_journal != NULL) {
+		isc_mem_free(zone->mctx, zone->update_journal);
+	}
+
+	if (result == ISC_R_SUCCESS) {
+		isc_time_t now = isc_time_now();
+
+		/*
+		 * The journal is on stable storage: the changes may now
+		 * become visible to queries and be acknowledged.
+		 */
+		dns_db_closeversion(db, &ver, true);
+		dns_zone_markdirty(zone);
+		dns_zone_notify(zone, false);
+
+		zone_debuglog(zone, __func__, 3,
+			      "committed %u dynamic update%s in %" PRIu64 " us",
+			      n, n == 1 ? "" : "s",
+			      isc_time_microdiff(&now, &zone->update_start));
+	} else {
+		dns_db_closeversion(db, &ver, false);
+		dns_zone_log(zone, ISC_LOG_ERROR,
+			     "dynamic update: %u update%s rolled back: %s", n,
+			     n == 1 ? "" : "s", isc_result_totext(result));
+	}
+	dns_db_detach(&db);
+
+	ISC_LIST_FOREACH(zone->update_batch, update, link) {
+		ISC_LIST_UNLINK(zone->update_batch, update, link);
+		update_finish(update, result);
+	}
+}
+
+static void
+update_batch_flushdone(void *arg, isc_result_t result) {
+	dns_zone_t *zone = arg;
+	bool free_needed;
+
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(zone->loop == isc_loop());
+
+	update_batch_commit(zone, result);
+	atomic_store_release(&zone->update_busy, false);
+	update_idle(zone);
+	update_batch_start(zone);
+
+	LOCK_ZONE(zone);
+	isc_refcount_decrement(&zone->irefs);
+	free_needed = dns__zone_free_check(zone);
+	UNLOCK_ZONE(zone);
+	if (free_needed) {
+		dns__zone_free(zone);
+	}
+}
+
+/*
+ * Roll a batch back after one of its members failed with the version
+ * already modified: the failed update and every member applied before it
+ * go back to the head of the queue, in order, to be retried one at a time
+ * so that only the failing update fails.
+ */
+static void
+update_batch_rollback(dns_zone_t *zone, dns_db_t **dbp, dns_dbversion_t **verp,
+		      dns_zoneupdate_t *failed, unsigned int n,
+		      isc_result_t result) {
+	dns_db_closeversion(*dbp, verp, false);
+	dns_db_detach(dbp);
+
+	if (n == 0) {
+		/*
+		 * It was alone in the batch already: it just fails.
+		 */
+		update_finish(failed, result);
+		return;
+	}
+
+	dns_zone_log(zone, ISC_LOG_DEBUG(1),
+		     "dynamic update: batch of %u rolled back (%s); "
+		     "retrying one at a time",
+		     n + 1, isc_result_totext(result));
+
+	dns_diff_clear(&failed->diff);
+	failed->dirty = false;
+	ISC_LIST_PREPEND(zone->update_queue, failed, link);
+
+	ISC_LIST_FOREACH(zone->update_batch, update, link) {
+		dns_diff_clear(&update->diff);
+		update->dirty = false;
+	}
+	ISC_LIST_PREPENDLIST(zone->update_queue, zone->update_batch, link);
+	zone->update_serial = n + 1;
+}
+
+/*
+ * Loop thread: form a batch from the queue, apply it into one new
+ * version, and hand it to the worker to be made durable.  Loops until the
+ * queue is empty or a batch is in flight.
+ */
+static void
+update_batch_start(dns_zone_t *zone) {
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(zone->loop != NULL && zone->loop == isc_loop());
+
+	while (!ISC_LIST_EMPTY(zone->update_queue)) {
+		dns_db_t *db = NULL;
+		dns_dbversion_t *ver = NULL;
+		dns_zoneupdate_t *update = NULL;
+		isc_result_t result;
+		unsigned int max = ZONE_UPDATE_BATCH_MAX, n = 0;
+		bool rolledback = false;
+
+		INSIST(!atomic_load(&zone->update_busy));
+		INSIST(ISC_LIST_EMPTY(zone->update_batch));
+		INSIST(ISC_LIST_EMPTY(zone->update_names));
+
+		if (zone->update_serial > 0) {
+			max = 1;
+			zone->update_serial--;
+		}
+
+		result = dns_zone_getdb(zone, &db);
+		if (result == ISC_R_SUCCESS) {
+			result = dns_db_newversion(db, &ver);
+		}
+		if (result != ISC_R_SUCCESS) {
+			dns_zone_log(zone, ISC_LOG_ERROR,
+				     "dynamic update: cannot open a new "
+				     "database version: %s",
+				     isc_result_totext(result));
+			if (db != NULL) {
+				dns_db_detach(&db);
+			}
+			update_queue_fail(zone, result);
+			return;
+		}
+
+		while (n < max &&
+		       (update = ISC_LIST_HEAD(zone->update_queue)) != NULL)
+		{
+			ISC_LIST_UNLINK(zone->update_queue, update, link);
+
+			result = update->apply(update, db, ver);
+
+			if (result == DNS_R_WAIT) {
+				/*
+				 * Conflicts with an earlier member: it
+				 * opens the next batch instead.
+				 */
+				INSIST(!ISC_LIST_EMPTY(zone->update_names));
+				ISC_LIST_PREPEND(zone->update_queue, update,
+						 link);
+				break;
+			}
+			if (result != ISC_R_SUCCESS && update->dirty) {
+				update_batch_rollback(zone, &db, &ver, update,
+						      n, result);
+				rolledback = true;
+				break;
+			}
+			if (result != ISC_R_SUCCESS) {
+				update_finish(update, result);
+				continue;
+			}
+			if (ISC_LIST_EMPTY(update->diff.tuples)) {
+				/* Nothing changed: nothing to journal. */
+				update_finish(update, ISC_R_SUCCESS);
+				continue;
+			}
+			ISC_LIST_APPEND(zone->update_batch, update, link);
+			n++;
+		}
+		update_names_clear(zone);
+
+		if (rolledback) {
+			continue;
+		}
+		if (n == 0) {
+			dns_db_closeversion(db, &ver, false);
+			dns_db_detach(&db);
+			continue;
+		}
+
+		zone->update_db = db;
+		zone->update_ver = ver;
+		zone->update_nbatch = n;
+		zone->update_start = isc_time_now();
+		LOCK_ZONE(zone);
+		if (zone->journal != NULL) {
+			zone->update_journal = isc_mem_strdup(zone->mctx,
+							      zone->journal);
+		}
+		UNLOCK_ZONE(zone);
+
+		if (zone->update_journal == NULL) {
+			/* Nothing to make durable. */
+			update_batch_commit(zone, ISC_R_SUCCESS);
+			continue;
+		}
+
+		/*
+		 * Hand the batch to the worker; nothing else may open a
+		 * write version or rewrite the journal until it is back.
+		 */
+		atomic_store_release(&zone->update_busy, true);
+		isc_refcount_increment0(&zone->irefs);
+		isc_work_enqueue(zone->loop, ISC_WORKLANE_SLOW,
+				 update_batch_flush, update_batch_flushdone,
+				 zone);
+		return;
+	}
+}
+
+void
+dns_zone_update_enqueue(dns_zone_t *zone, dns_zoneupdate_t *update) {
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(DNS_ZONEUPDATE_VALID(update));
+	REQUIRE(!ISC_LINK_LINKED(update, link));
+	REQUIRE(zone->loop != NULL && zone->loop == isc_loop());
+
+	ISC_LIST_APPEND(zone->update_queue, update, link);
+	if (!atomic_load(&zone->update_busy)) {
+		update_batch_start(zone);
+	}
 }
 
 void
@@ -10623,13 +11225,20 @@ dump_done(void *arg, isc_result_t result) {
 			}
 			ZONEDB_UNLOCK(&secure->dblock, isc_rwlocktype_read);
 		}
-		if (zone->xfr == NULL) {
+		if (zone->xfr == NULL &&
+		    !atomic_load_acquire(&zone->update_busy))
+		{
 			dns_db_t *zdb = NULL;
 			if (dns_zone_getdb(zone, &zdb) == ISC_R_SUCCESS) {
 				zone_journal_compact(zone, zdb, serial);
 				dns_db_detach(&zdb);
 			}
 		} else {
+			/*
+			 * Compacting renames the journal; defer it until
+			 * the transfer or the update batch using the
+			 * journal has finished.
+			 */
 			compact = true;
 			zone->compact_serial = serial;
 		}
@@ -13292,18 +13901,33 @@ zone__settimer(void *arg) {
 		if (zone->type == dns_zone_redirect) {
 			break;
 		}
-		if (!DNS_ZONE_FLAG(zone, DNS_ZONEFLG_REFRESHING)) {
-			next = time_min(next, zone->refreshkeytime);
-		}
-		next = time_min(next, zone->resigntime);
 		next = time_min(next, zone->keywarntime);
-		next = time_min(next, zone->signingtime);
-		if (zone_inline_sync_pending(zone)) {
+		/*
+		 * A pending inline sync waits while the raw zone's update
+		 * writer is busy; that writer re-arms this timer on idle.
+		 */
+		if (zone_inline_sync_pending(zone) &&
+		    !zone_raw_update_busy(zone))
+		{
 			next = time_min(next, now);
 		}
 		if (zone_maintenance_request_pending(zone)) {
 			next = time_min(next, now);
 		}
+		/*
+		 * DNSSEC maintenance is skipped by zone_maintenance() while
+		 * a batch of dynamic updates is being made durable; the
+		 * writer re-arms the timer when it goes idle, so do not
+		 * schedule (and spin on) that work until then.
+		 */
+		if (atomic_load_acquire(&zone->update_busy)) {
+			break;
+		}
+		if (!DNS_ZONE_FLAG(zone, DNS_ZONEFLG_REFRESHING)) {
+			next = time_min(next, zone->refreshkeytime);
+		}
+		next = time_min(next, zone->resigntime);
+		next = time_min(next, zone->signingtime);
 		next = time_min(next, zone->nsec3chaintime);
 		break;
 

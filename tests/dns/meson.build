@@ -27,6 +27,7 @@ dns_tests = [
     'dsdigest',
     'dst',
     'ede',
+    'journal',
     'keymgr',
     'keytable',
     'master',

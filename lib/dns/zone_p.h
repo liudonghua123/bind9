@@ -27,6 +27,7 @@
 #include <dns/notify.h>
 #include <dns/remote.h>
 #include <dns/update.h>
+#include <dns/zone.h>
 #include <dns/zoneaddr.h>
 #include <dns/zonefetch.h>
 
@@ -671,6 +672,24 @@ struct dns_zone {
 	 */
 	inline_sync_phase_t inline_sync_phase;
 	zone_inline_sync_t *iss;
+
+	/*%
+	 * Batched dynamic update writer (see dns_zone_update_enqueue()).
+	 * The lists, the open version and the batch bookkeeping are owned
+	 * by the zone loop; 'update_busy' is atomic because it is also read
+	 * by other threads while the loop manager is paused.
+	 */
+	dns_zoneupdatelist_t update_queue;
+	dns_zoneupdatelist_t update_batch;
+	ISC_LIST(struct zone_updatename) update_names;
+	dns_db_t *update_db;
+	dns_dbversion_t *update_ver;
+	char *update_journal;
+	isc_time_t update_start;
+	unsigned int update_nbatch;
+	unsigned int update_serial;
+	atomic_bool update_busy;
+	bool update_flushpending;
 
 	isc_stats_t *gluecachestats;
 
