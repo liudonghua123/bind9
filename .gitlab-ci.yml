@@ -1171,7 +1171,7 @@ unit:gcc:alpine3.24:amd64:
 
 gcc:alpine3.24:awslc:amd64:
   variables:
-    EXTRA_SETUP_FILES: "--native-file ci/alpine.ini"
+    EXTRA_SETUP_FILES: "--native-file ci/alpine.ini --native-file ci/awslc.ini"
   <<: *awslc_alpine_3_24_amd64_image
   <<: *build_job
 
