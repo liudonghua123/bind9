@@ -1737,14 +1737,15 @@ recv_stop_sending_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 	isc_quic_conn_t *conn = user_data;
 	isc_mem_t *mctx = conn->mem.user_data;
 
-	ISC_LIST_UNLINK(conn->streams, stream, link);
+	/*
+	 * `STOP_SENDING` does not close the stream yet but no data will be
+	 * acked from now on.
+	 */
 	ISC_LIST_FOREACH(stream->ack_data, data, link) {
 		ISC_LIST_DEQUEUE(stream->ack_data, data, link);
 		isc_mem_put(mctx, data,
 			    STRUCT_FLEX_SIZE(data, bytes, data->length));
 	}
-
-	isc_mem_put(mctx, stream, sizeof(*stream));
 
 	return 0;
 }
