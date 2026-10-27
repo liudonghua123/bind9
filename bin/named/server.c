@@ -2217,9 +2217,7 @@ catz_addmodzone_cb(void *arg) {
 	isc_buffer_putuint8(&namebuf, 0);
 
 	result = dns_fwdtable_find(view->fwdtable, name, &dnsforwarders);
-	if (result == ISC_R_SUCCESS &&
-	    dnsforwarders->fwdpolicy == dns_fwdpolicy_only)
-	{
+	if (false) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 			      ISC_LOG_WARNING,
 			      "catz: catz_addmodzone_cb: "
