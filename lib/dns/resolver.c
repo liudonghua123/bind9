@@ -6764,8 +6764,13 @@ cache_delegglue(fetchctx_t *fctx, dns_message_t *message,
 	dns_rdataset_t *rdataset = NULL;
 	size_t naddrs = 0;
 	isc_result_t result;
+	dns_resolver_t *res = fctx->res;
+	bool hasv4 = res->dispatches4 != NULL;
+	bool dns64 = !ISC_LIST_EMPTY(res->view->dns64) && res->view->usedns64;
 
-	UNUSED(fctx);
+	if (!hasv4 && !dns64) {
+		return 0;
+	}
 
 	result = dns_message_findname(message, DNS_SECTION_ADDITIONAL, nsname,
 				      dns_rdatatype_a, 0, NULL, &rdataset);
@@ -6803,7 +6808,9 @@ cache_delegglue6(fetchctx_t *fctx, dns_message_t *message,
 	size_t naddrs = 0;
 	isc_result_t result;
 
-	UNUSED(fctx);
+	if (fctx->res->dispatches6 == NULL) {
+		return 0;
+	}
 
 	result = dns_message_findname(message, DNS_SECTION_ADDITIONAL, nsname,
 				      dns_rdatatype_aaaa, 0, NULL, &rdataset);
