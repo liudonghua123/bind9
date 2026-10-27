@@ -1069,8 +1069,8 @@ query_validateacls(ns_client_t *client, const dns_name_t *name,
 			queryonacl = client->inner.view->queryonacl;
 		}
 
-		result = ns_client_checkaclsilent(
-			client, &client->inner.destaddr, queryonacl, true);
+		result = ns_client_checkaclsilent(client, NULL, queryonacl,
+						  true);
 		if (result != ISC_R_SUCCESS) {
 			dns_ede_add(&client->edectx, DNS_EDE_PROHIBITED, NULL);
 		}
