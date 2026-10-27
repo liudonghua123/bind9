@@ -1773,9 +1773,7 @@ query_additional_cb(void *arg, const dns_name_t *name, dns_rdatatype_t qtype,
 	 * If we want only minimal responses and are here, then it must
 	 * be for glue.
 	 */
-	if (qctx->view->minimalresponses == dns_minimal_yes &&
-	    client->query.qtype != dns_rdatatype_ns)
-	{
+	if (qctx->view->minimalresponses == dns_minimal_yes) {
 		goto try_glue;
 	}
 
@@ -7833,7 +7831,6 @@ query_respond(query_ctx_t *qctx) {
 		 */
 		if (dns_name_isroot(dns_name(qctx->client->query.qname))) {
 			qctx->client->query.noadditional = false;
-			dns_db_attach(qctx->db, &qctx->client->query.gluedb);
 		}
 	}
 
@@ -11441,12 +11438,6 @@ ns_query_start(ns_client_t *client, isc_nmhandle_t *handle) {
 	if (dns_rdatatype_iskeymaterial(qtype) || qtype == dns_rdatatype_ds) {
 		client->query.noauthority = true;
 		client->query.noadditional = true;
-	} else if (qtype == dns_rdatatype_ns) {
-		/*
-		 * Always turn on additional records for NS queries.
-		 */
-		client->query.noauthority = false;
-		client->query.noadditional = false;
 	}
 
 	/*
