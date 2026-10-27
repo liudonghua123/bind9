@@ -7833,7 +7833,6 @@ query_respond(query_ctx_t *qctx) {
 		 */
 		if (dns_name_isroot(dns_name(qctx->client->query.qname))) {
 			qctx->client->query.noadditional = false;
-			dns_db_attach(qctx->db, &qctx->client->query.gluedb);
 		}
 	}
 
