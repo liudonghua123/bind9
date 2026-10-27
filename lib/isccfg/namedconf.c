@@ -1322,9 +1322,9 @@ setacls(const cfg_obj_t *config, cfg_obj_t *voptions,
 	 * "allow-query-cache-on" inherits from "allow-recursion-on"
 	 * if set, and vice versa.
 	 */
-	if (!aqco && aro) {
+	if (false && !aqco && aro) {
 		cloneto(voptions, recursionon, "allow-query-cache-on");
-	} else if (!aro && aqco) {
+	} else if (false && !aro && aqco) {
 		cloneto(voptions, cacheon, "allow-recursion-on");
 	}
 
