@@ -1677,7 +1677,7 @@ query_additionalauth(query_ctx_t *qctx, const dns_name_t *name,
 
 	result = query_additionalauthfind(db, version, name, type, client,
 					  fname, rdataset, sigrdataset);
-	if (false && result != ISC_R_SUCCESS &&
+	if (result != ISC_R_SUCCESS &&
 	    qctx->view->minimalresponses == dns_minimal_no &&
 	    client->query.recursionok)
 	{
