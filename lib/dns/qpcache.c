@@ -2282,22 +2282,6 @@ add(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *newheader,
 	 * separate pass first: evicting as we go and bailing out later would
 	 * destroy lower-trust siblings before we found the secure header.
 	 */
-	if (NEGATIVE(newheader) && rdtype == dns_rdatatype_any &&
-	    trust < dns_trust_secure)
-	{
-		DNS_SLABHEADER_FOREACH(header, &qpnode->headers) {
-			if (ACTIVE(header, now) &&
-			    header_trust(header) >= dns_trust_secure)
-			{
-				qpcache_hit(qpdb, header);
-				bindrdataset(qpdb, qpnode, header, now,
-					     nlocktype, tlocktype,
-					     addedrdataset DNS__DB_FLARG_PASS);
-				return DNS_R_UNCHANGED;
-			}
-		}
-	}
-
 	DNS_SLABHEADER_FOREACH(header, &qpnode->headers) {
 		if (NEGATIVE(newheader)) {
 			if (rdtype == dns_rdatatype_any) {
