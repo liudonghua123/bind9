@@ -1973,6 +1973,22 @@ dns_catz_generate_zonecfg(dns_catz_zone_t *catz, dns_catz_entry_t *entry,
 
 	isc_buffer_putstr(buffer, " { ");
 	for (i = 0; i < entry->opts.masters.count; i++) {
+		/*
+		 * Every primary must have an IP address assigned.
+		 */
+		switch (entry->opts.masters.addrs[i].type.sa.sa_family) {
+		case AF_INET:
+		case AF_INET6:
+			break;
+		default:
+			dns_name_format(&entry->name, namebuf, sizeof(namebuf));
+			isc_log_write(DNS_LOGCATEGORY_GENERAL,
+				      DNS_LOGMODULE_CATZ, ISC_LOG_ERROR,
+				      "catz: zone '%s' uses an invalid primary "
+				      "(no IP address assigned)",
+				      namebuf);
+			CLEANUP(ISC_R_FAILURE);
+		}
 		isc_netaddr_fromsockaddr(&netaddr,
 					 &entry->opts.masters.addrs[i]);
 		isc_buffer_reserve(buffer, INET6_ADDRSTRLEN);
