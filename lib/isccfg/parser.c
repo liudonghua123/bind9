@@ -1637,6 +1637,9 @@ static void
 print_rawqstring(cfg_printer_t *pctx, const char *string) {
 	cfg_print_cstr(pctx, "\"");
 	for (size_t i = 0; i < strlen(string); i++) {
+		if (string[i] == '"') {
+			cfg_print_cstr(pctx, "\\");
+		}
 		cfg_print_chars(pctx, (const char *)&string[i], 1);
 	}
 	cfg_print_cstr(pctx, "\"");
