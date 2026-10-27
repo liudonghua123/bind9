@@ -2622,19 +2622,6 @@ resume:
 
 			continue;
 		}
-		if (!cfg_obj_isvoid(key)) {
-			cfg_obj_log(key, ISC_LOG_ERROR, "unexpected token '%s'",
-				    cfg_obj_asstring(key));
-			result = ISC_R_FAILURE;
-		}
-		if (!cfg_obj_isvoid(tls)) {
-			cfg_obj_log(key, ISC_LOG_ERROR, "unexpected token '%s'",
-				    cfg_obj_asstring(tls));
-			result = ISC_R_FAILURE;
-		}
-		if (result != ISC_R_SUCCESS) {
-			goto out;
-		}
 		listname = cfg_obj_asstring(addr);
 		symvalue.as_cpointer = addr;
 		tresult = isc_symtab_define(symtab, listname, 1, symvalue,
