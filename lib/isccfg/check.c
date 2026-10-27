@@ -3803,8 +3803,7 @@ isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 	 * explicitly specified.
 	 */
 	if (ztype == CFG_ZONE_SECONDARY || ztype == CFG_ZONE_STUB ||
-	    (ztype == CFG_ZONE_MIRROR && zname != NULL &&
-	     !dns_name_isroot(zname)))
+	    (ztype == CFG_ZONE_MIRROR && !dns_name_isroot(zname)))
 	{
 		obj = NULL;
 		(void)get_zoneopt(zoptions, toptions, NULL, NULL, "primaries",
