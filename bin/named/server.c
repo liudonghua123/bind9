@@ -2467,10 +2467,6 @@ catz_delzone_cb(void *arg) {
 	file = dns_zone_getfile(zone);
 	if (file != NULL) {
 		isc_file_remove(file);
-		file = dns_zone_getjournal(zone);
-		if (file != NULL) {
-			isc_file_remove(file);
-		}
 	}
 
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
