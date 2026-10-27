@@ -1112,7 +1112,6 @@ query_validatezonedb(ns_client_t *client, const dns_name_t *name,
 	 * answering a query where recursion is requested and allowed.
 	 */
 	if (zonetype != dns_zone_mirror && client->query.rpz_st == NULL &&
-	    !(client->query.wantrecursion && client->query.recursionok) &&
 	    client->query.authdb_id != NS_QUERY_AUTHDB_UNSET &&
 	    (uintptr_t)db != client->query.authdb_id)
 	{
