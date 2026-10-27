@@ -12946,6 +12946,15 @@ named_server_delzone(named_server_t *server, isc_lex_t *lex,
 
 	INSIST(zonename != NULL);
 
+	/* Is this a policy zone? */
+	if (dns_zone_get_rpz_num(zone) != DNS_RPZ_INVALID_NUM) {
+		TCHECK(putstr(text, "zone '"));
+		TCHECK(putstr(text, zonename));
+		TCHECK(putstr(text,
+			      "' cannot be deleted: response-policy zone."));
+		CLEANUP(ISC_R_FAILURE);
+	}
+
 	view = dns_zone_getview(zone);
 
 	if (!view->newzone.allowed) {
