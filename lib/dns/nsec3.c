@@ -1324,8 +1324,7 @@ dns_nsec3_delnsec3(dns_db_t *db, dns_dbversion_t *version,
 
 	result = dns_dbiterator_seek(dbit, hashname);
 	if (result == ISC_R_NOTFOUND || result == DNS_R_PARTIALMATCH) {
-		result = ISC_R_SUCCESS;
-		goto cleanup;
+		goto cleanup_orphaned_ents;
 	}
 	CHECK(result);
 
@@ -1335,8 +1334,7 @@ dns_nsec3_delnsec3(dns_db_t *db, dns_dbversion_t *version,
 				     (isc_stdtime_t)0, &rdataset, NULL);
 	dns_db_detachnode(&node);
 	if (result == ISC_R_NOTFOUND) {
-		result = ISC_R_SUCCESS;
-		goto cleanup;
+		goto cleanup_orphaned_ents;
 	}
 	CHECK(result);
 
@@ -1414,6 +1412,7 @@ dns_nsec3_delnsec3(dns_db_t *db, dns_dbversion_t *version,
 	/*
 	 *  Delete NSEC3 records for now non active nodes.
 	 */
+cleanup_orphaned_ents:
 	dns_name_init(&empty);
 	dns_name_clone(name, &empty);
 	do {
