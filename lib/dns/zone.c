@@ -4339,7 +4339,9 @@ zone_postload(dns_zone_t *zone, dns_db_t *db, isc_time_t loadtime,
 					      "zone serial (%u/%u) has gone "
 					      "backwards",
 					      serial, oldserial);
-			} else if (serial == oldserial && !hasinclude) {
+			} else if (serial == oldserial && !hasinclude &&
+				   strcmp(zone->db_argv[0], "_builtin") != 0)
+			{
 				dns_zone_logc(zone, DNS_LOGCATEGORY_ZONELOAD,
 					      ISC_LOG_ERROR,
 					      "zone serial (%u) unchanged. "
