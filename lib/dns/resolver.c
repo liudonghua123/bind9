@@ -5020,7 +5020,7 @@ fctx__create(dns_resolver_t *res, isc_loop_t *loop, const dns_name_t *name,
 			      fctx->info, fctx->qc);
 	}
 
-	if (false && gqc != NULL) {
+	if (gqc != NULL) {
 		isc_counter_attach(gqc, &fctx->gqc);
 		isc_log_write(DNS_LOGCATEGORY_RESOLVER, DNS_LOGMODULE_RESOLVER,
 			      ISC_LOG_DEBUG(9),
