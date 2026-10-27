@@ -187,6 +187,10 @@ configure_zone(const char *vclass, const char *view, const cfg_obj_t *zconfig,
 		const char *inview = cfg_obj_asstring(inviewobj);
 		printf("%s %s %s in-view %s\n", zname, zclass, view, inview);
 	}
+	if (inviewobj != NULL) {
+		return ISC_R_SUCCESS;
+	}
+
 	cfg_map_get(zoptions, "type", &typeobj);
 	if (typeobj == NULL) {
 		return ISC_R_FAILURE;
