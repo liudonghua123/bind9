@@ -6679,7 +6679,7 @@ name_external(const dns_name_t *name, dns_rdatatype_t type, respctx_t *rctx) {
 	dns_namereln_t rel;
 
 	apex = (ISDUALSTACK(fctx->addrinfo) || !ISFORWARDER(fctx->addrinfo))
-		       ? rctx->ns_name != NULL ? rctx->ns_name : fctx->domain
+		       ? fctx->domain
 		       : fctx->fwdname;
 
 	/*
