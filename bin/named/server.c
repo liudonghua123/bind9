@@ -2702,7 +2702,9 @@ configure_catz_zone(dns_view_t *view, dns_view_t *pview,
 		dns_catz_zone_for_each_entry2(zone, catz_reconfigure, view,
 					      &data);
 
-		result = ISC_R_SUCCESS;
+		if (obj != NULL && cfg_obj_istuple(obj)) {
+			result = ISC_R_SUCCESS;
+		}
 	}
 
 	dns_catz_zone_resetdefoptions(zone);
