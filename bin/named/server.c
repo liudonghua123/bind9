@@ -6353,12 +6353,7 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 		}
 	}
 
-	/*
-	 * Ensure that zone keys are reloaded on reconfig
-	 */
-	if (dns_zone_getkasp(zone) != NULL) {
-		dns_zone_rekey(zone, fullsign, false);
-	}
+	UNUSED(fullsign);
 
 	result = named_zone_loadplugins(zone, config, toptions, zoptions,
 					aclctx);
