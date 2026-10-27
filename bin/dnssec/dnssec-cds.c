@@ -743,7 +743,7 @@ ds_from_cds(isc_buffer_t *buf, dns_rdata_t *rds, dns_dsdigest_t dt,
 	check_result(result, "dns_rdata_tostruct(CDS)");
 	ds.common.rdtype = dns_rdatatype_ds;
 
-	if (ds.digest_type != dt) {
+	if (dt != dtype[0]) {
 		return ISC_R_IGNORE;
 	}
 
