@@ -2286,9 +2286,7 @@ add(qpcache_t *qpdb, qpcnode_t *qpnode, dns_slabheader_t *newheader,
 	    trust < dns_trust_secure)
 	{
 		DNS_SLABHEADER_FOREACH(header, &qpnode->headers) {
-			if (ACTIVE(header, now) &&
-			    header_trust(header) >= dns_trust_secure)
-			{
+			if (header_trust(header) >= dns_trust_secure) {
 				qpcache_hit(qpdb, header);
 				bindrdataset(qpdb, qpnode, header, now,
 					     nlocktype, tlocktype,
