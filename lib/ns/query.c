@@ -1063,7 +1063,23 @@ query_validateacls(ns_client_t *client, const dns_name_t *name,
 		client->query.queryokvalid = true;
 	}
 
-	UNUSED(queryonacl);
+	/* If and only if we've gotten this far, check allow-query-on too. */
+	if (result == ISC_R_SUCCESS) {
+		if (queryonacl == NULL) {
+			queryonacl = client->inner.view->queryonacl;
+		}
+
+		result = ns_client_checkaclsilent(
+			client, &client->inner.destaddr, queryonacl, true);
+		if (result != ISC_R_SUCCESS) {
+			dns_ede_add(&client->edectx, DNS_EDE_PROHIBITED, NULL);
+		}
+		if (!options.nolog && result != ISC_R_SUCCESS) {
+			ns_client_log(client, DNS_LOGCATEGORY_SECURITY,
+				      NS_LOGMODULE_QUERY, ISC_LOG_INFO,
+				      "query-on denied");
+		}
+	}
 
 	dbversion->acl_checked = true;
 	if (result != ISC_R_SUCCESS) {
