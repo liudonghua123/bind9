@@ -2135,6 +2135,12 @@ check_remoteserverlist(const cfg_obj_t *cctx, const char *list,
 			result = tresult;
 			break;
 		}
+
+		uint32_t dummy = 0;
+		result = validate_remotes(obj, NULL, cctx, &dummy, mctx);
+		if (result != ISC_R_SUCCESS) {
+			break;
+		}
 	}
 	return result;
 }
