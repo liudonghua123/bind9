@@ -354,9 +354,6 @@ cleartree(dns_db_t *db, const dns_name_t *name) {
 	CHECK(dns_db_createiterator(db, 0, &iter));
 
 	result = dns_dbiterator_seek(iter, name);
-	if (result == DNS_R_PARTIALMATCH) {
-		result = dns_dbiterator_next(iter);
-	}
 	if (result != ISC_R_SUCCESS) {
 		goto cleanup;
 	}
