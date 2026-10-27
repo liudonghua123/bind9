@@ -502,22 +502,6 @@ dns_catz_entry_cmp(const dns_catz_entry_t *ea, const dns_catz_entry_t *eb) {
 	}
 
 	for (size_t i = 0; i < eb->opts.masters.count; i++) {
-		if ((ea->opts.masters.keys[i] == NULL) !=
-		    (eb->opts.masters.keys[i] == NULL))
-		{
-			return false;
-		}
-		if (ea->opts.masters.keys[i] == NULL) {
-			continue;
-		}
-		if (!dns_name_equal(ea->opts.masters.keys[i],
-				    eb->opts.masters.keys[i]))
-		{
-			return false;
-		}
-	}
-
-	for (size_t i = 0; i < eb->opts.masters.count; i++) {
 		if ((ea->opts.masters.tlss[i] == NULL) !=
 		    (eb->opts.masters.tlss[i] == NULL))
 		{
