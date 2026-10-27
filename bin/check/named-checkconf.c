@@ -52,7 +52,7 @@ usage(int status);
 static void
 usage(int status) {
 	fprintf(stderr,
-		"usage: %s [-achijklnvz] [-pe [-x]] [-b] [-t directory] "
+		"usage: %s [-achijklvz] [-pe [-x]] [-b] [-t directory] "
 		"[named.conf]\n",
 		isc_commandline_progname);
 	exit(status);
