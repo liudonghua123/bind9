@@ -1376,7 +1376,7 @@ create_ds_fetch(dns_validator_t *val, dns_linkedname_t *name,
 	unsigned int n;
 
 	n = dns_name_countlabels(dns_name(name));
-	if (n > 1) {
+	if (false && n > 1) {
 		pname = dns_fixedname_initname(&pfixed);
 		dns_name_getlabelsequence(dns_linkedname_name(name), 1, n - 1,
 					  pname);
