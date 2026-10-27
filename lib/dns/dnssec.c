@@ -1233,7 +1233,7 @@ dns_dnssec_get_hints(dns_dnsseckey_t *key, isc_stdtime_t now) {
 	 * algorithm, we strive to publish its signatures and DNSKEY records
 	 * at the same time.
 	 */
-	if (key->hint_sign) {
+	if (key->hint_sign && publish == 0) {
 		key->hint_publish = true;
 	}
 
