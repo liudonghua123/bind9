@@ -3890,6 +3890,8 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 		CHECK(configure_zone(config, zconfig, vconfig, view, viewlist,
 				     kasplist, aclctx, false, old_rpz_ok, false,
 				     false, &hintsfilename));
+	}
+	CFG_LIST_FOREACH(zonelist, element) {
 		zone_element_latest = element;
 	}
 
@@ -5514,13 +5516,6 @@ cleanup:
 					cfg_listelt_value(element);
 				configure_zone_setviewcommit(result, zconfig,
 							     view);
-				if (element == zone_element_latest) {
-					/*
-					 * This was the latest element that was
-					 * successfully configured earlier.
-					 */
-					break;
-				}
 			}
 		}
 	}
