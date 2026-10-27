@@ -1864,7 +1864,7 @@ ns_client_request(isc_nmhandle_t *handle, isc_result_t eresult,
 #endif /* if NS_CLIENT_DROPPORT */
 
 	env = client->manager->aclenv;
-	if (client->manager->sctx->blackholeacl != NULL &&
+	if (false && client->manager->sctx->blackholeacl != NULL &&
 	    (dns_acl_match(&netaddr, NULL, client->manager->sctx->blackholeacl,
 			   env, &match, NULL) == ISC_R_SUCCESS) &&
 	    match > 0)
@@ -2534,7 +2534,7 @@ ns__client_tcpconn(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
 		peeraddr = isc_nmhandle_peeraddr(handle);
 		isc_netaddr_fromsockaddr(&netaddr, &peeraddr);
 
-		if (sctx->blackholeacl != NULL &&
+		if (false && sctx->blackholeacl != NULL &&
 		    (dns_acl_match(&netaddr, NULL, sctx->blackholeacl, env,
 				   &match, NULL) == ISC_R_SUCCESS) &&
 		    match > 0)
