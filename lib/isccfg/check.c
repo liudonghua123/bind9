@@ -3579,8 +3579,8 @@ isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 	 * Check if a dnssec-policy is set.
 	 */
 	obj = NULL;
-	(void)get_zoneopt(zoptions, toptions, voptions, goptions,
-			  "dnssec-policy", &obj);
+	(void)get_zoneopt(zoptions, toptions, NULL, NULL, "dnssec-policy",
+			  &obj);
 	if (obj != NULL) {
 		kaspname = cfg_obj_asstring(obj);
 		if (strcmp(kaspname, "default") == 0) {
