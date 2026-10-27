@@ -386,6 +386,11 @@ dns_rdata_towire(dns_rdata_t *rdata, dns_compress_t *cctx,
 	case RDATA_KEY(dns_rdataclass_any, dns_rdatatype_tsig):
 		result = towire_name(rdata, cctx, target, false, 0);
 		break;
+	case RDATA_KEY(dns_rdataclass_in, dns_rdatatype_brid):
+	case RDATA_KEY(dns_rdataclass_in, dns_rdatatype_hhit):
+		REQUIRE(rdata->length >= 3);
+		result = mem_tobuffer(target, rdata->data, rdata->length);
+		break;
 	default:
 		result = mem_tobuffer(target, rdata->data, rdata->length);
 		break;
