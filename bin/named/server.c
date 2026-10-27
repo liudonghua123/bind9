@@ -12235,29 +12235,12 @@ newzone_parse(named_server_t *server, char *command, dns_view_t **viewp,
 	obj = NULL;
 	(void)cfg_map_get(zoptions, "type", &obj);
 	if (obj == NULL) {
-		(void)cfg_map_get(zoptions, "in-view", &obj);
-		if (obj != NULL) {
-			(void)putstr(text, "'in-view' zones not supported by ");
-			(void)putstr(text, bn);
-			CLEANUP(ISC_R_FAILURE);
-		}
-
 		(void)cfg_map_get(zoptions, "template", &obj);
 		if (obj == NULL) {
 			(void)putstr(text, "no zone type or "
 					   "template specified");
 			CLEANUP(ISC_R_FAILURE);
 		}
-	}
-
-	if (strcasecmp(cfg_obj_asstring(obj), "hint") == 0 ||
-	    strcasecmp(cfg_obj_asstring(obj), "forward") == 0)
-	{
-		(void)putstr(text, "'");
-		(void)putstr(text, cfg_obj_asstring(obj));
-		(void)putstr(text, "' zones not supported by ");
-		(void)putstr(text, bn);
-		CLEANUP(ISC_R_FAILURE);
 	}
 
 	if (strcasecmp(cfg_obj_asstring(obj), "redirect") == 0) {
