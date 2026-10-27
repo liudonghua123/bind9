@@ -1462,6 +1462,9 @@ qpcache_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 			result = DNS_R_PARTIALMATCH;
 			search.chain.len = i - 1;
 			node = encloser;
+			if (foundname != NULL) {
+				dns_name_copy(&node->name, foundname);
+			}
 			break;
 		}
 	}

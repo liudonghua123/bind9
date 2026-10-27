@@ -3707,6 +3707,7 @@ qpzone_find(dns_db_t *db, const dns_name_t *name, dns_dbversion_t *version,
 					       false DNS__DB_FLARG_PASS);
 		if (tresult != DNS_R_CONTINUE) {
 			result = tresult;
+			dns_name_copy(&n->name, foundname);
 			node = n;
 		}
 	}
