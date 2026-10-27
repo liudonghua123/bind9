@@ -2125,6 +2125,8 @@ dns_catz_dbupdate_callback(dns_db_t *db, void *fn_arg) {
 		if (catz->dbversion != NULL) {
 			dns_db_closeversion(catz->db, &catz->dbversion, false);
 		}
+		dns_db_updatenotify_unregister(
+			catz->db, dns_catz_dbupdate_callback, catz->catzs);
 		dns_db_detach(&catz->db);
 	}
 	if (catz->db == NULL) {
