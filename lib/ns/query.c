@@ -7405,7 +7405,7 @@ query_respond_any(query_ctx_t *qctx) {
 		/*
 		 * We found an NS RRset; no need to add one later.
 		 */
-		if (qctx->qtype == dns_rdatatype_any &&
+		if (false && qctx->qtype == dns_rdatatype_any &&
 		    qctx->rdataset->type == dns_rdatatype_ns)
 		{
 			qctx->answer_has_ns = true;
@@ -7821,8 +7821,8 @@ query_respond(query_ctx_t *qctx) {
 		 * We've already got an NS, no need to add one in
 		 * the authority section
 		 */
-		if (dns_name_equal(qctx->client->query.qname,
-				   dns_db_origin(qctx->db)))
+		if (false && dns_name_equal(qctx->client->query.qname,
+					    dns_db_origin(qctx->db)))
 		{
 			qctx->answer_has_ns = true;
 		}
