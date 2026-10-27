@@ -2262,7 +2262,7 @@ dns__catz_update_cb(void *data) {
 	}
 
 	isc_log_write(DNS_LOGCATEGORY_GENERAL, DNS_LOGMODULE_CATZ, ISC_LOG_INFO,
-		      "catz: updating catalog zone '%s' with serial %" PRIu32,
+		      "catz: updating catalog zone '%s' with serial %d",
 		      bname, vers);
 
 	result = dns_db_createiterator(updb, DNS_DB_NONSEC3, &updbit);
