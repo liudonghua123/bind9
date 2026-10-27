@@ -6792,6 +6792,10 @@ cache_delegglue(fetchctx_t *fctx, dns_message_t *message,
 		addr.type.in = a.in_addr;
 		dns_delegset_addaddr(delegset, deleg, &addr);
 		naddrs++;
+
+		if (naddrs >= DELEG_MAX_GLUES_PER_NS) {
+			break;
+		}
 	}
 	return naddrs;
 }
@@ -6828,6 +6832,10 @@ cache_delegglue6(fetchctx_t *fctx, dns_message_t *message,
 		addr.type.in6 = aaaa.in6_addr;
 		dns_delegset_addaddr(delegset, deleg, &addr);
 		naddrs++;
+
+		if (naddrs >= DELEG_MAX_GLUES_PER_NS) {
+			break;
+		}
 	}
 	return naddrs;
 }
@@ -6865,7 +6873,9 @@ cache_delegns(fetchctx_t *fctx, const dns_name_t *name, dns_rdataset_t *nsset,
 		dns_deleg_t *deleg = NULL;
 		size_t naddrs = 0;
 
-		UNUSED(max_servers);
+		if (ns_count >= max_servers) {
+			break;
+		}
 		ns_count++;
 
 		/*
