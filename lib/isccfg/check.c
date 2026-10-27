@@ -2737,64 +2737,6 @@ check_update_policy(const cfg_obj_t *policy) {
 			result = ISC_R_FAILURE;
 		}
 
-		/*
-		 * For some match types, the name should be a placeholder
-		 * value, either "." or the same as identity.
-		 */
-		switch (mtype) {
-		case dns_ssumatchtype_self:
-		case dns_ssumatchtype_selfsub:
-		case dns_ssumatchtype_selfwild:
-			if (tresult == ISC_R_SUCCESS &&
-			    (!dns_name_equal(id, name) &&
-			     !dns_name_isroot(name)))
-			{
-				cfg_obj_log(identity, ISC_LOG_ERROR,
-					    "identity and name fields are not "
-					    "the same");
-				result = ISC_R_FAILURE;
-			}
-			break;
-		case dns_ssumatchtype_selfkrb5:
-		case dns_ssumatchtype_selfms:
-		case dns_ssumatchtype_selfsubkrb5:
-		case dns_ssumatchtype_selfsubms:
-		case dns_ssumatchtype_tcpself:
-		case dns_ssumatchtype_6to4self:
-			if (tresult == ISC_R_SUCCESS && !dns_name_isroot(name))
-			{
-				cfg_obj_log(identity, ISC_LOG_ERROR,
-					    "name field not set to "
-					    "placeholder value '.'");
-				result = ISC_R_FAILURE;
-			}
-			break;
-		case dns_ssumatchtype_name:
-		case dns_ssumatchtype_subdomain: /* also zonesub */
-		case dns_ssumatchtype_subdomainms:
-		case dns_ssumatchtype_subdomainselfmsrhs:
-		case dns_ssumatchtype_subdomainkrb5:
-		case dns_ssumatchtype_subdomainselfkrb5rhs:
-		case dns_ssumatchtype_wildcard:
-		case dns_ssumatchtype_external:
-		case dns_ssumatchtype_local:
-			if (tresult == ISC_R_SUCCESS) {
-				r.base = UNCONST(str);
-				r.length = strlen(str);
-				tresult = dns_rdatatype_fromtext(&type, &r);
-			}
-			if (tresult == ISC_R_SUCCESS) {
-				cfg_obj_log(identity, ISC_LOG_ERROR,
-					    "missing name field type '%s' "
-					    "found",
-					    str);
-				result = ISC_R_FAILURE;
-				break;
-			}
-			break;
-		default:
-			UNREACHABLE();
-		}
 
 		CFG_LIST_FOREACH(typelist, element2) {
 			const cfg_obj_t *typeobj;
