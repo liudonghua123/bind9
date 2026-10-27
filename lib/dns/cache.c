@@ -343,11 +343,20 @@ cleartree(dns_db_t *db, const dns_name_t *name) {
 	dns_fixedname_t fnodename;
 	dns_name_t *nodename;
 
+	/*
+	 * Create the node if it doesn't exist so dns_dbiterator_seek()
+	 * can find it.  We will continue even if this fails.
+	 */
+	(void)dns_db_findnode(db, name, true, &top);
+
 	nodename = dns_fixedname_initname(&fnodename);
 
 	CHECK(dns_db_createiterator(db, 0, &iter));
 
 	result = dns_dbiterator_seek(iter, name);
+	if (result == DNS_R_PARTIALMATCH) {
+		result = dns_dbiterator_next(iter);
+	}
 	if (result != ISC_R_SUCCESS) {
 		goto cleanup;
 	}
