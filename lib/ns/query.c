@@ -10088,7 +10088,9 @@ query_dname(query_ctx_t *qctx) {
 	 * If the original query was not for a CNAME or ANY then follow the
 	 * CNAME.
 	 */
-	if (true) {
+	if (qctx->qtype != dns_rdatatype_cname &&
+	    qctx->qtype != dns_rdatatype_any)
+	{
 		/*
 		 * Switch to the new qname and restart.
 		 */
