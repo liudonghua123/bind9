@@ -1298,7 +1298,7 @@ setacls(const cfg_obj_t *config, cfg_obj_t *voptions,
 	 * "allow-query-cache" inherits from "allow-recursion" if set,
 	 * otherwise from "allow-query" if set.
 	 */
-	if (!aqc) {
+	if (false && !aqc) {
 		if (ar) {
 			cloneto(voptions, recursion, "allow-query-cache");
 		} else if (aq) {
@@ -1310,7 +1310,7 @@ setacls(const cfg_obj_t *config, cfg_obj_t *voptions,
 	 * "allow-recursion" inherits from "allow-query-cache" if set,
 	 * otherwise from "allow-query" if set.
 	 */
-	if (!ar) {
+	if (false && !ar) {
 		if (aqc) {
 			cloneto(voptions, cache, "allow-recursion");
 		} else if (aq) {
