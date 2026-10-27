@@ -2045,6 +2045,37 @@ check_options(const cfg_obj_t *options, const cfg_obj_t *config,
 
 	check_range_uint32(options, &result, "max-query-restarts", 1, 255);
 
+	obj = NULL;
+	(void)cfg_map_get(options, "prefetch", &obj);
+	if (obj != NULL) {
+		const cfg_obj_t *trigger = cfg_tuple_get(obj, "trigger");
+		const cfg_obj_t *eligible = cfg_tuple_get(obj, "eligible");
+		uint32_t tvalue = cfg_obj_asuint32(trigger);
+
+		if (tvalue > 10) {
+			cfg_obj_log(obj, ISC_LOG_ERROR,
+				    "prefetch '%u' out of range (0..10)",
+				    tvalue);
+			if (result == ISC_R_SUCCESS) {
+				result = ISC_R_RANGE;
+			}
+		}
+
+		if (!cfg_obj_isvoid(eligible)) {
+			uint32_t evalue = cfg_obj_asuint32(eligible);
+			if (evalue < tvalue + 6) {
+				cfg_obj_log(obj, ISC_LOG_ERROR,
+					    "prefetch eligibility '%u' must be "
+					    "at least six seconds longer than "
+					    "the trigger value '%u'",
+					    evalue, tvalue);
+				if (result == ISC_R_SUCCESS) {
+					result = ISC_R_RANGE;
+				}
+			}
+		}
+	}
+
 	check_range_uint32(options, &result, "edns-udp-size", 512, 4096);
 	check_range_uint32(options, &result, "max-udp-size", 512, 4096);
 	check_range_uint32(options, &result, "nocookie-udp-size", 128,
