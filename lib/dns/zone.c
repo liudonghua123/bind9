@@ -17705,7 +17705,7 @@ checkds_send_toaddr(void *arg) {
 
 	result = dns_request_create(
 		checkds->zone->view->requestmgr, message, &src, &checkds->dst,
-		NULL, NULL, options, key,
+		checkds->transport, zmgr_tlsctx_cache, options, key,
 		connect_timeout, TCP_REQUEST_TIMEOUT, UDP_REQUEST_TIMEOUT,
 		UDP_REQUEST_RETRIES, checkds->zone->loop, checkds_done, checkds,
 		&checkds->request);
