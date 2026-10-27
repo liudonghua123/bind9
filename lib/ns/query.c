@@ -940,7 +940,7 @@ query_checkcacheaccess(ns_client_t *client, const dns_name_t *name,
 		enum refusal_reasons refusal_reason = ALLOW_QUERY_CACHE;
 		result = ns_client_checkaclsilent(
 			client, NULL, client->inner.view->cacheacl, true);
-		if (false && result == ISC_R_SUCCESS) {
+		if (result == ISC_R_SUCCESS) {
 			refusal_reason = ALLOW_QUERY_CACHE_ON;
 			result = ns_client_checkaclsilent(
 				client, &client->inner.destaddr,
