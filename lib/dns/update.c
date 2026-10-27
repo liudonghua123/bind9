@@ -935,6 +935,8 @@ add_sigs(dns_update_log_t *log, dns_zone_t *zone, dns_db_t *db,
 	bool offlineksk = false;
 	isc_mem_t *mctx = diff->mctx;
 
+	UNUSED(now);
+
 	if (kasp != NULL) {
 		use_kasp = true;
 		offlineksk = dns_kasp_offlineksk(kasp);
@@ -1036,7 +1038,7 @@ add_sigs(dns_update_log_t *log, dns_zone_t *zone, dns_db_t *db,
 				continue;
 			} else if (zsk &&
 				   !dst_key_is_signing(keys[i], DST_BOOL_ZSK,
-						       now, &when))
+						       inception, &when))
 			{
 				/*
 				 * This key is not active for zone-signing.
