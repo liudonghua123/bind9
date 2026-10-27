@@ -443,7 +443,7 @@ main(int argc, char **argv) {
 					if ((tail = isc_string_stripprefix(
 						     p, "sync")) != NULL)
 					{
-						p = tail - 1;
+						p = tail;
 						printsyncdel = true;
 						break;
 					}
@@ -463,7 +463,7 @@ main(int argc, char **argv) {
 					if ((tail = isc_string_stripprefix(
 						     p, "sync")) != NULL)
 					{
-						p = tail - 1;
+						p = tail;
 						printsyncadd = true;
 						break;
 					}
