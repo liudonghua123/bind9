@@ -4129,8 +4129,8 @@ isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 	 * Warn if key-directory doesn't exist
 	 */
 	obj = NULL;
-	(void)get_zoneopt(zoptions, toptions, NULL, NULL, "key-directory",
-			  &obj);
+	(void)get_zoneopt(zoptions, toptions, voptions, goptions,
+			  "key-directory", &obj);
 	if (obj != NULL) {
 		dir = cfg_obj_asstring(obj);
 
