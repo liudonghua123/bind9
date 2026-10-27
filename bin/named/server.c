@@ -12793,10 +12793,11 @@ rmzone(void *arg) {
 	 */
 	added = dns_zone_getadded(zone);
 	modded = dns_zone_getmodded(zone);
+	UNUSED(modded);
 
 	LOCK(&view->newzone.lock);
 
-	if (added || modded) {
+	if (added) {
 		/* Make sure we can open the NZD database */
 		result = nzd_open(view, 0, &txn, &dbi);
 		if (result != ISC_R_SUCCESS) {
