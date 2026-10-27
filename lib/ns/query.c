@@ -7618,20 +7618,6 @@ query_getexpire(query_ctx_t *qctx) {
 			qctx->client->inner.expire = secs -
 						     qctx->client->inner.now;
 		}
-	} else if (dns_zone_gettype(mayberaw) == dns_zone_primary) {
-		isc_result_t result;
-		dns_rdata_t rdata = DNS_RDATA_INIT;
-		dns_rdata_soa_t soa;
-
-		result = dns_rdataset_first(qctx->rdataset);
-		RUNTIME_CHECK(result == ISC_R_SUCCESS);
-
-		dns_rdataset_current(qctx->rdataset, &rdata);
-		result = dns_rdata_tostruct(&rdata, &soa);
-		RUNTIME_CHECK(result == ISC_R_SUCCESS);
-
-		qctx->client->inner.expire = soa.expire;
-		qctx->client->inner.haveexpire = true;
 	}
 
 	if (raw != NULL) {
