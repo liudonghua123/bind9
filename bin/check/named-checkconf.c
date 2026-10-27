@@ -47,15 +47,15 @@
 
 /*% usage */
 ISC_NORETURN static void
-usage(int status);
+usage(void);
 
 static void
-usage(int status) {
+usage(void) {
 	fprintf(stderr,
 		"usage: %s [-achijklnvz] [-pe [-x]] [-b] [-t directory] "
 		"[named.conf]\n",
 		isc_commandline_progname);
-	exit(status);
+	exit(EXIT_SUCCESS);
 }
 
 static bool
@@ -686,10 +686,9 @@ main(int argc, char **argv) {
 					isc_commandline_progname,
 					isc_commandline_option);
 			}
-			usage(EXIT_FAILURE);
-
+			FALLTHROUGH;
 		case 'h':
-			usage(EXIT_SUCCESS);
+			usage();
 
 		default:
 			fprintf(stderr, "%s: unhandled option -%c\n",
@@ -716,8 +715,7 @@ main(int argc, char **argv) {
 	}
 
 	if (isc_commandline_index + 1 < argc) {
-		INSIST(config == NULL);
-		usage(EXIT_FAILURE);
+		usage();
 	}
 	if (argv[isc_commandline_index] != NULL) {
 		conffile = argv[isc_commandline_index];
