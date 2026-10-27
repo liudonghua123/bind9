@@ -3740,10 +3740,6 @@ isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 				    "'notify' is disabled",
 				    znamestr);
 		}
-		if (obj == NULL) {
-			(void)get_zoneopt(voptions, goptions, NULL, NULL,
-					  "also-notify", &obj);
-		}
 		if (obj != NULL && donotify) {
 			uint32_t count;
 			tresult = validate_remotes(obj, voptions, config,
