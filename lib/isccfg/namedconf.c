@@ -1287,7 +1287,7 @@ setacls(const cfg_obj_t *config, cfg_obj_t *voptions,
 	cacheon = aclobj(options, voptions, "allow-query-cache-on");
 	recursionon = aclobj(options, voptions, "allow-recursion-on");
 
-	bool aq = query != NULL && !query->cloned;
+	bool aq = query != NULL;
 	bool aqc = cache != NULL && !cache->cloned;
 	bool ar = recursion != NULL && !recursion->cloned;
 
