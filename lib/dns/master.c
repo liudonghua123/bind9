@@ -1420,7 +1420,7 @@ load_text(dns_loadctx_t *lctx) {
 			 * state.  Linked lists are undone by commit().
 			 */
 			if (ictx->glue != NULL &&
-			    !dns_name_caseequal(ictx->glue, new_name))
+			    !dns_name_equal(ictx->glue, new_name))
 			{
 				result = commit(callbacks, lctx, &glue_list,
 						ictx->glue, source,
@@ -1449,7 +1449,7 @@ load_text(dns_loadctx_t *lctx) {
 			 */
 			if ((ictx->glue == NULL) &&
 			    (ictx->current == NULL ||
-			     !dns_name_caseequal(ictx->current, new_name)))
+			     !dns_name_equal(ictx->current, new_name)))
 			{
 				if (current_has_delegation &&
 				    is_glue(&current_list, new_name))
