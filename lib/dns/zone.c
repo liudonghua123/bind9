@@ -5778,8 +5778,6 @@ add_sigs(dns_db_t *db, dns_dbversion_t *ver, dns_name_t *name, dns_zone_t *zone,
 	bool use_kasp = false;
 	bool offlineksk = false;
 
-	UNUSED(now);
-
 	if (zone->kasp != NULL) {
 		use_kasp = true;
 		offlineksk = dns_kasp_offlineksk(zone->kasp);
@@ -5898,7 +5896,7 @@ add_sigs(dns_db_t *db, dns_dbversion_t *ver, dns_name_t *name, dns_zone_t *zone,
 					continue;
 				}
 			} else if (!dst_key_is_signing(keys[i], DST_BOOL_ZSK,
-						       inception, &when))
+						       now, &when))
 			{
 				/*
 				 * This key is not active for zone-signing.
@@ -6492,8 +6490,6 @@ sign_a_node(dns_db_t *db, dns_zone_t *zone, dns_name_t *name,
 	unsigned char data[DNS_RDATA_MAXLENGTH];
 	seen_t seen;
 
-	UNUSED(now);
-
 	if (zone->kasp != NULL) {
 		offlineksk = dns_kasp_offlineksk(zone->kasp);
 	}
@@ -6558,7 +6554,7 @@ sign_a_node(dns_db_t *db, dns_zone_t *zone, dns_name_t *name,
 		} else if (!is_zsk && both) {
 			continue;
 		} else if (is_zsk &&
-			   !dst_key_is_signing(key, DST_BOOL_ZSK, inception, &when))
+			   !dst_key_is_signing(key, DST_BOOL_ZSK, now, &when))
 		{
 			/* Only applies to dnssec-policy. */
 			if (zone->kasp != NULL) {
