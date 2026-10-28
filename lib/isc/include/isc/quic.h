@@ -634,6 +634,18 @@ isc_quic_conn_next_expiry_time(isc_quic_conn_t *conn);
  * \retval isc_quic_timestamp_invalid if there are no timeouts to be handled
  */
 
+isc_nanosecs_t
+isc_quic_conn_probe_timeout(isc_quic_conn_t *conn);
+/**<
+ * \brief
+ * Get the probe timeout.
+ *
+ * \par Requires
+ * \li `conn` is a valid QUIC connection state machine.
+ *
+ * \retval isc_quic_timestamp_invalid if there isn't a PTO value.
+ */
+
 isc_result_t
 isc_quic_conn_shutdown_stream(isc_quic_conn_t *conn, int64_t stream_id,
 			      uint64_t application_code);
