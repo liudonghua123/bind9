@@ -972,7 +972,7 @@ typedef struct respctx {
 	dns_linkedname_t *dname;   /* DNAME name */
 	dns_rdataset_t *drdataset; /* DNAME rdataset */
 
-	dns_name_t *ns_name;	     /* NS name */
+	dns_linkedname_t *apex_name; /* APEX name of the child zone */
 	dns_rdataset_t *ns_rdataset; /* NS rdataset */
 
 	dns_name_t *soa_name; /* SOA name in a negative answer */
@@ -6693,7 +6693,8 @@ name_external(const dns_name_t *name, dns_rdatatype_t type, respctx_t *rctx) {
 	dns_namereln_t rel;
 
 	apex = (ISDUALSTACK(fctx->addrinfo) || !ISFORWARDER(fctx->addrinfo))
-		       ? rctx->ns_name != NULL ? rctx->ns_name : fctx->domain
+		       ? rctx->apex_name != NULL ? dns_name(rctx->apex_name)
+						 : fctx->domain
 		       : fctx->fwdname;
 
 	/*
@@ -8231,7 +8232,7 @@ rctx_answer_init(respctx_t *rctx) {
 	rctx->dname = NULL;
 	rctx->drdataset = NULL;
 
-	rctx->ns_name = NULL;
+	rctx->apex_name = NULL;
 	rctx->ns_rdataset = NULL;
 
 	rctx->soa_name = NULL;
@@ -8716,10 +8717,10 @@ rctx_answer_positive(respctx_t *rctx) {
 	log_ns_ttl(fctx, "rctx_answer");
 
 	if (rctx->ns_rdataset != NULL &&
-	    dns_name_equal(fctx->domain, rctx->ns_name) &&
-	    !dns_name_isroot(rctx->ns_name))
+	    dns_name_equal(fctx->domain, rctx->apex_name) &&
+	    !dns_name_isroot(dns_name(rctx->apex_name)))
 	{
-		trim_ns_ttl(fctx, rctx->ns_name, rctx->ns_rdataset);
+		trim_ns_ttl(fctx, dns_name(rctx->apex_name), rctx->ns_rdataset);
 	}
 
 	return ISC_R_SUCCESS;
@@ -9027,7 +9028,7 @@ rctx_authority_positive(respctx_t *rctx) {
 
 					if (rdataset->type == dns_rdatatype_ns)
 					{
-						rctx->ns_name = dns_name(name);
+						rctx->apex_name = name;
 						rctx->ns_rdataset = rdataset;
 					}
 					/*
@@ -9083,10 +9084,10 @@ rctx_answer_none(respctx_t *rctx) {
 	log_ns_ttl(fctx, "rctx_answer_none");
 
 	if (rctx->ns_rdataset != NULL &&
-	    dns_name_equal(fctx->domain, rctx->ns_name) &&
-	    !dns_name_isroot(rctx->ns_name))
+	    dns_name_equal(fctx->domain, rctx->apex_name) &&
+	    !dns_name_isroot(dns_name(rctx->apex_name)))
 	{
-		trim_ns_ttl(fctx, rctx->ns_name, rctx->ns_rdataset);
+		trim_ns_ttl(fctx, dns_name(rctx->apex_name), rctx->ns_rdataset);
 	}
 
 	/*
@@ -9124,7 +9125,7 @@ rctx_answer_none(respctx_t *rctx) {
 	/*
 	 * Did we find anything?
 	 */
-	if (!rctx->negative && rctx->ns_name == NULL) {
+	if (!rctx->negative && rctx->apex_name == NULL) {
 		/*
 		 * The responder is insane.
 		 */
@@ -9155,8 +9156,8 @@ rctx_answer_none(respctx_t *rctx) {
 	/*
 	 * If we found both NS and SOA, they should be the same name.
 	 */
-	if (rctx->ns_name != NULL && rctx->soa_name != NULL &&
-	    rctx->ns_name != rctx->soa_name)
+	if (rctx->apex_name != NULL && rctx->soa_name != NULL &&
+	    dns_name(rctx->apex_name) != rctx->soa_name)
 	{
 		log_formerr(fctx, "NS/SOA mismatch");
 		return DNS_R_FORMERR;
@@ -9174,8 +9175,8 @@ rctx_answer_none(respctx_t *rctx) {
 	 * Since we're not doing a referral, we don't want to cache any
 	 * NS RRs we may have found.
 	 */
-	if (rctx->ns_name != NULL) {
-		rctx->ns_name->attributes.cache = false;
+	if (rctx->apex_name != NULL) {
+		dns_name(rctx->apex_name)->attributes.cache = false;
 	}
 
 	if (rctx->negative) {
@@ -9240,8 +9241,8 @@ rctx_authority_negative(respctx_t *rctx) {
 				 * Only one set of NS RRs is allowed.
 				 */
 				if (rdataset->type == dns_rdatatype_ns) {
-					if (rctx->ns_name != NULL &&
-					    dns_name(name) != rctx->ns_name)
+					if (rctx->apex_name != NULL &&
+					    name != rctx->apex_name)
 					{
 						log_formerr(
 							fctx,
@@ -9250,7 +9251,7 @@ rctx_authority_negative(respctx_t *rctx) {
 						rctx->result = DNS_R_FORMERR;
 						return ISC_R_COMPLETE;
 					}
-					rctx->ns_name = dns_name(name);
+					rctx->apex_name = name;
 					rctx->ns_rdataset = rdataset;
 				}
 				break;
@@ -9362,14 +9363,14 @@ rctx_authority_dnssec(respctx_t *rctx) {
 							      ? "DS"
 							      : "RRSIG(DS)";
 
-				if (rctx->ns_name == NULL) {
+				if (rctx->apex_name == NULL) {
 					log_formerr(fctx, "%s with no referral",
 						    typestr);
 					rctx->result = DNS_R_FORMERR;
 					return ISC_R_COMPLETE;
 				}
 
-				if (dns_name(name) != rctx->ns_name) {
+				if (name != rctx->apex_name) {
 					log_formerr(fctx,
 						    "%s doesn't match the "
 						    "delegation owner name",
@@ -9414,11 +9415,11 @@ rctx_referral(respctx_t *rctx) {
 	isc_result_t result;
 	fetchctx_t *fctx = rctx->fctx;
 
-	if (rctx->negative || rctx->ns_name == NULL) {
+	if (rctx->negative || rctx->apex_name == NULL) {
 		return ISC_R_SUCCESS;
 	}
 
-	if (name_external(rctx->ns_name, dns_rdatatype_ns, rctx)) {
+	if (name_external(dns_name(rctx->apex_name), dns_rdatatype_ns, rctx)) {
 		log_formerr(fctx, "external referral");
 		rctx->result = DNS_R_FORMERR;
 		return ISC_R_COMPLETE;
@@ -9443,7 +9444,7 @@ rctx_referral(respctx_t *rctx) {
 	 * progress.  We return DNS_R_FORMERR so that we'll keep
 	 * trying other servers.
 	 */
-	if (dns_name_equal(rctx->ns_name, fctx->domain)) {
+	if (dns_name_equal(rctx->apex_name, fctx->domain)) {
 		log_formerr(fctx, "non-improving referral");
 		rctx->result = DNS_R_FORMERR;
 		return ISC_R_COMPLETE;
@@ -9453,7 +9454,7 @@ rctx_referral(respctx_t *rctx) {
 	 * If the referral name is not a parent of the query
 	 * name, consider the responder insane.
 	 */
-	if (!dns_name_issubdomain(fctx->name, rctx->ns_name)) {
+	if (!dns_name_issubdomain(fctx->name, rctx->apex_name)) {
 		/* Logged twice */
 		log_formerr(fctx, "referral to non-parent");
 		FCTXTRACE("referral to non-parent");
@@ -9470,8 +9471,8 @@ rctx_referral(respctx_t *rctx) {
 	 * happen.
 	 */
 	INSIST(rctx->ns_rdataset != NULL);
-	(void)cache_delegns(rctx->fctx, rctx->ns_name, rctx->ns_rdataset,
-			    rctx->query->rmessage);
+	(void)cache_delegns(rctx->fctx, dns_name(rctx->apex_name),
+			    rctx->ns_rdataset, rctx->query->rmessage);
 
 	/*
 	 * Set the current query domain to the referral name.
@@ -9491,10 +9492,10 @@ rctx_referral(respctx_t *rctx) {
 		dns_delegset_detach(&fctx->delegset);
 	}
 
-	dns_name_copy(rctx->ns_name, fctx->domain);
+	dns_name_copy(rctx->apex_name, fctx->domain);
 
 	if ((fctx->options & DNS_FETCHOPT_QMINIMIZE) != 0) {
-		dns_name_copy(rctx->ns_name, fctx->qmin.dcname);
+		dns_name_copy(rctx->apex_name, fctx->qmin.dcname);
 
 		fctx_minimize_qname(fctx);
 	}
