@@ -1,3 +1,5 @@
+{% set qmin = qmin | default(True) %}
+
 options {
 	query-source address @ns.ip@;
 	notify-source @ns.ip@;
@@ -6,8 +8,11 @@ options {
 	pid-file "named.pid";
 	listen-on { @ns.ip@; };
 	listen-on-v6 { none; };
-	dnssec-validation no;
+{% if not qmin %}
+	qname-minimization off;
+{% endif %}
 };
 
 {% include "_common/controls.conf.j2" %}
 {% include "_common/root.hint.conf" %}
+{% include "_common/trusted.conf.j2" %}

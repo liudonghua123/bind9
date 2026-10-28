@@ -1,0 +1,3 @@
+This is a temporary server which is identical to ns10 but with qminimization
+disabled. For some reasons re-rending the template (to disable qmin) broke the
+trust-anchors in the generated file. Another TODO on the pile of TODO do fix.

@@ -1,0 +1,25 @@
+options {
+	{% include_indented "_common/options.conf.j2" %}
+};
+
+{% include "_common/controls.conf.j2" %}
+
+zone "delegsigned" {
+	file "zones/delegsigned.db.signed";
+	type primary;
+};
+
+zone "delegsigned2" {
+	file "zones/delegsigned2.db.signed";
+	type primary;
+};
+
+zone "delegsigned3" {
+	file "zones/delegsigned3.db.signed";
+	type primary;
+};
+
+zone "topnsdeleg" {
+	file "zones/topnsdeleg.db.signed";
+	type primary;
+};

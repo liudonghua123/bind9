@@ -1,0 +1,12 @@
+$TTL 300
+delegsigned3.		IN SOA	delegsigned3. a.root.servers.nil. (
+				2000042100	; serial
+				600		; refresh
+				600		; retry
+				1200		; expire
+				600		; minimum
+)
+
+a			A	10.53.0.94
+nsdeleg			NS	ns.nsdeleg
+ns.nsdeleg		A	10.53.0.5

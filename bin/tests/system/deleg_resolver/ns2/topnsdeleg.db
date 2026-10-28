@@ -1,0 +1,22 @@
+; ns4 delegates the b.topnsdeleg. zone to this server, but it actually serves
+; topnsdeleg., to enable sending a CNAME response to a b.topnsdeleg/DNSKEY
+; query (see below), which would be a CNAME at the apex if the origin was
+; b.topnsdeleg.
+$TTL 300	; 5 minutes
+@			IN SOA	mname1. . (
+				2000042407 ; serial
+				20	   ; refresh (20 seconds)
+				20	   ; retry (20 seconds)
+				1814400	   ; expire (3 weeks)
+				3600	   ; minimum (1 hour)
+				)
+			NS	ns2
+ns2			A	10.53.0.2
+
+a.b			NS	ns.a.b
+ns.a.b			A	10.53.0.5
+
+; the CNAME below is sent in response to a b.topnsdeleg/DNSKEY query while ns10
+; attempts to validate a referral sent in response to an a.b.topnsdeleg/A query;
+; this triggered an assertion failure in an older DELEG code revision
+b			CNAME	a.root-servers.nil.

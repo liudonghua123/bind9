@@ -1,0 +1,20 @@
+$TTL 300
+delegsigned2.		IN SOA	delegsigned2. a.root.servers.nil. (
+				2000042100	; serial
+				600		; refresh
+				600		; retry
+				1200		; expire
+				600		; minimum
+)
+
+a			A	10.53.0.94
+
+;; The DELEG and its signature will be removed after dnssec-sigzone run.
+;; And the DNSKEY will have ADT=0
+;; Resolution will works because, as ADT=0, the resolver won't attempt
+;; to prove the non existence of DELEG.
+sub			DELEG	server-ipv4=10.53.0.5
+sub			NS	ns.sub
+ns.sub			A	10.53.0.5
+
+subunsigned		DELEG	server-ipv4=10.53.0.5
