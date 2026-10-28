@@ -21,6 +21,7 @@
 #include <isc/lex.h>
 #include <isc/netaddr.h>
 #include <isc/region.h>
+#include <isc/rust_hashmap.h>
 #include <isc/sockaddr.h>
 #include <isc/types.h>
 
@@ -173,7 +174,7 @@ struct cfg_map {
 	const cfg_clausedef_t *const *clausesets; /*%< The clauses that
 						   * can occur in this map;
 						   * used for printing */
-	isc_symtab_t *symtab;
+	isc_rust_hashmap_t *hashmap;
 };
 
 typedef struct cfg_netprefix cfg_netprefix_t;

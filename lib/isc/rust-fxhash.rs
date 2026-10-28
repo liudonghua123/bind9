@@ -71,6 +71,10 @@ impl Hasher for FxHasher {
         self.0 = hash_bytes(self.0, bytes, true);
     }
 
+    fn write_u16(&mut self, value: u16) {
+        self.0 = add(self.0, value as usize);
+    }
+
     fn write_usize(&mut self, value: usize) {
         self.0 = add(self.0, value);
     }

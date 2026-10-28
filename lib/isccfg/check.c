@@ -36,6 +36,7 @@
 #include <isc/parseint.h>
 #include <isc/region.h>
 #include <isc/result.h>
+#include <isc/rust_hashmap.h>
 #include <isc/siphash.h>
 #include <isc/sockaddr.h>
 #include <isc/string.h>
@@ -3362,8 +3363,7 @@ typedef struct {
 } zone_options_check_t;
 
 static bool
-check_zone_option(char *key ISC_ATTR_UNUSED, unsigned int type,
-		  isc_symvalue_t value, void *arg) {
+check_zone_option(uint16_t type, void *value, void *arg) {
 	const zone_options_check_t *check = arg;
 
 	if (cfg_clause_validforzone(type, check->ztype)) {
@@ -3371,12 +3371,12 @@ check_zone_option(char *key ISC_ATTR_UNUSED, unsigned int type,
 	}
 
 	if (check->tmplname == NULL) {
-		cfg_obj_log(value.as_pointer, ISC_LOG_WARNING,
+		cfg_obj_log(value, ISC_LOG_WARNING,
 			    "option '%s' is not allowed in '%s' zone '%s'",
 			    cfg_clause_as_string[type], check->typestr,
 			    check->znamestr);
 	} else {
-		cfg_obj_log(value.as_pointer, ISC_LOG_WARNING,
+		cfg_obj_log(value, ISC_LOG_WARNING,
 			    "option '%s' is not allowed in '%s' zone '%s' "
 			    "(referencing template '%s')",
 			    cfg_clause_as_string[type], check->typestr,
@@ -3747,12 +3747,12 @@ isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 			.znamestr = znamestr,
 		};
 
-		isc_symtab_foreach(zoptions->value.map->symtab,
-				   check_zone_option, &check);
+		isc_rust_hashmap_foreach(zoptions->value.map->hashmap,
+					 check_zone_option, &check);
 		if (toptions != NULL) {
 			check.tmplname = tmplname;
-			isc_symtab_foreach(toptions->value.map->symtab,
-					   check_zone_option, &check);
+			isc_rust_hashmap_foreach(toptions->value.map->hashmap,
+						 check_zone_option, &check);
 		}
 		result = ISC_R_FAILURE;
 	}

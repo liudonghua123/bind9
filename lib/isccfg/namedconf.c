@@ -23,8 +23,8 @@
 #include <isc/mem.h>
 #include <isc/once.h>
 #include <isc/result.h>
+#include <isc/rust_hashmap.h>
 #include <isc/string.h>
-#include <isc/symtab.h>
 #include <isc/util.h>
 
 #include <dns/ttl.h>
@@ -4350,8 +4350,7 @@ cfg_clause_validforzone(enum cfg_clause name, unsigned int ztype) {
 }
 
 static bool
-intersect_zone_flags(char *key ISC_ATTR_UNUSED, unsigned int type,
-		     isc_symvalue_t value ISC_ATTR_UNUSED, void *arg) {
+intersect_zone_flags(uint16_t type, void *value ISC_ATTR_UNUSED, void *arg) {
 	unsigned int *allowed = arg;
 
 	*allowed &= zone_flags[type];
@@ -4373,8 +4372,8 @@ cfg_zoneopts_validforzone(const cfg_obj_t *zoptions, const cfg_obj_t *toptions,
 		}
 		REQUIRE(cfg_obj_ismap(maps[i]));
 
-		isc_symtab_foreach(maps[i]->value.map->symtab,
-				   intersect_zone_flags, &allowed);
+		isc_rust_hashmap_foreach(maps[i]->value.map->hashmap,
+					 intersect_zone_flags, &allowed);
 	}
 
 	return (allowed & ztype) != 0;
