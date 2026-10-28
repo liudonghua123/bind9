@@ -40,6 +40,7 @@
 #include <dns/name.h>
 #include <dns/view.h>
 #include <dns/zone.h>
+#include <dns/zonepending.h>
 #include <dns/zoneproperties.h>
 #include <dns/zt.h>
 
@@ -230,35 +231,78 @@ ISC_LOOP_TEST_IMPL(sfd_secroots_boundary) {
 	isc_loopmgr_shutdown();
 }
 
-/* batch insertion keeps the zone table and SFD namespace in sync */
+/* Consume successes, retaining duplicates and their references in order. */
 ISC_LOOP_TEST_IMPL(add_batch) {
-	dns_fixedname_t found, qname;
-	dns_zone_t *zones[2] = { NULL, NULL };
-	dns_name_t *name = dns_fixedname_initname(&qname);
-	dns_name_t *namespace = dns_fixedname_initname(&found);
-	isc_result_t result;
+	dns_zonepending_t pending = { 0 };
+	dns_zone_t *zones[3] = { NULL, NULL, NULL }, *zone = NULL;
+	const char *names[] = { "example", "EXAMPLE", "other" };
+	const size_t order[] = { 0, 2, 1, 2 };
 
-	result = dns_test_makeview("view", false, false, &view);
-	assert_int_equal(result, ISC_R_SUCCESS);
-	result = dns_test_makezone("example", &zones[0], NULL, false);
-	assert_int_equal(result, ISC_R_SUCCESS);
-	dns_zone_setview(zones[0], view);
-	dns_zone_setclass(zones[0], view->rdclass);
-	zones[1] = zones[0];
+	dns_zonepending_deinit(&pending);
 
-	result = dns_view_addzone_batch(view, zones, 2);
-	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_int_equal(dns_test_makeview("view", false, false, &view),
+			 ISC_R_SUCCESS);
+	dns_zonepending_init(&pending, isc_g_mctx, 0);
+	assert_int_equal(dns_view_addzone_batch(view, &pending), ISC_R_SUCCESS);
+	for (size_t i = 0; i < ARRAY_SIZE(zones); i++) {
+		assert_int_equal(
+			dns_test_makezone(names[i], &zones[i], NULL, false),
+			ISC_R_SUCCESS);
+		dns_zone_setview(zones[i], view);
+	}
+	assert_int_equal(dns_view_addzone(view, zones[0]), ISC_R_SUCCESS);
+	for (size_t i = 0; i < ARRAY_SIZE(order); i++) {
+		dns_zone_attach(zones[order[i]], &zone);
+		dns_zonepending_push_move(&pending, &zone);
+		assert_null(zone);
+	}
+	dns_zone_t **items = pending.items;
+	/* A missing table must leave the whole batch untouched. */
+	dns_zt_t *zt = rcu_xchg_pointer(&view->zonetable, NULL);
+	assert_int_equal(dns_view_addzone_batch(view, &pending),
+			 ISC_R_SHUTTINGDOWN);
+	assert_int_equal(pending.length, ARRAY_SIZE(order));
+	assert_ptr_equal(pending.items[0], zones[0]);
+	rcu_assign_pointer(view->zonetable, zt);
+	assert_int_equal(dns_view_addzone_batch(view, &pending), ISC_R_EXISTS);
+	assert_ptr_equal(pending.items, items);
+	assert_int_equal(pending.length, 3);
+	assert_ptr_equal(pending.items[0], zones[0]);
+	assert_ptr_equal(pending.items[1], zones[1]);
+	assert_ptr_equal(pending.items[2], zones[2]);
+	assert_null(pending.items[3]);
 
-	dns_test_namefromstring("www.example.", &qname);
-	dns_view_sfd_find(view, name, namespace);
-	assert_true(dns_name_equal(namespace, dns_zone_getorigin(zones[0])));
+	/* Retrying duplicates leaves ownership and order unchanged. */
+	assert_int_equal(dns_view_addzone_batch(view, &pending), ISC_R_EXISTS);
+	assert_int_equal(pending.length, 3);
+	assert_ptr_equal(pending.items[0], zones[0]);
+	assert_ptr_equal(pending.items[1], zones[1]);
+	assert_ptr_equal(pending.items[2], zones[2]);
+	dns_zonepending_deinit(&pending);
+	dns_zonepending_deinit(&pending);
+	assert_null(pending.items);
+	assert_null(pending.mctx);
 
-	result = dns_view_delzone(view, zones[0]);
-	assert_int_equal(result, ISC_R_SUCCESS);
-	dns_view_sfd_find(view, name, namespace);
-	assert_true(dns_name_equal(namespace, dns_rootname));
+	for (size_t i = 0; i < ARRAY_SIZE(zones); i++) {
+		const size_t index = i == 1 ? 0 : i;
+		assert_int_equal(dns_view_findzone(
+					 view, dns_zone_getorigin(zones[index]),
+					 DNS_ZTFIND_EXACT, &zone),
+				 ISC_R_SUCCESS);
+		assert_ptr_equal(zone, zones[index]);
+		dns_zone_detach(&zone);
+	}
 
+	/* A separate rejected zone can be mounted once its conflict is gone. */
+	assert_int_equal(dns_view_delzone(view, zones[0]), ISC_R_SUCCESS);
+	dns_zonepending_init(&pending, isc_g_mctx, 1);
+	dns_zonepending_push_move(&pending, &zones[1]);
+	assert_null(zones[1]);
+	assert_int_equal(dns_view_addzone_batch(view, &pending), ISC_R_SUCCESS);
+	assert_int_equal(pending.length, 0);
+	dns_zonepending_deinit(&pending);
 	dns_zone_detach(&zones[0]);
+	dns_zone_detach(&zones[2]);
 	dns_view_detach(&view);
 	isc_loopmgr_shutdown();
 }

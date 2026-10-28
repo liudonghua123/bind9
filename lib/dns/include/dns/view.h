@@ -481,21 +481,22 @@ dns_view_addzone(dns_view_t *view, dns_zone_t *zone);
  */
 
 isc_result_t
-dns_view_addzone_batch(dns_view_t *view, dns_zone_t **zones,
-		       unsigned int count);
+dns_view_addzone_batch(dns_view_t *view, dns_zonepending_t *pending);
 /*%<
  * Add multiple zones to 'view' in a single QP transaction.
- * Duplicate zones are silently ignored.
+ * Consumes successfully inserted entries; duplicates remain in 'pending',
+ * in input order. Successful insertions are not rolled back.
  *
  * Requires:
  *
  *\li	'view' is a valid, unfrozen view.
  *
- *\li	'zones' is non-NULL.
+ *\li	'pending' is initialized.
  *
  * Returns:
- *\li	#ISC_R_SUCCESS
- *\li	#ISC_R_SHUTTINGDOWN
+ *\li	#ISC_R_SUCCESS -- all entries consumed
+ *\li	#ISC_R_EXISTS -- duplicates remain
+ *\li	#ISC_R_SHUTTINGDOWN -- 'pending' is unchanged
  */
 
 isc_result_t

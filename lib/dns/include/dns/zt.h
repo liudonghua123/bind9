@@ -65,15 +65,20 @@ dns_zt_mount(dns_zt_t *zt, dns_zone_t *zone);
  * \li	#ISC_R_EXISTS
  */
 
-void
-dns_zt_mount_batch(dns_zt_t *zt, dns_zone_t **zones, unsigned int count);
+isc_result_t
+dns_zt_mount_batch(dns_zt_t *zt, dns_zonepending_t *pending);
 /*%<
  * Mounts multiple zones on the zone table in a single QP transaction.
- * Duplicate zones are silently ignored.
+ * Consumes successfully mounted entries; duplicates remain in 'pending',
+ * in input order. Successful insertions are not rolled back.
  *
  * Requires:
  * \li	'zt' to be valid
- * \li	'zones' to be non-NULL
+ * \li	'pending' to be initialized
+ *
+ * Returns:
+ * \li	#ISC_R_SUCCESS -- all entries consumed
+ * \li	#ISC_R_EXISTS -- duplicates remain
  */
 
 isc_result_t

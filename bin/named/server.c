@@ -107,6 +107,7 @@
 #include <dns/view.h>
 #include <dns/zone.h>
 #include <dns/zonemgr.h>
+#include <dns/zonepending.h>
 #include <dns/zoneproperties.h>
 #include <dns/zt.h>
 
@@ -3800,8 +3801,8 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 	const char *str = NULL;
 	const char *cachename = NULL;
 	dns_order_t *order = NULL;
-	dns_zone_t **pending = NULL;
-	unsigned int npending = 0, pending_count = 0;
+	dns_zonepending_t pending = { 0 };
+	bool batch_attempted = false;
 	unsigned int resopts = 0;
 	dns_zone_t *zone = NULL;
 	uint32_t clients_per_query, max_clients_per_query;
@@ -3885,10 +3886,7 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 	} else {
 		(void)cfg_map_get(config, CFG_CLAUSE_ZONE, &zonelist);
 	}
-	pending_count = cfg_list_length(zonelist, false);
-	if (pending_count > 0) {
-		pending = isc_mem_cget(mctx, pending_count, sizeof(*pending));
-	}
+	dns_zonepending_init(&pending, mctx, cfg_list_length(zonelist, false));
 
 	/*
 	 * Load zone configuration
@@ -3901,21 +3899,12 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 				     false, &hintsfilename, &newzone));
 		zone_element_latest = element;
 		if (newzone != NULL) {
-			pending[npending++] = newzone;
+			dns_zonepending_push_move(&pending, &newzone);
 		}
 	}
 
-	if (npending > 0) {
-		CHECK(dns_view_addzone_batch(view, pending, npending));
-		for (unsigned int zi = 0; zi < npending; zi++) {
-			dns_zone_detach(&pending[zi]);
-		}
-		npending = 0;
-	}
-	if (pending != NULL) {
-		isc_mem_cput(mctx, pending, pending_count, sizeof(*pending));
-		pending = NULL;
-	}
+	batch_attempted = true;
+	CHECK(dns_view_addzone_batch(view, &pending));
 
 	/*
 	 * Check that a primary or secondary zone was found for each
@@ -5463,13 +5452,13 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 	result = ISC_R_SUCCESS;
 
 cleanup:
-	if (pending != NULL) {
-		for (unsigned int zi = 0; zi < npending; zi++) {
-			dns_zone_detach(&pending[zi]);
+	if (batch_attempted && result == ISC_R_EXISTS) {
+		for (size_t zi = 0; zi < pending.length; zi++) {
+			dns_zone_log(pending.items[zi], ISC_LOG_ERROR,
+				     "zone already exists");
 		}
-		isc_mem_cput(mctx, pending, pending_count, sizeof(*pending));
-		pending = NULL;
 	}
+	dns_zonepending_deinit(&pending);
 
 	/*
 	 * Revert to the old view if there was an error.
