@@ -206,6 +206,8 @@ struct dig_query {
 	bool first_repeat_rcvd;
 	bool warn_id;
 	bool canceled;
+	bool tsig_checked;	  /*%< a key was given and the reply checked */
+	isc_result_t tsig_result; /*%< dns_tsig_verify() of the last reply */
 	uint32_t first_rr_serial;
 	uint32_t second_rr_serial;
 	uint32_t msg_count;

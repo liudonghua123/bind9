@@ -3849,6 +3849,11 @@ process_cookie(dig_lookup_t *l, dns_message_t *msg, isc_buffer_t *optbuf,
 	if (len >= 8 && optlen >= 8U) {
 		if (isc_safe_memequal(isc_buffer_current(optbuf), sent, 8)) {
 			msg->cc_ok = 1;
+			/* The client cookie came back without a server cookie.
+			 */
+			if (optlen < 16U) {
+				msg->cc_echoed = 1;
+			}
 		} else {
 			dighost_warning(l, DIG_EVENT_COOKIE_MISMATCH,
 					"Warning: Client COOKIE mismatch");
@@ -4425,6 +4430,8 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 
 	if (tsigkey != NULL) {
 		result = dns_tsig_verify(&b, msg, NULL, NULL);
+		query->tsig_checked = true;
+		query->tsig_result = result;
 		if (result != ISC_R_SUCCESS) {
 			dighost_warning(l, DIG_EVENT_TSIG_VERIFY_FAILED,
 					"Couldn't verify signature: %s",

@@ -562,6 +562,35 @@ def test_json_events_connection_failed(dig, ns3):
 
 
 @isctest.mark.with_json_c
+def test_json_verification_cookie(dig, ns3):
+    """
+    Check that the cookie verdict is reported in the verification
+    object when a cookie was sent and the reply carried one.
+    """
+    result = dig(f"+json @{ns3.ip} a.example")
+    line = isctest.jsonout.check("dig", result.out)[0]
+    assert line["verification"] == {"cookie": {"status": "good"}}
+
+    result = dig(f"+json +nocookie @{ns3.ip} a.example")
+    line = isctest.jsonout.check("dig", result.out)[0]
+    assert "verification" not in line
+
+
+@isctest.mark.with_json_c
+def test_json_verification_tsig_failed(dig, ns3):
+    """
+    Check that a reply to a query signed with a key the server does not
+    know reports a failed TSIG verdict with the server's error code.
+    """
+    secret = "Zq3nR8pV0tG5cXwL2kYyB9mFhJdNsE1uQaKoT7iHxWc="
+    result = dig(f"+json -y hmac-sha256:nokey:{secret} @{ns3.ip} a.example")
+    line = isctest.jsonout.check("dig", result.out)[0]
+    assert line["responseMessage"]["RCODEname"] == "NOTAUTH"
+    assert line["verification"]["tsig"] == {"status": "failed", "error": "BADKEY"}
+    assert line["responseMessage"]["additionalRRs"][-1]["TYPEname"] == "TSIG"
+
+
+@isctest.mark.with_json_c
 def test_json_timestamp_precision(dig, ns3):
     """
     Check that -u gives dateString and dateSeconds microsecond precision.

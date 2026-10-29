@@ -743,6 +743,66 @@ json_take_events(dig_lookup_t *lookup, json_object *line) {
 		lookup->json_events = NULL;
 	}
 }
+
+static json_object *
+json_status(const char *status) {
+	json_object *obj = json_object_new_object();
+	json_object_object_add(obj, "status", json_object_new_string(status));
+	return obj;
+}
+
+/*
+ * dig's own checks on the response 'msg' of 'query', one member per
+ * check performed: the cookie verdict when dig sent a cookie and the
+ * reply carried one, and the TSIG verdict when a key was given.  NULL
+ * when no check ran.
+ */
+static json_object *
+json_verification(dig_query_t *query, dns_message_t *msg) {
+	json_object *obj = NULL;
+
+	if (msg->cc_ok || msg->cc_bad) {
+		const char *status = msg->cc_bad      ? "bad"
+				     : msg->cc_echoed ? "echoed"
+						      : "good";
+		obj = json_object_new_object();
+		json_object_object_add(obj, "cookie", json_status(status));
+	}
+
+	if (query->tsig_checked) {
+		json_object *tsig = NULL;
+
+		if (query->tsig_result == ISC_R_SUCCESS) {
+			tsig = json_status("verified");
+		} else if (query->tsig_result == DNS_R_EXPECTEDTSIG) {
+			tsig = json_status("missing");
+		} else {
+			char text[sizeof("BADTRUNC")];
+			isc_buffer_t b;
+
+			tsig = json_status("failed");
+			isc_buffer_init(&b, text, sizeof(text));
+			if (query->tsig_result == DNS_R_FORMERR ||
+			    dns_tsigrcode_totext(msg->tsigstatus, &b) !=
+				    ISC_R_SUCCESS)
+			{
+				isc_buffer_clear(&b);
+				isc_buffer_putstr(&b, "FORMERR");
+			}
+			json_object_object_add(
+				tsig, "error",
+				json_object_new_string_len(
+					isc_buffer_base(&b),
+					isc_buffer_usedlength(&b)));
+		}
+		if (obj == NULL) {
+			obj = json_object_new_object();
+		}
+		json_object_object_add(obj, "tsig", tsig);
+	}
+
+	return obj;
+}
 #endif /* ifdef HAVE_JSON_C */
 
 /*
@@ -772,7 +832,13 @@ printmessage(dig_query_t *query, const isc_buffer_t *msgbuf, dns_message_t *msg,
 		if (!isquery) {
 			dig_lookup_t *lookup = query->lookup;
 			json_object *line = json_envelope(query);
+			json_object *verification = json_verification(query,
+								      msg);
 
+			if (verification != NULL) {
+				json_object_object_add(line, "verification",
+						       verification);
+			}
 			json_take_events(lookup, line);
 
 			/*
