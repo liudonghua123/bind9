@@ -46,6 +46,24 @@ def edns_yaml(text, direction="query"):
     return message[f"{direction}_message_data"]["OPT_PSEUDOSECTION"]["EDNS"]
 
 
+def edns_json(text, direction="query"):
+    """
+    Get the EDNS object of the query or response message on the first
+    line of dig +json output.
+    """
+    return isctest.jsonout.check("dig", text)[0][f"{direction}Message"]["EDNS"]
+
+
+def edns_json_option(text, name, direction="query"):
+    """
+    Get the single EDNS option called 'name' from the query or response
+    message on the first line of dig +json output.
+    """
+    options = [o for o in edns_json(text, direction)["options"] if o["name"] == name]
+    assert len(options) == 1
+    return options[0]
+
+
 def test_update_response(dig, ans6):
     """
     Check that dig rejects a response with the UPDATE opcode.
@@ -790,6 +808,22 @@ def test_ednsopt_llq_yaml(dig, ns3):
     assert llq["LLQ-LEASE"] == 4278124286
 
 
+@isctest.mark.with_json_c
+def test_ednsopt_llq_json(dig, ns3):
+    """
+    Check that the deprecated LLQ option is an undecoded OPT1 with +json.
+    """
+    result = dig(
+        f"@{ns3.ip} +json +ednsopt=llq:0001000200001234567812345678fefefefe "
+        "+qr a.example"
+    )
+    assert edns_json_option(result.out, "OPT1") == {
+        "code": 1,
+        "name": "OPT1",
+        "value": "0001000200001234567812345678FEFEFEFE",
+    }
+
+
 def test_ednsopt_key_tag_empty(dig, ns3):
     """
     Check that an empty key-tag option is sent and FORMERR is returned.
@@ -815,6 +849,15 @@ def test_ednsopt_key_tag_yaml(dig, ns3):
     """
     result = dig(f"@{ns3.ip} +yaml +ednsopt=key-tag:00010002 a.example +qr")
     assert edns_yaml(result.out)["KEY-TAG"] == [1, 2]
+
+
+@isctest.mark.with_json_c
+def test_ednsopt_key_tag_json(dig, ns3):
+    """
+    Check that a key-tag value list is a KEYTAG list with +json.
+    """
+    result = dig(f"@{ns3.ip} +json +ednsopt=key-tag:00010002 a.example +qr")
+    assert edns_json_option(result.out, "KEYTAG")["value"] == [1, 2]
 
 
 def test_ednsopt_key_tag_malformed(dig, ns3):
@@ -844,6 +887,16 @@ def test_ednsopt_tag_yaml(dig, ns3, tag):
     """
     result = dig(f"@{ns3.ip} +yaml +ednsopt={tag}:0001 a.example +qr")
     assert edns_yaml(result.out)[tag.upper()] == 1
+
+
+@isctest.mark.with_json_c
+@pytest.mark.parametrize("tag", ["client-tag", "server-tag"])
+def test_ednsopt_tag_json(dig, ns3, tag):
+    """
+    Check that a client/server-tag value is an integer with +json.
+    """
+    result = dig(f"@{ns3.ip} +json +ednsopt={tag}:0001 a.example +qr")
+    assert edns_json_option(result.out, tag.upper())["value"] == 1
 
 
 @pytest.mark.parametrize(
@@ -881,6 +934,17 @@ def test_ednsopt_chain_yaml(dig, ns3):
     assert edns_yaml(result.out)["CHAIN"] == r"\000\""
 
 
+@isctest.mark.with_json_c
+def test_ednsopt_chain_json(dig, ns3):
+    """
+    Check that the CHAIN option is an absolute name in presentation
+    form with +json, with the escapes kept and only the quote escaped
+    for JSON.
+    """
+    result = dig(rf'@{ns3.ip} +json +ednsopt=chain:02002200 a.\000" +qr')
+    assert edns_json_option(result.out, "CHAIN")["value"] == r"\000\"."
+
+
 def test_expire(dig, ns1):
     """
     Check that dig processes +expire.
@@ -898,6 +962,17 @@ def test_expire_yaml(dig, ns1):
     assert "EXPIRE: 1200 # 20 minutes" in result.out
 
 
+@isctest.mark.with_json_c
+def test_expire_json(dig, ns1):
+    """
+    Check that +expire is sent as the empty option and answered with
+    the seconds with +json.
+    """
+    result = dig(f"@{ns1.ip} +json +qr +expire . soa")
+    assert edns_json_option(result.out, "EXPIRE", "query")["value"] is None
+    assert edns_json_option(result.out, "EXPIRE", "response")["value"] == 1200
+
+
 def test_keepalive(dig, ns1):
     """
     Check that dig processes +keepalive.
@@ -912,6 +987,17 @@ def test_keepalive_yaml(dig, ns1):
     """
     result = dig(f"@{ns1.ip} +yaml +keepalive . soa +tcp")
     assert edns_yaml(result.out, "response")["TCP-KEEPALIVE"] == "30.0 secs"
+
+
+@isctest.mark.with_json_c
+def test_keepalive_json(dig, ns1):
+    """
+    Check that +keepalive is sent as the empty option and answered in
+    tenths of a second with +json.
+    """
+    result = dig(f"@{ns1.ip} +json +qr +keepalive . soa +tcp")
+    assert edns_json_option(result.out, "KEEPALIVE", "query")["value"] is None
+    assert edns_json_option(result.out, "KEEPALIVE", "response")["value"] == 300
 
 
 @pytest.mark.parametrize(
@@ -989,6 +1075,40 @@ def test_ednsopt_ede_yaml_invalid(dig, ns3, payload, expected):
     assert edns_yaml(result.out)["EDE"] == expected
 
 
+@isctest.mark.with_json_c
+@pytest.mark.parametrize(
+    "payload,value",
+    [
+        param(
+            "ede:0000666f6f",
+            {"CODE": 0, "Purpose": "Other", "TEXT": "foo"},
+            id="first-defined-code",
+        ),
+        param(
+            "ede:0023",
+            {"CODE": 35, "Purpose": "Blocked by Upstream DNS Server"},
+            id="last-defined-code",
+        ),
+        param("ede:0040666f6f", {"CODE": 64, "TEXT": "foo"}, id="undefined-code"),
+        param(
+            "ede:0000666f6f225c",
+            {"CODE": 0, "Purpose": "Other", "TEXT": 'foo"\\'},
+            id="specials",
+        ),
+        param("ede", "", id="empty"),
+        param("ede:00", "00", id="too-short"),
+    ],
+)
+def test_ednsopt_ede_json(dig, ns3, payload, value):
+    """
+    Check the EDE option value with +json: the decoded object, with the
+    purpose only for codes IANA names and the text only when present,
+    and the base16 contents when the payload is too short to decode.
+    """
+    result = dig(f"@{ns3.ip} +json +ednsopt={payload} a.example +qr")
+    assert edns_json_option(result.out, "EDE")["value"] == value
+
+
 def test_ednsopt_malformed(dig, ns3):
     """
     Check that dig handles the malformed option '+ednsopt=:'
@@ -1028,6 +1148,23 @@ def test_zoneversion_yaml(dig, ns2):
     }
 
 
+@isctest.mark.with_json_c
+def test_zoneversion_json(dig, ns2):
+    """
+    Check +json +zoneversion against an authoritative server: the zone
+    derived from the question name and the serial decoded from the
+    version.
+    """
+    result = dig(f"@{ns2.ip} +json +zoneversion a.example")
+    assert edns_json_option(result.out, "ZONEVERSION", "response")["value"] == {
+        "LABELCOUNT": 1,
+        "TYPE": 0,
+        "VERSION": "773639A7",
+        "ZONE": "example.",
+        "SERIAL": 2000042407,
+    }
+
+
 def test_ednsopt_zoneversion(dig, ns2):
     """
     Check that a ZONEVERSION option sent in a query returns FORMERR.
@@ -1062,6 +1199,22 @@ def test_zoneversion_non_serial_yaml(dig, ns2):
     """
     result = dig(f"@{ns2.ip} +qr +ednsopt=ZONEVERSION:0100000007DA a.example +yaml")
     assert "ZONEVERSION" in edns_yaml(result.out)
+
+
+@isctest.mark.with_json_c
+def test_zoneversion_in_query_json(dig, ns2):
+    """
+    Check that a ZONEVERSION option sent in a query is decoded in the
+    +json query message like a response one.
+    """
+    result = dig(f"@{ns2.ip} +qr +ednsopt=ZONEVERSION:0100000007DA a.example +json")
+    assert edns_json_option(result.out, "ZONEVERSION")["value"] == {
+        "LABELCOUNT": 1,
+        "TYPE": 0,
+        "VERSION": "000007DA",
+        "ZONE": "example.",
+        "SERIAL": 2010,
+    }
 
 
 def test_ednsflags_reenables_edns(dig, ns3):
@@ -1166,12 +1319,39 @@ def test_subnet_zero_yaml(dig, ns2, option, subnet):
     assert edns_yaml(result.out, "response")["CLIENT-SUBNET"] == subnet
 
 
+@isctest.mark.with_json_c
+@pytest.mark.parametrize(
+    "option,subnet",
+    [
+        param("+subnet=0/0", "0.0.0.0/0"),
+        param("+subnet=0", "0.0.0.0/0"),
+        param("+subnet=::/0", "::/0"),
+    ],
+)
+def test_subnet_zero_json(dig, ns2, option, subnet):
+    """
+    Check that a zero-length client subnet is echoed as ECS in the
+    +json response, without the zero scope.
+    """
+    result = dig(f"+json +tcp @{ns2.ip} {option} A a.example")
+    assert edns_json_option(result.out, "ECS", "response")["value"] == subnet
+
+
 def test_subnet_yaml(dig, ns2):
     """
     Check that +subnet=dead::/16 is shown in the +yaml query.
     """
     result = dig(f"+yaml +tcp @{ns2.ip} +qr +subnet=dead::/16 A a.example")
     assert edns_yaml(result.out)["CLIENT-SUBNET"] == "dead::/16/0"
+
+
+@isctest.mark.with_json_c
+def test_subnet_json(dig, ns2):
+    """
+    Check that +subnet=dead::/16 is the ECS option of the +json query.
+    """
+    result = dig(f"+json +tcp @{ns2.ip} +qr +subnet=dead::/16 A a.example")
+    assert edns_json_option(result.out, "ECS")["value"] == "dead::/16"
 
 
 def test_subnet_raw_zero(dig, ns2):
@@ -1466,6 +1646,24 @@ def test_yaml_valid_when_no_server_reached(dig, ans7):
     assert parse_yaml(result.out)[0]["type"] == "DIG_ERROR"
 
 
+@isctest.mark.with_json_c
+def test_json_valid_when_no_server_reached(dig, ans7):
+    """
+    Check that dig +json produces only JSON when no servers could be
+    reached; the ";"-prefixed startup banner must not precede the ERROR
+    line.  The query name is deliberately placed before +json on the
+    command line, which makes dig build the banner (while +cmd is still
+    in effect) before switching to JSON output.
+    """
+    result = dig(
+        f"silent.example @{ans7.ip} +notcp +timeout=1 +tries=1 +json",
+        raise_on_exception=False,
+    )
+    assert result.rc != 0
+    lines = isctest.jsonout.check("dig", result.out)
+    assert lines[-1]["type"] == "ERROR"
+
+
 @isctest.mark.with_ipv6
 def test_source_address_both_families_no_crash(dig, ns1):
     """
@@ -1503,6 +1701,19 @@ def test_yaml_ipv6_trailing_zeroes(dig, ns3):
     assert answer == "d.example. 300 IN AAAA fd92:7065:b8e:ffff::0"
 
 
+@isctest.mark.with_json_c
+def test_json_ipv6_trailing_zeroes(dig, ns3):
+    """
+    Check dig +json output of an IPv6 address ending in zeroes: the
+    presentation form, with no trailing zero appended.
+    """
+    result = dig(f"+json @{ns3.ip} aaaa d.example")
+    answer = isctest.jsonout.check("dig", result.out)[0]["responseMessage"][
+        "answerRRs"
+    ][0]
+    assert answer["rdataAAAA"] == "fd92:7065:b8e:ffff::"
+
+
 @pytest.mark.parametrize(
     "qname", ["yaml", "'.yaml", "[.yaml", "{.yaml", "&.yaml", "#.yaml"]
 )
@@ -1518,6 +1729,23 @@ def test_yaml_special_characters_in_qname(dig, ns3, qname):
     response = parse_yaml(result.out)[1]["message"]["response_message_data"]
     answer = response["ANSWER_SECTION"][0]
     assert answer == f'{qname}.example. 300 IN TXT "a: b"'
+
+
+@isctest.mark.with_json_c
+@pytest.mark.parametrize(
+    "qname", ["yaml", "'.yaml", "[.yaml", "{.yaml", "&.yaml", "#.yaml"]
+)
+def test_json_special_characters_in_qname(dig, ns3, qname):
+    """
+    Check that qnames containing characters special to YAML pass
+    through dig +json output unchanged in the query and the answer.
+    """
+    result = dig(f"@{ns3.ip} +json {qname}.example TXT +qr")
+    line = isctest.jsonout.check("dig", result.out)[0]
+    assert line["queryMessage"]["QNAME"] == f"{qname}.example."
+    answer = line["responseMessage"]["answerRRs"][0]
+    assert answer["NAME"] == f"{qname}.example."
+    assert answer["rdataTXT"] == '"a: b"'
 
 
 def test_yaml_character_values(dig, ns3):
@@ -1539,6 +1767,29 @@ def test_yaml_character_values(dig, ns3):
     answer = response["ANSWER_SECTION"][0]
     strings = " ".join(quoted(i) for i in range(256))
     assert answer == f"all.yaml.example. 300 IN TXT {strings}"
+
+
+@isctest.mark.with_json_c
+def test_json_character_values(dig, ns3):
+    """
+    Check that all 256 character values of a TXT record reach dig +json
+    output in presentation form: \\DDD escapes for the non-printable
+    octets and backslash escapes for the quote and the backslash.
+    """
+
+    def quoted(i):
+        char = chr(i)
+        if char in ('"', "\\"):
+            return f'"\\{char}"'
+        if 32 <= i <= 126:
+            return f'"{char}"'
+        return f'"\\{i:03d}"'
+
+    result = dig(f"@{ns3.ip} +json all.yaml.example TXT")
+    answer = isctest.jsonout.check("dig", result.out)[0]["responseMessage"][
+        "answerRRs"
+    ][0]
+    assert answer["rdataTXT"] == " ".join(quoted(i) for i in range(256))
 
 
 def test_deflag(dig, ns3):
