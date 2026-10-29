@@ -99,10 +99,13 @@ typedef struct dig_searchlist dig_searchlist_t;
 
 #define DIG_VALID_QUERY(x) ISC_MAGIC_VALID((x), DIG_QUERY_MAGIC)
 
+struct json_object;
+
 /*% The dig_lookup structure */
 struct dig_lookup {
 	unsigned int magic;
 	isc_refcount_t references;
+	struct json_object *json_events; /*%< +json: events awaiting a line */
 	bool aaonly, adflag, badcookie, besteffort, cdflag, cleared, coflag,
 		comments, dns64prefix, deflag, dnssec, doing_xfr, done_as_is,
 		ednsneg, expandaaaa, svcparamkeycompat, expire, fuzzing,
@@ -379,19 +382,55 @@ extern isc_result_t (*dighost_printmessage)(dig_query_t *query,
 					    dns_message_t *msg, bool headers);
 
 /*
- * Print an error message in the appropriate format.
+ * Print an error message in the appropriate format.  'lookup' is the
+ * lookup the error ends, or NULL when there is none.
  */
-extern void (*dighost_error)(const char *format, ...);
+extern void (*dighost_error)(dig_lookup_t *lookup, const char *format, ...);
+
+/*
+ * The comments and warnings dig can print about a lookup, identified so
+ * that structured output can name them.
+ */
+typedef enum {
+	DIG_EVENT_BADVERS,
+	DIG_EVENT_MSG_TRUNCATED,
+	DIG_EVENT_BADCOOKIE,
+	DIG_EVENT_SERVFAIL,
+	DIG_EVENT_RECURSION_NOT_AVAILABLE,
+	DIG_EVENT_BAD_REFERRAL,
+	DIG_EVENT_HORIZONTAL_REFERRAL,
+	DIG_EVENT_MAPPED_ADDRESS,
+	DIG_EVENT_NO_NAMESERVERS,
+	DIG_EVENT_TLS_SETUP_FAILED,
+	DIG_EVENT_UDP_SETUP_FAILED,
+	DIG_EVENT_TLS_VERIFY_FAILED,
+	DIG_EVENT_CONNECTION_FAILED,
+	DIG_EVENT_COMMUNICATIONS_ERROR,
+	DIG_EVENT_ID_MISMATCH,
+	DIG_EVENT_SHORT_MESSAGE,
+	DIG_EVENT_QR_NOT_SET,
+	DIG_EVENT_MALFORMED_MESSAGE,
+	DIG_EVENT_OPCODE_MISMATCH,
+	DIG_EVENT_MISSING_QUESTION,
+	DIG_EVENT_QUESTION_MISMATCH,
+	DIG_EVENT_MISSING_OPT,
+	DIG_EVENT_COOKIE_MISMATCH,
+	DIG_EVENT_COOKIE_BAD_TOKEN,
+	DIG_EVENT_TSIG_VERIFY_FAILED,
+	DIG_EVENT_MAX
+} dig_event_t;
 
 /*
  * Print a warning message in the appropriate format.
  */
-extern void (*dighost_warning)(const char *format, ...);
+extern void (*dighost_warning)(dig_lookup_t *lookup, dig_event_t event,
+			       const char *format, ...);
 
 /*
  * Print a comment in the appropriate format.
  */
-extern void (*dighost_comments)(dig_lookup_t *lookup, const char *format, ...);
+extern void (*dighost_comments)(dig_lookup_t *lookup, dig_event_t event,
+				const char *format, ...);
 
 /*%<
  * Print the final result of the lookup.

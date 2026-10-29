@@ -1617,6 +1617,7 @@ executable(
         libisccfg_dep,
 
         idn2_dep,
+        json_c_dep,
     ],
 )
 
@@ -1817,8 +1818,9 @@ executable(
         libisc_dep,
         libisccfg_dep,
 
-        idn2_dep,
         edit_dep,
+        idn2_dep,
+        json_c_dep,
     ],
 )
 

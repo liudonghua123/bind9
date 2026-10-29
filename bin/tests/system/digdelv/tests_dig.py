@@ -525,6 +525,43 @@ def test_json_transfer_failed(dig, ns2):
 
 
 @isctest.mark.with_json_c
+def test_json_events_on_error_line(dig, ans6):
+    """
+    Check that the warnings of a lookup that ends without a response
+    are carried as events on its ERROR line, in order, regardless of
+    +nocomments.
+    """
+    result = dig(
+        f"+json +nocomments +tries=1 +timeout=1 @{ans6.ip} cname foo.bar",
+        raise_on_exception=False,
+    )
+    lines = isctest.jsonout.check("dig", result.out)
+    assert lines[-1]["type"] == "ERROR"
+    assert lines[-1]["error"]["text"] == "no servers could be reached"
+    assert {
+        "type": "OPCODE_MISMATCH",
+        "text": "Warning: Opcode mismatch: expected QUERY, got UPDATE",
+    } in lines[-1]["events"]
+
+
+@isctest.mark.with_json_c
+def test_json_events_connection_failed(dig, ns3):
+    """
+    Check that a refused TCP connection is an event with the text of
+    the text-mode warning.
+    """
+    result = dig(
+        f"+json +tcp +tries=1 @{ns3.ip} -p 1 a.example", raise_on_exception=False
+    )
+    lines = isctest.jsonout.check("dig", result.out)
+    assert lines[-1]["type"] == "ERROR"
+    events = lines[-1]["events"]
+    assert events[0]["type"] == "CONNECTION_FAILED"
+    assert events[0]["text"].startswith(f"Connection to {ns3.ip}#1(")
+    assert events[0]["text"].endswith("failed: connection refused.")
+
+
+@isctest.mark.with_json_c
 def test_json_timestamp_precision(dig, ns3):
     """
     Check that -u gives dateString and dateSeconds microsecond precision.
@@ -546,9 +583,11 @@ def test_json_error_line(dig, ns3):
         f"+json +qr +time=1 +tries=1 @{ns3.ip} -p 1 a.example",
         raise_on_exception=False,
     )
-    assert isctest.jsonout.check("dig", result.out) == [
-        {"type": "ERROR", "error": {"text": "no servers could be reached"}}
-    ]
+    lines = isctest.jsonout.check("dig", result.out)
+    assert len(lines) == 1
+    assert lines[0]["type"] == "ERROR"
+    assert lines[0]["error"] == {"text": "no servers could be reached"}
+    assert "queryMessage" not in lines[0]
 
 
 def test_local_reserved_warning(dig, ns3):

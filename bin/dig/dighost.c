@@ -84,6 +84,10 @@
 
 #include "dighost.h"
 
+#ifdef HAVE_JSON_C
+#include <json_object.h>
+#endif /* ifdef HAVE_JSON_C */
+
 #define systemlocale(l) (void)setlocale(l, "")
 #define resetlocale(l)	(void)setlocale(l, "C")
 
@@ -150,7 +154,8 @@ dig_lookup_t *current_lookup = NULL;
 #define DIG_MAX_ADDRESSES 20
 
 static void
-default_warnerr(const char *format, ...) {
+default_warnerr(dig_lookup_t *lookup, const char *format, ...) {
+	UNUSED(lookup);
 	va_list args;
 
 	printf(";; ");
@@ -161,7 +166,24 @@ default_warnerr(const char *format, ...) {
 }
 
 static void
-default_comments(dig_lookup_t *lookup, const char *format, ...) {
+default_warning(dig_lookup_t *lookup, dig_event_t event, const char *format,
+		...) {
+	UNUSED(lookup);
+	UNUSED(event);
+	va_list args;
+
+	printf(";; ");
+	va_start(args, format);
+	vprintf(format, args);
+	va_end(args);
+	printf("\n");
+}
+
+static void
+default_comments(dig_lookup_t *lookup, dig_event_t event, const char *format,
+		 ...) {
+	UNUSED(event);
+
 	va_list args;
 
 	if (lookup->comments) {
@@ -179,12 +201,14 @@ isc_result_t (*dighost_printmessage)(dig_query_t *query,
 				     const isc_buffer_t *msgbuf,
 				     dns_message_t *msg, bool headers);
 
-void (*dighost_error)(const char *format, ...) = default_warnerr;
+void (*dighost_error)(dig_lookup_t *lookup, const char *format,
+		      ...) = default_warnerr;
 
-void (*dighost_warning)(const char *format, ...) = default_warnerr;
+void (*dighost_warning)(dig_lookup_t *lookup, dig_event_t event,
+			const char *format, ...) = default_warning;
 
-void (*dighost_comments)(dig_lookup_t *lookup, const char *format,
-			 ...) = default_comments;
+void (*dighost_comments)(dig_lookup_t *lookup, dig_event_t event,
+			 const char *format, ...) = default_comments;
 
 void (*dighost_received)(unsigned int bytes, isc_sockaddr_t *from,
 			 dig_query_t *query);
@@ -752,6 +776,9 @@ clone_lookup(dig_lookup_t *lookold, bool servers) {
 	looknew->expandaaaa = lookold->expandaaaa;
 	looknew->svcparamkeycompat = lookold->svcparamkeycompat;
 	looknew->qr = lookold->qr;
+	/* The events recorded so far follow the lookup into its retry. */
+	looknew->json_events = lookold->json_events;
+	lookold->json_events = NULL;
 	looknew->idnin = lookold->idnin;
 	looknew->idnout = lookold->idnout;
 	looknew->udpsize = lookold->udpsize;
@@ -1523,6 +1550,11 @@ _destroy_lookup(dig_lookup_t *lookup) {
 	if (lookup->sendmsg != NULL) {
 		dns_message_detach(&lookup->sendmsg);
 	}
+#ifdef HAVE_JSON_C
+	if (lookup->json_events != NULL) {
+		json_object_put(lookup->json_events);
+	}
+#endif /* ifdef HAVE_JSON_C */
 	if (lookup->querysig != NULL) {
 		debug("freeing buffer %p", lookup->querysig);
 		isc_buffer_free(&lookup->querysig);
@@ -1823,13 +1855,18 @@ followup_lookup(dns_message_t *msg, dig_query_t *query, dns_section_t section) {
 							&nlabels);
 			if (namereln == dns_namereln_equal) {
 				if (!horizontal) {
-					dighost_warning("BAD (HORIZONTAL) "
-							"REFERRAL");
+					dighost_warning(
+						query->lookup,
+						DIG_EVENT_HORIZONTAL_REFERRAL,
+						"BAD (HORIZONTAL) "
+						"REFERRAL");
 				}
 				horizontal = true;
 			} else if (namereln != dns_namereln_subdomain) {
 				if (!bad) {
-					dighost_warning("BAD REFERRAL");
+					dighost_warning(query->lookup,
+							DIG_EVENT_BAD_REFERRAL,
+							"BAD REFERRAL");
 				}
 				bad = true;
 				continue;
@@ -2626,7 +2663,7 @@ nssearch_next(dig_lookup_t *l, dig_query_t *q) {
 		 * cancel and clear the lookup.
 		 */
 		if (check_if_queries_done(l, q) && !l->ns_search_success) {
-			dighost_error("NS servers could not be reached");
+			dighost_error(l, "NS servers could not be reached");
 			if (exitcode < 9) {
 				exitcode = 9;
 			}
@@ -2907,10 +2944,12 @@ start_tcp(dig_query_t *query) {
 	{
 		isc_netaddr_t netaddr;
 		char buf[ISC_NETADDR_FORMATSIZE];
+		dig_lookup_t *l = query->lookup;
 
 		isc_netaddr_fromsockaddr(&netaddr, &query->sockaddr);
 		isc_netaddr_format(&netaddr, buf, sizeof(buf));
-		dighost_warning("Skipping mapped address '%s'", buf);
+		dighost_warning(l, DIG_EVENT_MAPPED_ADDRESS,
+				"Skipping mapped address '%s'", buf);
 
 		if (ISC_LINK_LINKED(query, link)) {
 			next = ISC_LIST_NEXT(query, link);
@@ -2919,7 +2958,8 @@ start_tcp(dig_query_t *query) {
 		}
 		query_detach(&query);
 		if (next == NULL) {
-			dighost_warning("No acceptable nameservers");
+			dighost_warning(l, DIG_EVENT_NO_NAMESERVERS,
+					"No acceptable nameservers");
 			clear_current_lookup();
 		} else {
 			start_tcp(next);
@@ -3018,10 +3058,12 @@ failure_tls:
 	if (query->lookup->tls_key_file_set != query->lookup->tls_cert_file_set)
 	{
 		dighost_warning(
+			query->lookup, DIG_EVENT_TLS_SETUP_FAILED,
 			"both TLS client certificate and key file must be "
 			"specified a the same time");
 	} else {
-		dighost_warning("TLS context cannot be created");
+		dighost_warning(query->lookup, DIG_EVENT_TLS_SETUP_FAILED,
+				"TLS context cannot be created");
 	}
 
 	if (ISC_LINK_LINKED(query, link)) {
@@ -3052,9 +3094,9 @@ print_query_size(dig_query_t *query) {
  * comment they have always printed.
  */
 static void
-transfer_failed(const char *text) {
+transfer_failed(dig_lookup_t *lookup, const char *text) {
 	if (json) {
-		dighost_error("%s", text);
+		dighost_error(lookup, "%s", text);
 	} else {
 		printf("; %s\n", text);
 	}
@@ -3134,7 +3176,8 @@ udp_ready(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 	if (eresult != ISC_R_SUCCESS) {
 		debug("udp setup failed: %s", isc_result_totext(eresult));
 		isc_sockaddr_format(&query->sockaddr, sockstr, sizeof(sockstr));
-		dighost_warning("UDP setup with %s(%s) for %s failed: %s.",
+		dighost_warning(l, DIG_EVENT_UDP_SETUP_FAILED,
+				"UDP setup with %s(%s) for %s failed: %s.",
 				sockstr, query->servname, l->textname,
 				isc_result_totext(eresult));
 
@@ -3172,6 +3215,7 @@ udp_ready(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 		query_detach(&query);
 		if (next == NULL) {
 			cancel_lookup(l);
+			dighost_error(l, "no servers could be reached");
 		}
 		lookup_detach(&l);
 
@@ -3179,7 +3223,6 @@ udp_ready(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 			start_udp(next);
 			check_if_done();
 		} else {
-			dighost_error("no servers could be reached");
 			clear_current_lookup();
 		}
 
@@ -3252,14 +3295,17 @@ start_udp(dig_query_t *query) {
 	{
 		isc_netaddr_t netaddr;
 		char buf[ISC_NETADDR_FORMATSIZE];
+		dig_lookup_t *l = query->lookup;
 
 		isc_netaddr_fromsockaddr(&netaddr, &query->sockaddr);
 		isc_netaddr_format(&netaddr, buf, sizeof(buf));
-		dighost_warning("Skipping mapped address '%s'", buf);
+		dighost_warning(l, DIG_EVENT_MAPPED_ADDRESS,
+				"Skipping mapped address '%s'", buf);
 		next = ISC_LIST_NEXT(query, link);
 		query_detach(&query);
 		if (next == NULL) {
-			dighost_warning("No acceptable nameservers");
+			dighost_warning(l, DIG_EVENT_NO_NAMESERVERS,
+					"No acceptable nameservers");
 			clear_current_lookup();
 		} else {
 			start_udp(next);
@@ -3386,10 +3432,10 @@ force_next(dig_query_t *query) {
 		isc_netaddr_fromsockaddr(&netaddr, &query->sockaddr);
 		isc_netaddr_format(&netaddr, buf, sizeof(buf));
 
-		dighost_error("no response from %s", buf);
+		dighost_error(l, "no response from %s", buf);
 	} else {
 		print_cmdline(l);
-		dighost_error("no servers could be reached");
+		dighost_error(l, "no servers could be reached");
 	}
 
 	if (exitcode < 9) {
@@ -3448,7 +3494,8 @@ launch_next_query(dig_query_t *query) {
 	{
 		isc_result_t result = isc_nm_xfr_checkperm(query->handle);
 		if (result != ISC_R_SUCCESS) {
-			dighost_error("zone transfers over the established TLS "
+			dighost_error(l,
+				      "zone transfers over the established TLS "
 				      "connection are not allowed: %s",
 				      isc_result_totext(result));
 			isc_refcount_decrement0(&recvcount);
@@ -3544,6 +3591,7 @@ tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 		isc_sockaddr_format(&query->sockaddr, sockstr, sizeof(sockstr));
 		if (eresult == ISC_R_TLSBADPEERCERT) {
 			dighost_warning(
+				l, DIG_EVENT_TLS_VERIFY_FAILED,
 				"TLS peer certificate verification for "
 				"%s failed: %s",
 				sockstr,
@@ -3551,7 +3599,7 @@ tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 		} else if (query->lookup->rdtype == dns_rdatatype_ixfr ||
 			   query->lookup->rdtype == dns_rdatatype_axfr)
 		{
-			transfer_failed("Transfer failed.");
+			transfer_failed(l, "Transfer failed.");
 		}
 
 		if (!query->canceled) {
@@ -3568,7 +3616,8 @@ tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 		debug("unsuccessful connection: %s",
 		      isc_result_totext(eresult));
 		isc_sockaddr_format(&query->sockaddr, sockstr, sizeof(sockstr));
-		dighost_warning("Connection to %s(%s) for %s failed: %s.",
+		dighost_warning(l, DIG_EVENT_CONNECTION_FAILED,
+				"Connection to %s(%s) for %s failed: %s.",
 				sockstr, query->servname, l->textname,
 				isc_result_totext(eresult));
 
@@ -3606,6 +3655,7 @@ tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 		query_detach(&query);
 		if (next == NULL) {
 			cancel_lookup(l);
+			dighost_error(l, "no servers could be reached");
 		}
 		lookup_detach(&l);
 
@@ -3613,7 +3663,6 @@ tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 			start_tcp(next);
 			check_if_done();
 		} else {
-			dighost_error("no servers could be reached");
 			clear_current_lookup();
 		}
 
@@ -3671,7 +3720,7 @@ check_for_more_data(dig_lookup_t *lookup, dig_query_t *query,
 	query->byte_count += len;
 
 	if (ISC_LIST_EMPTY(msg->sections[DNS_SECTION_ANSWER])) {
-		transfer_failed("Transfer failed.");
+		transfer_failed(query->lookup, "Transfer failed.");
 		return true;
 	}
 	MSG_SECTION_FOREACH(msg, DNS_SECTION_ANSWER, name) {
@@ -3689,6 +3738,7 @@ check_for_more_data(dig_lookup_t *lookup, dig_query_t *query,
 				    (rdata.type != dns_rdatatype_soa))
 				{
 					transfer_failed(
+						query->lookup,
 						"Transfer failed.  Didn't "
 						"start with SOA answer.");
 					return true;
@@ -3800,12 +3850,14 @@ process_cookie(dig_lookup_t *l, dns_message_t *msg, isc_buffer_t *optbuf,
 		if (isc_safe_memequal(isc_buffer_current(optbuf), sent, 8)) {
 			msg->cc_ok = 1;
 		} else {
-			dighost_warning("Warning: Client COOKIE mismatch");
+			dighost_warning(l, DIG_EVENT_COOKIE_MISMATCH,
+					"Warning: Client COOKIE mismatch");
 			msg->cc_bad = 1;
 			copy = false;
 		}
 	} else {
-		dighost_warning("Warning: COOKIE bad token (too short)");
+		dighost_warning(l, DIG_EVENT_COOKIE_BAD_TOKEN,
+				"Warning: COOKIE bad token (too short)");
 		msg->cc_bad = 1;
 		copy = false;
 	}
@@ -3952,7 +4004,8 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 			isc_sockaddr_format(&query->sockaddr, sockstr,
 					    sizeof(sockstr));
 
-			dighost_warning("communications error to %s: %s",
+			dighost_warning(l, DIG_EVENT_COMMUNICATIONS_ERROR,
+					"communications error to %s: %s",
 					sockstr, isc_result_totext(eresult));
 
 			/*
@@ -3970,7 +4023,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 			 */
 			if (!l->ns_search_success) {
 				dighost_error(
-					"NS servers could not be reached");
+					l, "NS servers could not be reached");
 				if (exitcode < 9) {
 					exitcode = 9;
 				}
@@ -3984,7 +4037,8 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 		char sockstr[ISC_SOCKADDR_FORMATSIZE];
 
 		isc_sockaddr_format(&query->sockaddr, sockstr, sizeof(sockstr));
-		dighost_warning("communications error to %s: %s", sockstr,
+		dighost_warning(l, DIG_EVENT_COMMUNICATIONS_ERROR,
+				"communications error to %s: %s", sockstr,
 				isc_result_totext(eresult));
 
 		if (l->retries > 1 && !l->tcp_mode) {
@@ -4057,7 +4111,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 			 * and cancel the lookup.
 			 */
 			print_cmdline(l);
-			dighost_error("no servers could be reached");
+			dighost_error(l, "no servers could be reached");
 
 			if (exitcode < 9) {
 				exitcode = 9;
@@ -4083,7 +4137,9 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 			bool fail = true;
 			if (result == ISC_R_SUCCESS) {
 				if (!query->first_soa_rcvd || query->warn_id) {
-					dighost_warning("%s: ID mismatch: "
+					dighost_warning(l,
+							DIG_EVENT_ID_MISMATCH,
+							"%s: ID mismatch: "
 							"expected ID %u, got "
 							"%u",
 							query->first_soa_rcvd
@@ -4096,7 +4152,8 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 				}
 				query->warn_id = false;
 			} else {
-				dighost_warning("ERROR: short (< header size) "
+				dighost_warning(l, DIG_EVENT_SHORT_MESSAGE,
+						"ERROR: short (< header size) "
 						"message");
 			}
 			if (fail) {
@@ -4104,17 +4161,20 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 			}
 			match = true;
 		} else if (result == ISC_R_SUCCESS) {
-			dighost_warning("Warning: ID mismatch: expected ID %u,"
+			dighost_warning(l, DIG_EVENT_ID_MISMATCH,
+					"Warning: ID mismatch: expected ID %u,"
 					" got %u",
 					l->sendmsg->id, id);
 		} else {
-			dighost_warning("Warning: short (< header size) "
+			dighost_warning(l, DIG_EVENT_SHORT_MESSAGE,
+					"Warning: short (< header size) "
 					"message received");
 		}
 	}
 
 	if (result == ISC_R_SUCCESS && (msgflags & DNS_MESSAGEFLAG_QR) == 0) {
-		dighost_warning("Warning: query response not set");
+		dighost_warning(l, DIG_EVENT_QR_NOT_SET,
+				"Warning: query response not set");
 	}
 
 	if (!match) {
@@ -4159,7 +4219,8 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 
 	result = dns_message_parse(msg, &b, parseflags);
 	if (result == DNS_R_RECOVERABLE) {
-		dighost_warning("Warning: Message parser reports malformed "
+		dighost_warning(l, DIG_EVENT_MALFORMED_MESSAGE,
+				"Warning: Message parser reports malformed "
 				"message packet.");
 	} else if (result != ISC_R_SUCCESS) {
 		if (!yaml && !json) {
@@ -4181,7 +4242,8 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 		result = dns_opcode_totext(msg->opcode, &b);
 		check_result(result, "dns_opcode_totext");
 
-		dighost_warning("Warning: Opcode mismatch: expected %s, got %s",
+		dighost_warning(l, DIG_EVENT_OPCODE_MISMATCH,
+				"Warning: Opcode mismatch: expected %s, got %s",
 				expect, got);
 
 		isc_refcount_increment0(&recvcount);
@@ -4194,10 +4256,12 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 	if (msg->counts[DNS_SECTION_QUESTION] == 0) {
 		if (l->doing_xfr) {
 			if (query->msg_count == 0) {
-				dighost_warning("missing question section");
+				dighost_warning(l, DIG_EVENT_MISSING_QUESTION,
+						"missing question section");
 			}
 		} else if (!l->header_only && msg->opcode == dns_opcode_query) {
-			dighost_warning("missing question section");
+			dighost_warning(l, DIG_EVENT_MISSING_QUESTION,
+					"missing question section");
 		}
 	} else {
 		match = true;
@@ -4218,11 +4282,12 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 					dns_rdataclass_format(rdataset->rdclass,
 							      classbuf,
 							      sizeof(classbuf));
-					dighost_warning(";; Question section "
-							"mismatch: got "
-							"%s/%s/%s",
-							namestr, typebuf,
-							classbuf);
+					dighost_warning(
+						l, DIG_EVENT_QUESTION_MISMATCH,
+						"Question section "
+						"mismatch: got "
+						"%s/%s/%s",
+						namestr, typebuf, classbuf);
 					match = false;
 				}
 			}
@@ -4257,7 +4322,8 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 		/*
 		 * Add minimum EDNS version required checks here if needed.
 		 */
-		dighost_comments(l, "BADVERS, retrying with EDNS version %u.",
+		dighost_comments(l, DIG_EVENT_BADVERS,
+				 "BADVERS, retrying with EDNS version %u.",
 				 (unsigned int)newedns);
 		l->edns = newedns;
 		/*
@@ -4284,7 +4350,8 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 		if (l->cookie == NULL && l->sendcookie && msg->opt != NULL) {
 			process_opt(l, msg);
 		}
-		dighost_comments(l, "Truncated, retrying in TCP mode.");
+		dighost_comments(l, DIG_EVENT_MSG_TRUNCATED,
+				 "Truncated, retrying in TCP mode.");
 		n = requeue_lookup(l, true);
 		n->tcp_mode = true;
 		if (l->trace && l->trace_root) {
@@ -4303,7 +4370,8 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 				dighost_received(isc_buffer_usedlength(&b),
 						 &peer, query);
 			}
-			dighost_comments(l, "BADCOOKIE, retrying%s.",
+			dighost_comments(l, DIG_EVENT_BADCOOKIE,
+					 "BADCOOKIE, retrying%s.",
 					 l->seenbadcookie ? " in TCP mode"
 							  : "");
 			n = requeue_lookup(l, true);
@@ -4326,12 +4394,16 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 				   !l->servfail_stops)
 					  ? "SERVFAIL reply"
 					  : "recursion not available";
+		dig_event_t event = (msg->rcode == dns_rcode_servfail &&
+				     !l->servfail_stops)
+					    ? DIG_EVENT_SERVFAIL
+					    : DIG_EVENT_RECURSION_NOT_AVAILABLE;
 		dig_query_t *next = ISC_LIST_NEXT(query, link);
 		if (l->current_query == query) {
 			query_detach(&l->current_query);
 		}
 		if (next != NULL && (!l->ns_search_only || l->trace_root)) {
-			dighost_comments(l,
+			dighost_comments(l, event,
 					 "Got %s from %s, trying next server",
 					 err, query->servname);
 			debug("sending query %p", next);
@@ -4346,7 +4418,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 
 			goto detach_query;
 		} else {
-			dighost_comments(l, "Got %s from %s", err,
+			dighost_comments(l, event, "Got %s from %s", err,
 					 query->servname);
 		}
 	}
@@ -4354,7 +4426,8 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 	if (tsigkey != NULL) {
 		result = dns_tsig_verify(&b, msg, NULL, NULL);
 		if (result != ISC_R_SUCCESS) {
-			dighost_warning("Couldn't verify signature: %s",
+			dighost_warning(l, DIG_EVENT_TSIG_VERIFY_FAILED,
+					"Couldn't verify signature: %s",
 					isc_result_totext(result));
 			validated = false;
 		}
@@ -4404,7 +4477,8 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 	if (!done_process_opt) {
 		if (l->cookie != NULL) {
 			if (msg->opt == NULL) {
-				dighost_warning("expected opt record in "
+				dighost_warning(l, DIG_EVENT_MISSING_OPT,
+						"expected opt record in "
 						"response");
 			} else {
 				process_opt(l, msg);

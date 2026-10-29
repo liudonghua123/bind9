@@ -671,6 +671,78 @@ json_envelope(dig_query_t *query) {
 	return dns_json_envelope(json_socket_protocol(query->lookup),
 				 &query->sockaddr, localp);
 }
+
+static const char *json_event_names[DIG_EVENT_MAX] = {
+	[DIG_EVENT_BADVERS] = "BADVERS",
+	[DIG_EVENT_MSG_TRUNCATED] = "MSG_TRUNCATED",
+	[DIG_EVENT_BADCOOKIE] = "BADCOOKIE",
+	[DIG_EVENT_SERVFAIL] = "SERVFAIL",
+	[DIG_EVENT_RECURSION_NOT_AVAILABLE] = "RECURSION_NOT_AVAILABLE",
+	[DIG_EVENT_BAD_REFERRAL] = "BAD_REFERRAL",
+	[DIG_EVENT_HORIZONTAL_REFERRAL] = "HORIZONTAL_REFERRAL",
+	[DIG_EVENT_MAPPED_ADDRESS] = "MAPPED_ADDRESS",
+	[DIG_EVENT_NO_NAMESERVERS] = "NO_NAMESERVERS",
+	[DIG_EVENT_TLS_SETUP_FAILED] = "TLS_SETUP_FAILED",
+	[DIG_EVENT_UDP_SETUP_FAILED] = "UDP_SETUP_FAILED",
+	[DIG_EVENT_TLS_VERIFY_FAILED] = "TLS_VERIFY_FAILED",
+	[DIG_EVENT_CONNECTION_FAILED] = "CONNECTION_FAILED",
+	[DIG_EVENT_COMMUNICATIONS_ERROR] = "COMMUNICATIONS_ERROR",
+	[DIG_EVENT_ID_MISMATCH] = "ID_MISMATCH",
+	[DIG_EVENT_SHORT_MESSAGE] = "SHORT_MESSAGE",
+	[DIG_EVENT_QR_NOT_SET] = "QR_NOT_SET",
+	[DIG_EVENT_MALFORMED_MESSAGE] = "MALFORMED_MESSAGE",
+	[DIG_EVENT_OPCODE_MISMATCH] = "OPCODE_MISMATCH",
+	[DIG_EVENT_MISSING_QUESTION] = "MISSING_QUESTION",
+	[DIG_EVENT_QUESTION_MISMATCH] = "QUESTION_MISMATCH",
+	[DIG_EVENT_MISSING_OPT] = "MISSING_OPT",
+	[DIG_EVENT_COOKIE_MISMATCH] = "COOKIE_MISMATCH",
+	[DIG_EVENT_COOKIE_BAD_TOKEN] = "COOKIE_BAD_TOKEN",
+	[DIG_EVENT_TSIG_VERIFY_FAILED] = "TSIG_VERIFY_FAILED",
+};
+
+/*
+ * Record an event of 'lookup' as {type, text}; the next line written
+ * for the lookup carries them in order of occurrence.  The cookie and
+ * TSIG verdicts are not events: the verification object reports them.
+ */
+static void
+json_add_event(dig_lookup_t *lookup, dig_event_t event, const char *format,
+	       va_list args) {
+	char text[1024];
+	json_object *obj = NULL;
+
+	switch (event) {
+	case DIG_EVENT_COOKIE_MISMATCH:
+	case DIG_EVENT_COOKIE_BAD_TOKEN:
+	case DIG_EVENT_TSIG_VERIFY_FAILED:
+		return;
+	default:
+		break;
+	}
+
+	vsnprintf(text, sizeof(text), format, args);
+
+	obj = json_object_new_object();
+	json_object_object_add(obj, "type",
+			       json_object_new_string(json_event_names[event]));
+	json_object_object_add(obj, "text", json_object_new_string(text));
+
+	if (lookup->json_events == NULL) {
+		lookup->json_events = json_object_new_array();
+	}
+	json_object_array_add(lookup->json_events, obj);
+}
+
+/*
+ * Move the pending events of 'lookup' onto 'line'.
+ */
+static void
+json_take_events(dig_lookup_t *lookup, json_object *line) {
+	if (lookup != NULL && lookup->json_events != NULL) {
+		json_object_object_add(line, "events", lookup->json_events);
+		lookup->json_events = NULL;
+	}
+}
 #endif /* ifdef HAVE_JSON_C */
 
 /*
@@ -700,6 +772,8 @@ printmessage(dig_query_t *query, const isc_buffer_t *msgbuf, dns_message_t *msg,
 		if (!isquery) {
 			dig_lookup_t *lookup = query->lookup;
 			json_object *line = json_envelope(query);
+
+			json_take_events(lookup, line);
 
 			/*
 			 * The query was sent once; a zone transfer carries
@@ -3487,16 +3561,36 @@ query_finished(void) {
 }
 
 static void
-dig_error(const char *format, ...) {
+dig_error(dig_lookup_t *lookup, const char *format, ...) {
 	va_list args;
 
 #ifdef HAVE_JSON_C
 	if (json) {
+		json_object *line = NULL;
+		json_object *error = NULL;
+
 		va_start(args, format);
-		dns_json_writeline(stdout, dns_json_errorv(format, args));
+		error = dns_json_errorv(format, args);
 		va_end(args);
+
+		/*
+		 * The events come before the error object: they happened
+		 * before the error ended the lookup.
+		 */
+		line = json_object_new_object();
+		json_object_object_add(
+			line, "type",
+			json_object_get(json_object_object_get(error, "type")));
+		json_take_events(lookup, line);
+		json_object_object_add(line, "error",
+				       json_object_get(json_object_object_get(
+					       error, "error")));
+		json_object_put(error);
+		dns_json_writeline(stdout, line);
 		return;
 	}
+#else  /* ifdef HAVE_JSON_C */
+	UNUSED(lookup);
 #endif /* ifdef HAVE_JSON_C */
 
 	if (yaml) {
@@ -3521,10 +3615,22 @@ dig_error(const char *format, ...) {
 }
 
 static void
-dig_warning(const char *format, ...) {
+dig_warning(dig_lookup_t *lookup, dig_event_t event, const char *format, ...) {
 	va_list args;
 
-	if (!yaml && !json) {
+#ifdef HAVE_JSON_C
+	if (json) {
+		va_start(args, format);
+		json_add_event(lookup, event, format, args);
+		va_end(args);
+		return;
+	}
+#else  /* ifdef HAVE_JSON_C */
+	UNUSED(lookup);
+	UNUSED(event);
+#endif /* ifdef HAVE_JSON_C */
+
+	if (!yaml) {
 		printf(";; ");
 
 		va_start(args, format);
@@ -3535,11 +3641,26 @@ dig_warning(const char *format, ...) {
 	}
 }
 
+/*
+ * +nocomments and +short silence the text; the events are recorded
+ * regardless.
+ */
 static void
-dig_comments(dig_lookup_t *lookup, const char *format, ...) {
+dig_comments(dig_lookup_t *lookup, dig_event_t event, const char *format, ...) {
 	va_list args;
 
-	if (lookup->comments && !yaml && !json && !short_form) {
+#ifdef HAVE_JSON_C
+	if (json) {
+		va_start(args, format);
+		json_add_event(lookup, event, format, args);
+		va_end(args);
+		return;
+	}
+#else  /* ifdef HAVE_JSON_C */
+	UNUSED(event);
+#endif /* ifdef HAVE_JSON_C */
+
+	if (lookup->comments && !yaml && !short_form) {
 		printf(";; ");
 
 		va_start(args, format);
