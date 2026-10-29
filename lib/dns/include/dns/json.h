@@ -1,0 +1,107 @@
+/*
+ * Copyright (C) Internet Systems Consortium, Inc. ("ISC")
+ *
+ * SPDX-License-Identifier: MPL-2.0
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, you can obtain one at https://mozilla.org/MPL/2.0/.
+ *
+ * See the COPYRIGHT file distributed with this work for additional
+ * information regarding copyright ownership.
+ */
+
+#pragma once
+
+/*****
+***** Module Info
+*****/
+
+/*! \file dns/json.h
+ * \brief
+ * JSON output shared by the DNS tools (dig, mdig, delv, dnstap-read).
+ *
+ * Notes:
+ *\li	The tools write JSON Lines: every response, frame or error is one
+ *	compact JSON text on a line of its own, flushed as it is written.
+ *	DNS messages and resource records follow RFC 8427; the members
+ *	outside the RFC are profile extensions in camelCase.
+ *
+ *\li	Objects are json-c objects.  json-c's header is not included here;
+ *	callers that build on the objects include <json_object.h> themselves.
+ *	The functions exist only when BIND is built with json-c.
+ */
+
+/***
+ ***	Imports
+ ***/
+
+#include <stdarg.h>
+#include <stdio.h>
+
+#include <isc/formatcheck.h>
+#include <isc/sockaddr.h>
+
+struct json_object;
+
+#ifdef HAVE_JSON_C
+
+/***
+ ***	Functions
+ ***/
+
+void
+dns_json_writeline(FILE *fp, struct json_object *obj);
+/*%<
+ * Write 'obj' to 'fp' as one compact JSON text followed by a newline,
+ * flush 'fp', and release 'obj'.
+ *
+ * Requires:
+ *\li	'fp' and 'obj' are not NULL.
+ */
+
+void
+dns_json_addsockaddr(struct json_object *obj, const char *addrkey,
+		     const char *portkey, const isc_sockaddr_t *sa);
+/*%<
+ * Add 'sa' to 'obj' as two members: the address in presentation form as
+ * the string 'addrkey' and the port as the integer 'portkey'.
+ *
+ * Requires:
+ *\li	'obj', 'addrkey', 'portkey' and 'sa' are not NULL.
+ */
+
+struct json_object *
+dns_json_envelope(const char *protocol, const isc_sockaddr_t *peer,
+		  const isc_sockaddr_t *local);
+/*%<
+ * Create the top-level object of a MESSAGE line with the members that
+ * describe the exchange: "type", "socketFamily" ("INET" or "INET6"),
+ * "socketProtocol" ('protocol': "UDP", "TCP", "DOT", "DOH" or "DOQ"),
+ * "responseAddress"/"responsePort" from 'peer' and, when 'local' is not
+ * NULL, "queryAddress"/"queryPort" from it.  The socket members are
+ * omitted when 'peer' is neither IPv4 nor IPv6.
+ *
+ * Requires:
+ *\li	'protocol' and 'peer' are not NULL.
+ *
+ * Returns:
+ *\li	A new object owned by the caller.
+ */
+
+struct json_object *
+dns_json_error(const char *format, ...) ISC_FORMAT_PRINTF(1, 2);
+struct json_object *
+dns_json_errorv(const char *format, va_list args) ISC_FORMAT_PRINTF(1, 0);
+/*%<
+ * Create an ERROR line: {"type": "ERROR", "error": {"text": <text>}},
+ * where <text> is the printf-formatted message.
+ *
+ * Requires:
+ *\li	'format' is not NULL.
+ *
+ * Returns:
+ *\li	A new object owned by the caller.
+ */
+
+#endif /* HAVE_JSON_C */

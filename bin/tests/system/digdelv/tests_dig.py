@@ -350,6 +350,44 @@ def test_yaml_timestamp_precision(dig, ns3, options, digits):
         assert Re(pattern) in result.out
 
 
+@isctest.mark.with_json_c
+@pytest.mark.parametrize(
+    "options,protocol",
+    [
+        param("", "UDP", id="udp"),
+        param("+tcp", "TCP", id="tcp"),
+    ],
+)
+def test_json_envelope(dig, ns3, named_port, options, protocol):
+    """
+    Check the top-level transport members of a +json MESSAGE line.
+    """
+    result = dig(f"+json {options} @{ns3.ip} a.example")
+    lines = isctest.jsonout.parse(result.out)
+    assert len(lines) == 1
+    line = lines[0]
+    assert line["type"] == "MESSAGE"
+    assert line["socketFamily"] == "INET"
+    assert line["socketProtocol"] == protocol
+    assert line["responseAddress"] == ns3.ip
+    assert line["responsePort"] == named_port
+    assert isinstance(line["queryAddress"], str)
+    assert 0 <= line["queryPort"] < 65536
+
+
+@isctest.mark.with_json_c
+def test_json_error_line(dig, ns3):
+    """
+    Check that a lookup that gets no response ends in an ERROR line.
+    """
+    result = dig(
+        f"+json +time=1 +tries=1 @{ns3.ip} -p 1 a.example", raise_on_exception=False
+    )
+    assert isctest.jsonout.check("dig", result.out) == [
+        {"type": "ERROR", "error": {"text": "no servers could be reached"}}
+    ]
+
+
 def test_local_reserved_warning(dig, ns3):
     """
     Check that dig warns about .local queries.

@@ -55,6 +55,8 @@
 
 #ifdef HAVE_JSON_C
 #include <json_object.h>
+
+#include <dns/json.h>
 #endif /* ifdef HAVE_JSON_C */
 
 #define CHECKM(str, x)                                                      \
@@ -190,21 +192,6 @@ rcode_totext(dns_rcode_t rcode) {
 	return totext.deconsttext;
 }
 
-#ifdef HAVE_JSON_C
-/*
- * Write one JSON Lines record: the object serialized on a single line,
- * terminated by a newline and flushed, so that a consumer sees it as soon
- * as it is complete.  Consumes the object.
- */
-static void
-print_json_line(json_object *obj) {
-	printf("%s\n",
-	       json_object_to_json_string_ext(obj, JSON_C_TO_STRING_PLAIN));
-	fflush(stdout);
-	json_object_put(obj);
-}
-#endif /* ifdef HAVE_JSON_C */
-
 static void
 recvresponse(void *arg) {
 	dns_request_t *request = (dns_request_t *)arg;
@@ -221,8 +208,18 @@ recvresponse(void *arg) {
 
 	result = dns_request_getresult(request);
 	if (result != ISC_R_SUCCESS) {
-		fprintf(stderr, "response failed with %s\n",
-			isc_result_totext(result));
+#ifdef HAVE_JSON_C
+		if (json) {
+			dns_json_writeline(
+				stdout,
+				dns_json_error("response failed with %s",
+					       isc_result_totext(result)));
+		}
+#endif /* ifdef HAVE_JSON_C */
+		if (!json) {
+			fprintf(stderr, "response failed with %s\n",
+				isc_result_totext(result));
+		}
 		if (continue_on_error) {
 			goto cleanup;
 		} else {
@@ -245,7 +242,11 @@ recvresponse(void *arg) {
 
 #ifdef HAVE_JSON_C
 	if (json) {
-		print_json_line(json_object_new_object());
+		/* The source address is known only when -b was given. */
+		dns_json_writeline(
+			stdout,
+			dns_json_envelope(tcp_mode ? "TCP" : "UDP", &dstaddr,
+					  have_src ? &srcaddr : NULL));
 		goto cleanup;
 	}
 #endif /* ifdef HAVE_JSON_C */

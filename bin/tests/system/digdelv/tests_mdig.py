@@ -20,6 +20,7 @@ import pytest
 from digdelv.common import ARTIFACTS, parse_yaml
 
 import isctest
+import isctest.mark
 
 pytestmark = [
     pytest.mark.extra_artifacts(ARTIFACTS),
@@ -92,3 +93,41 @@ def test_yaml_output(mdig, ns3):
     response = parse_yaml(result.out)[0]["message"]["response_message_data"]
     assert response["status"] == "NOERROR"
     assert response["QUESTION_SECTION"][0] == "ns2.example. IN ANY"
+
+
+@isctest.mark.with_json_c
+def test_json_envelope(mdig, ns3, named_port):
+    """
+    Check the top-level transport members of a +json MESSAGE line.  The
+    query address is reported only when a source address was given.
+    """
+    result = mdig(f"+json @{ns3.ip} ns2.example")
+    lines = isctest.jsonout.parse(result.out)
+    assert len(lines) == 1
+    line = lines[0]
+    assert line["type"] == "MESSAGE"
+    assert line["socketFamily"] == "INET"
+    assert line["socketProtocol"] == "UDP"
+    assert line["responseAddress"] == ns3.ip
+    assert line["responsePort"] == named_port
+    assert "queryAddress" not in line
+
+    result = mdig(f"+json -b {ns3.ip} @{ns3.ip} ns2.example")
+    lines = isctest.jsonout.parse(result.out)
+    assert len(lines) == 1
+    assert lines[0]["queryAddress"] == ns3.ip
+    assert lines[0]["queryPort"] == 0
+
+
+@isctest.mark.with_json_c
+def test_json_error_line(mdig, ns3):
+    """
+    Check that a failed query is reported as an ERROR line.
+    """
+    result = mdig(
+        f"+json +timeout=1 +retry=0 @{ns3.ip} -p 1 ns2.example",
+        raise_on_exception=False,
+    )
+    assert isctest.jsonout.check("mdig", result.out) == [
+        {"type": "ERROR", "error": {"text": "response failed with connection refused"}}
+    ]

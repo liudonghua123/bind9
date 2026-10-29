@@ -49,6 +49,8 @@
 
 #ifdef HAVE_JSON_C
 #include <json_object.h>
+
+#include <dns/json.h>
 #endif /* ifdef HAVE_JSON_C */
 
 #define ADD_STRING(b, s)                                          \
@@ -641,17 +643,33 @@ isdotlocal(dns_message_t *msg) {
 }
 
 #ifdef HAVE_JSON_C
+static const char *
+json_socket_protocol(const dig_lookup_t *lookup) {
+	if (dig_lookup_is_tls(lookup)) {
+		return "DOT";
+	} else if (lookup->https_mode) {
+		return "DOH";
+	} else if (lookup->tcp_mode) {
+		return "TCP";
+	}
+	return "UDP";
+}
+
 /*
- * Write one JSON Lines record: the object serialized on a single line,
- * terminated by a newline and flushed, so that a consumer sees it as soon
- * as it is complete.  Consumes the object.
+ * The top-level object of the MESSAGE line for a response to 'query'.
  */
-static void
-print_json_line(json_object *obj) {
-	printf("%s\n",
-	       json_object_to_json_string_ext(obj, JSON_C_TO_STRING_PLAIN));
-	fflush(stdout);
-	json_object_put(obj);
+static json_object *
+json_envelope(dig_query_t *query) {
+	isc_sockaddr_t local;
+	const isc_sockaddr_t *localp = NULL;
+
+	if (query->handle != NULL) {
+		local = isc_nmhandle_localaddr(query->handle);
+		localp = &local;
+	}
+
+	return dns_json_envelope(json_socket_protocol(query->lookup),
+				 &query->sockaddr, localp);
 }
 #endif /* ifdef HAVE_JSON_C */
 
@@ -674,7 +692,14 @@ printmessage(dig_query_t *query, const isc_buffer_t *msgbuf, dns_message_t *msg,
 
 #ifdef HAVE_JSON_C
 	if (json) {
-		print_json_line(json_object_new_object());
+		/*
+		 * A line is one exchange, written when the response
+		 * arrives; with +qr the query it carries is reported on
+		 * that line, not at send time.
+		 */
+		if (!isquery) {
+			dns_json_writeline(stdout, json_envelope(query));
+		}
 		return ISC_R_SUCCESS;
 	}
 #endif /* ifdef HAVE_JSON_C */
@@ -3444,7 +3469,9 @@ dig_error(const char *format, ...) {
 
 #ifdef HAVE_JSON_C
 	if (json) {
-		print_json_line(json_object_new_object());
+		va_start(args, format);
+		dns_json_writeline(stdout, dns_json_errorv(format, args));
+		va_end(args);
 		return;
 	}
 #endif /* ifdef HAVE_JSON_C */
