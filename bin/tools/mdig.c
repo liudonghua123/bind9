@@ -242,11 +242,21 @@ recvresponse(void *arg) {
 
 #ifdef HAVE_JSON_C
 	if (json) {
-		/* The source address is known only when -b was given. */
-		dns_json_writeline(
-			stdout,
+		/*
+		 * Without -b the socket is bound to the unspecified
+		 * address, which is reported as the query address, as
+		 * dig does.
+		 */
+		json_object *line =
 			dns_json_envelope(tcp_mode ? "TCP" : "UDP", &dstaddr,
-					  have_src ? &srcaddr : NULL));
+					  have_src ? &srcaddr : &bind_any);
+		isc_time_t now = isc_time_now();
+
+		json_object_object_add(
+			line, "responseMessage",
+			dns_json_message(response, &now, false,
+					 isc_buffer_usedlength(msgbuf)));
+		dns_json_writeline(stdout, line);
 		goto cleanup;
 	}
 #endif /* ifdef HAVE_JSON_C */

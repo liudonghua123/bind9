@@ -98,8 +98,9 @@ def test_yaml_output(mdig, ns3):
 @isctest.mark.with_json_c
 def test_json_envelope(mdig, ns3, named_port):
     """
-    Check the top-level transport members of a +json MESSAGE line.  The
-    query address is reported only when a source address was given.
+    Check the top-level transport members of a +json MESSAGE line.
+    Without -b the socket is bound to the unspecified address, which is
+    what is reported, as dig does.
     """
     result = mdig(f"+json @{ns3.ip} ns2.example")
     lines = isctest.jsonout.parse(result.out)
@@ -110,13 +111,39 @@ def test_json_envelope(mdig, ns3, named_port):
     assert line["socketProtocol"] == "UDP"
     assert line["responseAddress"] == ns3.ip
     assert line["responsePort"] == named_port
-    assert "queryAddress" not in line
+    assert line["queryAddress"] == "0.0.0.0"
+    assert line["queryPort"] == 0
 
     result = mdig(f"+json -b {ns3.ip} @{ns3.ip} ns2.example")
     lines = isctest.jsonout.parse(result.out)
     assert len(lines) == 1
     assert lines[0]["queryAddress"] == ns3.ip
     assert lines[0]["queryPort"] == 0
+
+
+@isctest.mark.with_json_c
+def test_json_response_message(mdig, ns3):
+    """
+    Check the responseMessage object of a +json line.
+    """
+    result = mdig(f"+json @{ns3.ip} ns2.example")
+    lines = isctest.jsonout.check("mdig", result.out)
+    assert len(lines) == 1
+    message = lines[0]["responseMessage"]
+    assert message["QR"] == 1
+    assert message["RCODEname"] == "NOERROR"
+    assert message["QNAME"] == "ns2.example."
+    assert message["QTYPEname"] == "A"
+    assert message["questionRRs"] == [
+        {
+            "NAME": "ns2.example.",
+            "TYPE": 1,
+            "TYPEname": "A",
+            "CLASS": 1,
+            "CLASSname": "IN",
+        }
+    ]
+    assert message["answerRRs"][0]["rdataA"] == "10.53.0.2"
 
 
 @isctest.mark.with_json_c

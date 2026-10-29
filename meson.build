@@ -859,7 +859,7 @@ endif
 ## JSON
 json_c_dep = null_dep
 if stats_json_opt.allowed()
-    json_c_dep = dependency('json-c', version: '>=0.11', required: stats_json_opt)
+    json_c_dep = dependency('json-c', version: '>=0.12', required: stats_json_opt)
     if json_c_dep.found()
         config.set('HAVE_JSON_C', 1)
     endif

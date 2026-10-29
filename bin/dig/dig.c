@@ -698,7 +698,14 @@ printmessage(dig_query_t *query, const isc_buffer_t *msgbuf, dns_message_t *msg,
 		 * that line, not at send time.
 		 */
 		if (!isquery) {
-			dns_json_writeline(stdout, json_envelope(query));
+			json_object *line = json_envelope(query);
+			json_object_object_add(
+				line, "responseMessage",
+				dns_json_message(
+					msg, &query->time_recv,
+					query->lookup->use_usec,
+					isc_buffer_usedlength(msgbuf)));
+			dns_json_writeline(stdout, line);
 		}
 		return ISC_R_SUCCESS;
 	}

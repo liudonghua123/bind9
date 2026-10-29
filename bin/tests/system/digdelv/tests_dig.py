@@ -376,6 +376,68 @@ def test_json_envelope(dig, ns3, named_port, options, protocol):
 
 
 @isctest.mark.with_json_c
+def test_json_response_message(dig, ns3):
+    """
+    Check the RFC 8427 responseMessage object of a +json line: header
+    fields with their mnemonic twins, question members, timestamp,
+    length and the section arrays of RR objects.
+    """
+    result = dig(f"+json @{ns3.ip} a.example")
+    lines = isctest.jsonout.check("dig", result.out)
+    assert len(lines) == 1
+    message = lines[0]["responseMessage"]
+    assert message["QR"] == 1
+    assert message["Opcode"] == 0
+    assert message["Opcodename"] == "QUERY"
+    assert message["RD"] == 1
+    assert message["RA"] == 1
+    assert message["RCODE"] == 0
+    assert message["RCODEname"] == "NOERROR"
+    assert message["QDCOUNT"] == 1
+    assert message["ANCOUNT"] == 1
+    assert message["QNAME"] == "a.example."
+    assert message["QTYPE"] == 1
+    assert message["QTYPEname"] == "A"
+    assert message["QCLASS"] == 1
+    assert message["QCLASSname"] == "IN"
+    assert Re(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$").match(message["dateString"])
+    assert isinstance(message["dateSeconds"], float)
+    assert message["messageLength"] > 12
+    assert message["questionRRs"] == [
+        {
+            "NAME": "a.example.",
+            "TYPE": 1,
+            "TYPEname": "A",
+            "CLASS": 1,
+            "CLASSname": "IN",
+        }
+    ]
+    assert len(message["answerRRs"]) == 1
+    answer = message["answerRRs"][0]
+    assert isinstance(answer.pop("TTL"), int)
+    assert answer == {
+        "NAME": "a.example.",
+        "TYPE": 1,
+        "TYPEname": "A",
+        "CLASS": 1,
+        "CLASSname": "IN",
+        "rdataA": "10.0.0.1",
+    }
+
+
+@isctest.mark.with_json_c
+def test_json_timestamp_precision(dig, ns3):
+    """
+    Check that -u gives dateString and dateSeconds microsecond precision.
+    """
+    result = dig(f"-u +json @{ns3.ip} a.example")
+    message = isctest.jsonout.check("dig", result.out)[0]["responseMessage"]
+    assert Re(r"\.\d{6}Z$").search(message["dateString"])
+    # The number is checked on the wire text: a float loses the digit count.
+    assert Re(r'"dateSeconds":\d+\.\d{6},') in result.out
+
+
+@isctest.mark.with_json_c
 def test_json_error_line(dig, ns3):
     """
     Check that a lookup that gets no response ends in an ERROR line.

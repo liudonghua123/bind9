@@ -37,10 +37,15 @@
  ***/
 
 #include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 
 #include <isc/formatcheck.h>
 #include <isc/sockaddr.h>
+#include <isc/time.h>
+
+#include <dns/types.h>
 
 struct json_object;
 
@@ -84,6 +89,33 @@ dns_json_envelope(const char *protocol, const isc_sockaddr_t *peer,
  *
  * Requires:
  *\li	'protocol' and 'peer' are not NULL.
+ *
+ * Returns:
+ *\li	A new object owned by the caller.
+ */
+
+struct json_object *
+dns_json_message(dns_message_t *msg, const isc_time_t *when, bool usec,
+		 size_t length);
+/*%<
+ * Create the RFC 8427 object for the parsed message 'msg': the header
+ * fields as integers with the mnemonic twins "Opcodename" and
+ * "RCODEname" ("RCODE" is the 4-bit header field), the counts, the
+ * "QNAME"/"QTYPE"/"QCLASS" members and their "*name" twins when the
+ * message has a question, and one "<section>RRs" array per non-empty
+ * section with one object per record ("NAME", "TYPE", "TYPEname",
+ * "CLASS", "CLASSname", "TTL" and "rdata<TYPEname>" holding the
+ * presentation form).  Question entries have no "TTL" and no rdata.
+ * The TSIG and SIG(0) records are appended to "additionalRRs" in wire
+ * order; the OPT record is not rendered.
+ *
+ * When 'when' is not NULL it is emitted as "dateString" (RFC 3339, UTC)
+ * and "dateSeconds", with microsecond precision if 'usec' is true and
+ * millisecond precision otherwise.  When 'length' is not 0 it is
+ * emitted as "messageLength".
+ *
+ * Requires:
+ *\li	'msg' is a valid message.
  *
  * Returns:
  *\li	A new object owned by the caller.
