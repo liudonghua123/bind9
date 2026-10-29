@@ -21,12 +21,17 @@
 #include <string.h>
 
 #include <isc/buffer.h>
+#include <isc/hex.h>
 #include <isc/mem.h>
 #include <isc/net.h>
 #include <isc/sockaddr.h>
+#include <isc/string.h>
 #include <isc/time.h>
+#include <isc/utf8.h>
 #include <isc/util.h>
 
+#include <dns/ede.h>
+#include <dns/fixedname.h>
 #include <dns/json.h>
 #include <dns/message.h>
 #include <dns/name.h>
@@ -132,24 +137,66 @@ add_name(json_object *obj, const char *key, const dns_name_t *name) {
 }
 
 /*
- * Add 'value' as the integer 'key' and its mnemonic as the string
- * 'namekey'.  Where IANA has no mnemonic, BIND's text functions produce
- * "RESERVEDn"; the mnemonic member is then the decimal number as a string.
+ * The mnemonic in 'text' as a JSON string.  Where IANA has no mnemonic,
+ * BIND's text functions produce "RESERVEDn"; the result is then the
+ * decimal 'value' as a string.
  */
-static void
-add_mnemonic(json_object *obj, const char *key, const char *namekey,
-	     unsigned int value, isc_buffer_t *text) {
-	json_object_object_add(obj, key, json_object_new_int(value));
+static json_object *
+mnemonic_string(isc_buffer_t *text, unsigned int value) {
 	if (isc_buffer_usedlength(text) >= 8 &&
 	    strncmp(isc_buffer_base(text), "RESERVED", 8) == 0)
 	{
 		char decimal[sizeof("4294967295")];
 		snprintf(decimal, sizeof(decimal), "%u", value);
-		json_object_object_add(obj, namekey,
-				       json_object_new_string(decimal));
-	} else {
-		json_object_object_add(obj, namekey, buffer_string(text));
+		return json_object_new_string(decimal);
 	}
+	return buffer_string(text);
+}
+
+/*
+ * Add 'value' as the integer 'key' and its mnemonic as the string
+ * 'namekey'.
+ */
+static void
+add_mnemonic(json_object *obj, const char *key, const char *namekey,
+	     unsigned int value, isc_buffer_t *text) {
+	json_object_object_add(obj, key, json_object_new_int(value));
+	json_object_object_add(obj, namekey, mnemonic_string(text, value));
+}
+
+/*
+ * 'data' as an uppercase base16 string.
+ */
+static json_object *
+hex_string(isc_mem_t *mctx, const unsigned char *data, size_t length) {
+	isc_region_t r = { .base = UNCONST(data), .length = length };
+	size_t size = length * 2 + 1;
+	char *text = isc_mem_get(mctx, size);
+	isc_buffer_t b;
+	json_object *str = NULL;
+
+	isc_buffer_init(&b, text, size);
+	RUNTIME_CHECK(isc_hex_totext(&r, 0, "", &b) == ISC_R_SUCCESS);
+	str = buffer_string(&b);
+	isc_mem_put(mctx, text, size);
+	return str;
+}
+
+/*
+ * Whether 'data' is UTF-8 text without control characters, i.e. fit to
+ * be shown as a string rather than as base16.
+ */
+static bool
+is_text(const unsigned char *data, size_t length) {
+	if (!isc_utf8_valid(data, length)) {
+		return false;
+	}
+	for (size_t i = 0; i < length; i++) {
+		if (data[i] < 0x20 || data[i] == 0x7f) {
+			return false;
+		}
+	}
+	return true;
 }
 
 static void
@@ -204,6 +251,12 @@ rdata_string(isc_mem_t *mctx, dns_rdata_t *rdata) {
 /*
  * One RFC 8427 resource record object.  'rdata' is NULL for a question
  * entry, which has no TTL and no rdata.
+ *
+ * An OPT record that the parser did not accept as the message's EDNS
+ * record (wrong owner or section, or a second OPT) stays an ordinary
+ * record of its section and has no decoded form; it is shown as
+ * draft-peltan-edns-presentation-format section 4 prescribes, with the
+ * raw CLASS and TTL fields and the rdata as base16.
  */
 static json_object *
 json_rr(isc_mem_t *mctx, const dns_name_t *name, const dns_rdataset_t *rds,
@@ -212,6 +265,20 @@ json_rr(isc_mem_t *mctx, const dns_name_t *name, const dns_rdataset_t *rds,
 
 	add_name(obj, "NAME", name);
 	add_rdatatype(obj, "TYPE", "TYPEname", rds->type);
+
+	if (rdata != NULL && rds->type == dns_rdatatype_opt) {
+		json_object_object_add(obj, "CLASS",
+				       json_object_new_int(rds->rdclass));
+		json_object_object_add(obj, "TTL",
+				       json_object_new_int64(rds->ttl));
+		json_object_object_add(obj, "RDLENGTH",
+				       json_object_new_int(rdata->length));
+		json_object_object_add(
+			obj, "RDATAHEX",
+			hex_string(mctx, rdata->data, rdata->length));
+		return obj;
+	}
+
 	add_rdataclass(obj, "CLASS", "CLASSname", rds->rdclass);
 
 	if (rdata != NULL) {
@@ -304,6 +371,474 @@ add_section(json_object *obj, const char *key, dns_message_t *msg,
 	if (array != NULL) {
 		json_object_object_add(obj, key, array);
 	}
+}
+
+/*
+ * EDNS option values, in the shapes of draft-peltan-edns-presentation-
+ * format sections 7 and 8 and of the documented additions.  Each decoder
+ * returns NULL when the option's contents do not have the expected form;
+ * the value is then the raw contents as base16.
+ */
+
+static json_object *
+opt_nsid(const unsigned char *data, size_t length, isc_mem_t *mctx) {
+	json_object *obj = json_object_new_object();
+
+	json_object_object_add(obj, "HEX", hex_string(mctx, data, length));
+	if (length > 0 && is_text(data, length)) {
+		json_object_object_add(
+			obj, "TEXT",
+			json_object_new_string_len((const char *)data, length));
+	}
+	return obj;
+}
+
+static json_object *
+opt_cookie(const unsigned char *data, size_t length, isc_mem_t *mctx) {
+	json_object *array = NULL;
+
+	/* A client cookie alone, or with a server cookie of 8 to 32 octets. */
+	if (length != 8 && (length < 16 || length > 40)) {
+		return NULL;
+	}
+	array = json_object_new_array();
+	json_object_array_add(array, hex_string(mctx, data, 8));
+	if (length > 8) {
+		json_object_array_add(array,
+				      hex_string(mctx, data + 8, length - 8));
+	}
+	return array;
+}
+
+static json_object *
+opt_ecs(const unsigned char *data, size_t length) {
+	isc_buffer_t b;
+	uint16_t family;
+	uint8_t source, scope, addrbytes;
+	unsigned char addr[16] = { 0 };
+	char addrtext[INET6_ADDRSTRLEN];
+	char text[sizeof(addrtext) + sizeof("/128/128")];
+
+	if (length < 4) {
+		return NULL;
+	}
+	isc_buffer_init(&b, UNCONST(data), length);
+	isc_buffer_add(&b, length);
+	family = isc_buffer_getuint16(&b);
+	source = isc_buffer_getuint8(&b);
+	scope = isc_buffer_getuint8(&b);
+	addrbytes = (source + 7) / 8;
+	if (isc_buffer_remaininglength(&b) != addrbytes ||
+	    addrbytes > sizeof(addr))
+	{
+		return NULL;
+	}
+	memmove(addr, isc_buffer_current(&b), addrbytes);
+
+	switch (family) {
+	case 0:
+		if (source != 0 || scope != 0) {
+			return NULL;
+		}
+		strlcpy(addrtext, "0", sizeof(addrtext));
+		break;
+	case 1:
+		if (source > 32 || scope > 32) {
+			return NULL;
+		}
+		inet_ntop(AF_INET, addr, addrtext, sizeof(addrtext));
+		break;
+	case 2:
+		if (source > 128 || scope > 128) {
+			return NULL;
+		}
+		inet_ntop(AF_INET6, addr, addrtext, sizeof(addrtext));
+		break;
+	default:
+		return NULL;
+	}
+
+	if (scope != 0) {
+		snprintf(text, sizeof(text), "%s/%u/%u", addrtext, source,
+			 scope);
+	} else {
+		snprintf(text, sizeof(text), "%s/%u", addrtext, source);
+	}
+	return json_object_new_string(text);
+}
+
+/*
+ * An integer of 'expected_length' octets: CLIENT-TAG and SERVER-TAG, and
+ * the non-empty form of EXPIRE (RFC 7314) and KEEPALIVE (RFC 7828).
+ */
+static json_object *
+opt_integer(const unsigned char *data, size_t length, size_t expected_length) {
+	isc_buffer_t b;
+
+	if (length != expected_length) {
+		return NULL;
+	}
+	isc_buffer_init(&b, UNCONST(data), length);
+	isc_buffer_add(&b, length);
+	if (expected_length == 2) {
+		return json_object_new_int(isc_buffer_getuint16(&b));
+	}
+	return json_object_new_int64(isc_buffer_getuint32(&b));
+}
+
+static json_object *
+opt_padding(const unsigned char *data, size_t length, isc_mem_t *mctx) {
+	json_object *obj = json_object_new_object();
+
+	json_object_object_add(obj, "LENGTH", json_object_new_int(length));
+	for (size_t i = 0; i < length; i++) {
+		if (data[i] != 0) {
+			json_object_object_add(obj, "HEX",
+					       hex_string(mctx, data, length));
+			break;
+		}
+	}
+	return obj;
+}
+
+static json_object *
+opt_ede(const unsigned char *data, size_t length) {
+	json_object *obj = NULL;
+	uint16_t code;
+	const char *purpose = NULL;
+
+	if (length < 2) {
+		return NULL;
+	}
+	if (length > 2 && !is_text(data + 2, length - 2)) {
+		return NULL;
+	}
+
+	code = ((uint16_t)data[0] << 8) | data[1];
+	obj = json_object_new_object();
+	json_object_object_add(obj, "CODE", json_object_new_int(code));
+	purpose = dns_ede_totext(code);
+	if (purpose != NULL) {
+		json_object_object_add(obj, "Purpose",
+				       json_object_new_string(purpose));
+	}
+	if (length > 2) {
+		json_object_object_add(
+			obj, "TEXT",
+			json_object_new_string_len((const char *)data + 2,
+						   length - 2));
+	}
+	return obj;
+}
+
+/*
+ * DAU, DHU, N3U (one octet each) and KEYTAG (two octets each): a list of
+ * integers.
+ */
+static json_object *
+opt_integer_list(const unsigned char *data, size_t length, size_t item_length) {
+	json_object *array = NULL;
+	isc_buffer_t b;
+
+	if (length % item_length != 0) {
+		return NULL;
+	}
+	isc_buffer_init(&b, UNCONST(data), length);
+	isc_buffer_add(&b, length);
+	array = json_object_new_array();
+	while (isc_buffer_remaininglength(&b) > 0) {
+		json_object_array_add(
+			array,
+			json_object_new_int(
+				item_length == 1 ? isc_buffer_getuint8(&b)
+						 : isc_buffer_getuint16(&b)));
+	}
+	return array;
+}
+
+/*
+ * CHAIN (RFC 7901) and REPORT (RFC 9567): a domain name in wire form.
+ */
+static json_object *
+opt_name(const unsigned char *data, size_t length) {
+	dns_fixedname_t fixed;
+	dns_name_t *name = dns_fixedname_initname(&fixed);
+	char text[DNS_NAME_FORMATSIZE];
+	isc_buffer_t b;
+
+	isc_buffer_init(&b, UNCONST(data), length);
+	isc_buffer_add(&b, length);
+	isc_buffer_setactive(&b, length);
+	if (dns_name_fromwire(name, &b, NULL, NULL) != ISC_R_SUCCESS ||
+	    isc_buffer_activelength(&b) != 0)
+	{
+		return NULL;
+	}
+	isc_buffer_init(&b, text, sizeof(text));
+	RUNTIME_CHECK(dns_name_totext(name, 0, &b) == ISC_R_SUCCESS);
+	return buffer_string(&b);
+}
+
+/*
+ * UL (RFC 9664): LEASE and, when present, KEY-LEASE.
+ */
+static json_object *
+opt_ul(const unsigned char *data, size_t length) {
+	json_object *obj = NULL;
+	isc_buffer_t b;
+
+	if (length != 4 && length != 8) {
+		return NULL;
+	}
+	isc_buffer_init(&b, UNCONST(data), length);
+	isc_buffer_add(&b, length);
+	obj = json_object_new_object();
+	json_object_object_add(obj, "LEASE",
+			       json_object_new_int64(isc_buffer_getuint32(&b)));
+	if (length == 8) {
+		json_object_object_add(
+			obj, "KEY-LEASE",
+			json_object_new_int64(isc_buffer_getuint32(&b)));
+	}
+	return obj;
+}
+
+/*
+ * ZONEVERSION (RFC 9660): the label count, type and version, plus the
+ * zone name when the question name allows deriving it and the serial
+ * when the type is SOA-SERIAL.
+ */
+static json_object *
+opt_zoneversion(dns_message_t *msg, const unsigned char *data, size_t length) {
+	json_object *obj = NULL;
+	unsigned int labels, type;
+	dns_linkedname_t *linkedname = NULL;
+	dns_name_t *qname = NULL;
+
+	if (length < 2) {
+		return NULL;
+	}
+	labels = data[0];
+	type = data[1];
+
+	obj = json_object_new_object();
+	json_object_object_add(obj, "LABELCOUNT", json_object_new_int(labels));
+	json_object_object_add(obj, "TYPE", json_object_new_int(type));
+	json_object_object_add(obj, "VERSION",
+			       hex_string(msg->mctx, data + 2, length - 2));
+
+	linkedname = ISC_LIST_HEAD(msg->sections[DNS_SECTION_QUESTION]);
+	qname = (linkedname != NULL) ? dns_name(linkedname) : NULL;
+	if (msg->counts[DNS_SECTION_QUESTION] == 1 && qname != NULL &&
+	    dns_name_countlabels(qname) >= labels + 1)
+	{
+		dns_name_t suffix = DNS_NAME_INITEMPTY;
+		dns_name_split(qname, labels + 1, NULL, &suffix);
+		add_name(obj, "ZONE", &suffix);
+	}
+	if (type == 0 && length == 6) {
+		uint32_t serial = ((uint32_t)data[2] << 24) |
+				  ((uint32_t)data[3] << 16) |
+				  ((uint32_t)data[4] << 8) | data[5];
+		json_object_object_add(obj, "SERIAL",
+				       json_object_new_int64(serial));
+	}
+	return obj;
+}
+
+/*
+ * The IANA mnemonic of option 'code' (draft-peltan section 14), or
+ * "OPT<code>" where there is none.  LLQ is deprecated and has no
+ * presentation format; it is shown as OPT1.
+ */
+static const char *
+opt_mnemonic(uint16_t code, char *buf, size_t size) {
+	static const char *names[] = {
+		[DNS_OPT_UL] = "UL",
+		[DNS_OPT_NSID] = "NSID",
+		[DNS_OPT_DAU] = "DAU",
+		[DNS_OPT_DHU] = "DHU",
+		[DNS_OPT_N3U] = "N3U",
+		[DNS_OPT_CLIENT_SUBNET] = "ECS",
+		[DNS_OPT_EXPIRE] = "EXPIRE",
+		[DNS_OPT_COOKIE] = "COOKIE",
+		[DNS_OPT_TCP_KEEPALIVE] = "KEEPALIVE",
+		[DNS_OPT_PAD] = "PADDING",
+		[DNS_OPT_CHAIN] = "CHAIN",
+		[DNS_OPT_KEY_TAG] = "KEYTAG",
+		[DNS_OPT_EDE] = "EDE",
+		[DNS_OPT_CLIENT_TAG] = "CLIENT-TAG",
+		[DNS_OPT_SERVER_TAG] = "SERVER-TAG",
+		[DNS_OPT_REPORT_CHANNEL] = "REPORT",
+		[DNS_OPT_ZONEVERSION] = "ZONEVERSION",
+	};
+
+	if (code < ARRAY_SIZE(names) && names[code] != NULL) {
+		return names[code];
+	}
+	snprintf(buf, size, "OPT%u", code);
+	return buf;
+}
+
+/*
+ * Decode option 'code' into '*valuep'.  Returns false when the contents
+ * do not have the expected form or the option is unknown; the value is
+ * then the raw contents as base16.  JSON null is a NULL json_object, so
+ * the decoded value is returned through a pointer and the result tells
+ * whether decoding succeeded.
+ */
+static bool
+opt_value(dns_message_t *msg, uint16_t code, const unsigned char *data,
+	  size_t length, json_object **valuep) {
+	switch (code) {
+	case DNS_OPT_NSID:
+		*valuep = opt_nsid(data, length, msg->mctx);
+		break;
+	case DNS_OPT_COOKIE:
+		*valuep = opt_cookie(data, length, msg->mctx);
+		break;
+	case DNS_OPT_CLIENT_SUBNET:
+		*valuep = opt_ecs(data, length);
+		break;
+	case DNS_OPT_EXPIRE:
+	case DNS_OPT_TCP_KEEPALIVE:
+		/* The empty form a query carries is null. */
+		if (length == 0) {
+			*valuep = NULL;
+			return true;
+		}
+		*valuep = opt_integer(data, length,
+				      code == DNS_OPT_EXPIRE ? 4 : 2);
+		break;
+	case DNS_OPT_PAD:
+		*valuep = opt_padding(data, length, msg->mctx);
+		break;
+	case DNS_OPT_EDE:
+		*valuep = opt_ede(data, length);
+		break;
+	case DNS_OPT_DAU:
+	case DNS_OPT_DHU:
+	case DNS_OPT_N3U:
+		*valuep = opt_integer_list(data, length, 1);
+		break;
+	case DNS_OPT_KEY_TAG:
+		*valuep = opt_integer_list(data, length, 2);
+		break;
+	case DNS_OPT_CHAIN:
+	case DNS_OPT_REPORT_CHANNEL:
+		*valuep = opt_name(data, length);
+		break;
+	case DNS_OPT_UL:
+		*valuep = opt_ul(data, length);
+		break;
+	case DNS_OPT_CLIENT_TAG:
+	case DNS_OPT_SERVER_TAG:
+		*valuep = opt_integer(data, length, 2);
+		break;
+	case DNS_OPT_ZONEVERSION:
+		*valuep = opt_zoneversion(msg, data, length);
+		break;
+	default:
+		*valuep = NULL;
+		break;
+	}
+	return *valuep != NULL;
+}
+
+/*
+ * The "EDNS" object: the decoded OPT record of 'msg', following
+ * draft-peltan-edns-presentation-format with the options as an ordered
+ * list of {code, name, value} objects so that repeated options survive.
+ * Nothing is added when the message has no OPT record.
+ */
+static void
+add_edns(json_object *obj, dns_message_t *msg) {
+	dns_rdataset_t *opt = dns_message_getopt(msg);
+	json_object *edns = NULL, *flags = NULL, *options = NULL;
+	char text[sizeof("RESERVED15")];
+	isc_buffer_t b;
+	dns_rdata_t rdata = DNS_RDATA_INIT;
+	isc_buffer_t optbuf;
+	uint16_t extflags;
+
+	if (opt == NULL) {
+		return;
+	}
+
+	edns = json_object_new_object();
+	json_object_object_add(edns, "version",
+			       json_object_new_int((opt->ttl >> 16) & 0xff));
+
+	/*
+	 * Bits are counted from the DO bit as bit 0; DO and CO have names,
+	 * every other set bit is "BITn".
+	 */
+	flags = json_object_new_array();
+	extflags = opt->ttl & 0xffff;
+	for (unsigned int bit = 0; bit < 16; bit++) {
+		uint16_t mask = 0x8000 >> bit;
+		if ((extflags & mask) == 0) {
+			continue;
+		}
+		if (mask == DNS_MESSAGEEXTFLAG_DO) {
+			json_object_array_add(flags,
+					      json_object_new_string("DO"));
+		} else if (mask == DNS_MESSAGEEXTFLAG_CO) {
+			json_object_array_add(flags,
+					      json_object_new_string("CO"));
+		} else {
+			char name[sizeof("BIT15")];
+			snprintf(name, sizeof(name), "BIT%u", bit);
+			json_object_array_add(flags,
+					      json_object_new_string(name));
+		}
+	}
+	json_object_object_add(edns, "flags", flags);
+
+	/* The full extended RCODE; the header RCODE is its low four bits. */
+	isc_buffer_init(&b, text, sizeof(text));
+	RUNTIME_CHECK(dns_rcode_totext(msg->rcode, &b) == ISC_R_SUCCESS);
+	json_object_object_add(edns, "rcode", mnemonic_string(&b, msg->rcode));
+
+	json_object_object_add(edns, "udpsize",
+			       json_object_new_int(opt->rdclass));
+
+	options = json_object_new_array();
+	if (dns_rdataset_first(opt) == ISC_R_SUCCESS) {
+		dns_rdataset_current(opt, &rdata);
+	}
+	isc_buffer_init(&optbuf, rdata.data, rdata.length);
+	isc_buffer_add(&optbuf, rdata.length);
+	while (isc_buffer_remaininglength(&optbuf) != 0) {
+		json_object *option = json_object_new_object();
+		json_object *value = NULL;
+		uint16_t code, length;
+		const unsigned char *data = NULL;
+		char namebuf[sizeof("OPT65535")];
+
+		/* The parser has checked the option framing. */
+		INSIST(isc_buffer_remaininglength(&optbuf) >= 4U);
+		code = isc_buffer_getuint16(&optbuf);
+		length = isc_buffer_getuint16(&optbuf);
+		INSIST(isc_buffer_remaininglength(&optbuf) >= length);
+		data = isc_buffer_current(&optbuf);
+		isc_buffer_forward(&optbuf, length);
+
+		json_object_object_add(option, "code",
+				       json_object_new_int(code));
+		json_object_object_add(
+			option, "name",
+			json_object_new_string(
+				opt_mnemonic(code, namebuf, sizeof(namebuf))));
+		if (!opt_value(msg, code, data, length, &value)) {
+			value = hex_string(msg->mctx, data, length);
+		}
+		json_object_object_add(option, "value", value);
+		json_object_array_add(options, option);
+	}
+	json_object_object_add(edns, "options", options);
+
+	json_object_object_add(obj, "EDNS", edns);
 }
 
 static void
@@ -408,6 +943,7 @@ dns_json_message(dns_message_t *msg, const isc_time_t *when, bool usec,
 	add_section(obj, "answerRRs", msg, DNS_SECTION_ANSWER);
 	add_section(obj, "authorityRRs", msg, DNS_SECTION_AUTHORITY);
 	add_section(obj, "additionalRRs", msg, DNS_SECTION_ADDITIONAL);
+	add_edns(obj, msg);
 
 	return obj;
 }

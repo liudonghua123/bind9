@@ -173,3 +173,10 @@ dns_ede_copy(dns_edectx_t *edectx_to, const dns_edectx_t *edectx_from);
  * \li "edectx_from" to be valid
  * \li "edectx_to" to be valid
  */
+
+const char *
+dns_ede_totext(uint16_t code);
+/*%<
+ * The IANA purpose text of the extended DNS error 'code', or NULL when
+ * IANA has no name for it.
+ */

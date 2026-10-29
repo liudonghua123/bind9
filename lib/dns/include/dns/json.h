@@ -107,7 +107,12 @@ dns_json_message(dns_message_t *msg, const isc_time_t *when, bool usec,
  * "CLASS", "CLASSname", "TTL" and "rdata<TYPEname>" holding the
  * presentation form).  Question entries have no "TTL" and no rdata.
  * The TSIG and SIG(0) records are appended to "additionalRRs" in wire
- * order; the OPT record is not rendered.
+ * order.  The OPT record is not listed; its decoded form is the "EDNS"
+ * member ("version", "flags", "rcode", "udpsize" and the "options" list
+ * of {"code", "name", "value"} objects), following
+ * draft-peltan-edns-presentation-format.  An OPT the parser rejected as
+ * the message's EDNS record stays in its section as a record with
+ * "RDLENGTH" and "RDATAHEX".
  *
  * When 'when' is not NULL it is emitted as "dateString" (RFC 3339, UTC)
  * and "dateSeconds", with microsecond precision if 'usec' is true and

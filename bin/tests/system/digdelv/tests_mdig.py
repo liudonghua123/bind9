@@ -144,6 +144,8 @@ def test_json_response_message(mdig, ns3):
         }
     ]
     assert message["answerRRs"][0]["rdataA"] == "10.53.0.2"
+    assert message["EDNS"]["version"] == 0
+    assert message["EDNS"]["rcode"] == "NOERROR"
 
 
 @isctest.mark.with_json_c

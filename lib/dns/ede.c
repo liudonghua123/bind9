@@ -23,6 +23,45 @@
 #define DNS_EDE_MAGIC	 ISC_MAGIC('E', 'D', 'E', '!')
 #define DNS_EDE_VALID(v) ISC_MAGIC_VALID(v, DNS_EDE_MAGIC)
 
+static const char *edetext[] = {
+	[DNS_EDE_OTHER] = "Other",
+	[DNS_EDE_DNSKEYALG] = "Unsupported DNSKEY Algorithm",
+	[DNS_EDE_DSDIGESTTYPE] = "Unsupported DS Digest Type",
+	[DNS_EDE_STALEANSWER] = "Stale Answer",
+	[DNS_EDE_FORGEDANSWER] = "Forged Answer",
+	[DNS_EDE_DNSSECINDETERMINATE] = "DNSSEC Indeterminate",
+	[DNS_EDE_DNSSECBOGUS] = "DNSSEC Bogus",
+	[DNS_EDE_SIGNATUREEXPIRED] = "Signature Expired",
+	[DNS_EDE_SIGNATURENOTYETVALID] = "Signature Not Yet Valid",
+	[DNS_EDE_DNSKEYMISSING] = "DNSKEY Missing",
+	[DNS_EDE_RRSIGSMISSING] = "RRSIGs Missing",
+	[DNS_EDE_NOZONEKEYBITSET] = "No Zone Key Bit Set",
+	[DNS_EDE_NSECMISSING] = "NSEC Missing",
+	[DNS_EDE_CACHEDERROR] = "Cached Error",
+	[DNS_EDE_NOTREADY] = "Not Ready",
+	[DNS_EDE_BLOCKED] = "Blocked",
+	[DNS_EDE_CENSORED] = "Censored",
+	[DNS_EDE_FILTERED] = "Filtered",
+	[DNS_EDE_PROHIBITED] = "Prohibited",
+	[DNS_EDE_STALENXANSWER] = "Stale NXDOMAIN Answer",
+	[DNS_EDE_NOTAUTH] = "Not Authoritative",
+	[DNS_EDE_NOTSUPPORTED] = "Not Supported",
+	[DNS_EDE_NOREACHABLEAUTH] = "No Reachable Authority",
+	[DNS_EDE_NETWORKERROR] = "Network Error",
+	[DNS_EDE_INVALIDDATA] = "Invalid Data",
+	[DNS_EDE_BEFOREVALID] = "Signature Expired before Valid",
+	[DNS_EDE_TOOEARLY] = "Too Early",
+	[DNS_EDE_BADITERATIONS] = "Unsupported NSEC3 Iterations Value",
+	[DNS_EDE_POLICYUNABLE] = "Unable to conform to policy",
+	[DNS_EDE_SYNTHESIZED] = "Synthesized",
+	[DNS_EDE_INVALIDQTYPE] = "Invalid Query Type",
+	[DNS_EDE_RATELIMITED] = "Rate Limited",
+	[DNS_EDE_QUOTA] = "Over Quota",
+	[DNS_EDE_NTA] = "Negative Trust Anchor",
+	[DNS_EDE_DELEGONLY] = "New Delegation Only",
+	[DNS_EDE_BLOCKEDUPSTREAM] = "Blocked by Upstream DNS Server",
+};
+
 static bool
 dns__ede_checkandupdateedeused(dns_edectx_t *edectx, dns_edecode_t code) {
 	if (edectx->edeused & (UINT64_C(1) << code)) {
@@ -175,4 +214,12 @@ dns_ede_copy(dns_edectx_t *edectx_to, const dns_edectx_t *edectx_from) {
 		edectx_to->ede[edectx_to->nextede] = edns;
 		edectx_to->nextede++;
 	}
+}
+
+const char *
+dns_ede_totext(uint16_t code) {
+	if (code < ARRAY_SIZE(edetext)) {
+		return edetext[code];
+	}
+	return NULL;
 }

@@ -426,6 +426,44 @@ def test_json_response_message(dig, ns3):
 
 
 @isctest.mark.with_json_c
+@pytest.mark.parametrize(
+    "options,flags,option_names",
+    [
+        param("", [], ["COOKIE"], id="default"),
+        param("+dnssec +nocookie", ["DO"], [], id="do-nocookie"),
+        param("+dnssec +coflag", ["DO"], ["COOKIE"], id="do-coflag-query-only"),
+        param("+noedns", None, None, id="noedns"),
+    ],
+)
+def test_json_edns(dig, ns3, options, flags, option_names):
+    """
+    Check the EDNS object of a +json responseMessage: the OPT record is
+    not listed in additionalRRs, its decoded form carries the version,
+    the flags as a list, the extended rcode and the options in order.
+    """
+    result = dig(f"+json {options} @{ns3.ip} a.example")
+    message = isctest.jsonout.check("dig", result.out)[0]["responseMessage"]
+    if flags is None:
+        assert "EDNS" not in message
+        assert message["ARCOUNT"] == 0
+        return
+    assert "additionalRRs" not in message
+    assert message["ARCOUNT"] == 1
+    edns = message["EDNS"]
+    assert edns["version"] == 0
+    assert edns["flags"] == flags
+    assert edns["rcode"] == "NOERROR"
+    assert isinstance(edns["udpsize"], int)
+    assert [option["name"] for option in edns["options"]] == option_names
+    for option in edns["options"]:
+        if option["name"] == "COOKIE":
+            assert option["code"] == 10
+            client, server = option["value"]
+            assert Re(r"^[0-9A-F]{16}$").match(client)
+            assert Re(r"^[0-9A-F]{16,64}$").match(server)
+
+
+@isctest.mark.with_json_c
 def test_json_timestamp_precision(dig, ns3):
     """
     Check that -u gives dateString and dateSeconds microsecond precision.
