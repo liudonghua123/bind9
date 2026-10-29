@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "dnstap-read.schema.json",
+  "title": "dnstap-read -j output line",
+  "description": "One line per dnstap frame (JSON Lines). type is the frame's dnstap Message.Type; a *_QUERY frame carries queryMessage and a *_RESPONSE frame responseMessage, never both. Every envelope member other than type is optional in the dnstap protobuf and is emitted only when the frame has it. A frame dns_dt_parse() rejects is an ERROR line.",
+  "oneOf": [
+    { "$ref": "#/$defs/frameLine" },
+    { "$ref": "#/$defs/errorLine" }
+  ],
+  "$defs": {
+    "frameMembers": {
+      "type": "object",
+      "properties": {
+        "identity": { "type": "string" },
+        "version": { "type": "string" }
+      }
+    },
+    "frameLine": {
+      "title": "Message frame line",
+      "type": "object",
+      "allOf": [
+        { "$ref": "#/$defs/frameMembers" },
+        { "$ref": "common.schema.json#/$defs/socketMembers" },
+        {
+          "if": { "properties": { "type": { "pattern": "_QUERY$" } } },
+          "then": { "required": ["queryMessage"], "not": { "required": ["responseMessage"] } },
+          "else": { "required": ["responseMessage"], "not": { "required": ["queryMessage"] } }
+        }
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "AUTH_QUERY", "AUTH_RESPONSE",
+            "RESOLVER_QUERY", "RESOLVER_RESPONSE",
+            "CLIENT_QUERY", "CLIENT_RESPONSE",
+            "FORWARDER_QUERY", "FORWARDER_RESPONSE",
+            "STUB_QUERY", "STUB_RESPONSE",
+            "TOOL_QUERY", "TOOL_RESPONSE",
+            "UPDATE_QUERY", "UPDATE_RESPONSE"
+          ]
+        },
+        "queryZone": {
+          "description": "Zone name for resolver and auth frames.",
+          "$ref": "common.schema.json#/$defs/dnsName"
+        },
+        "queryMessage": { "$ref": "common.schema.json#/$defs/wireMessage" },
+        "responseMessage": { "$ref": "common.schema.json#/$defs/wireMessage" }
+      },
+      "required": ["type"],
+      "unevaluatedProperties": false
+    },
+    "errorLine": {
+      "title": "Rejected frame",
+      "description": "error.text is the isc_result_totext() of the failure; identity/version when the frame carried them.",
+      "type": "object",
+      "allOf": [ { "$ref": "#/$defs/frameMembers" } ],
+      "properties": {
+        "type": { "const": "ERROR" },
+        "error": { "$ref": "common.schema.json#/$defs/error" }
+      },
+      "required": ["type", "error"],
+      "unevaluatedProperties": false
+    }
+  }
+}

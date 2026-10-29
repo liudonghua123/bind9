@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mdig.schema.json",
+  "title": "mdig +json output line",
+  "description": "mdig emits the same lines as dig with one difference: it has no +qr, so a line never carries queryMessage.",
+  "$ref": "dig.schema.json",
+  "properties": {
+    "queryMessage": false
+  }
+}

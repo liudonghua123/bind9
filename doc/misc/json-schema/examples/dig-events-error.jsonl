@@ -1,0 +1,1 @@
+{"type": "ERROR", "events": [{"type": "CONNECTION_FAILED", "text": "Connection to 192.0.2.1#53(192.0.2.1) for isc.org failed: timed out.", "details": {"address": "192.0.2.1#53", "server": "192.0.2.1", "name": "isc.org", "error": "timed out"}}], "error": {"text": "no servers could be reached"}}

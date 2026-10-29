@@ -14,6 +14,7 @@ from . import (  # pylint: disable=redefined-builtin
     check,
     hypothesis,
     instance,
+    jsonout,
     kasp,
     log,
     query,

@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "delv.schema.json",
+  "title": "delv +json output",
+  "description": "delv writes a single object on one line: a RESULT with the question, the status and the details, or an ERROR when the lookup never ran. details holds one partial RFC 8427 message object per RRset group, each with its validation status as the extension member validation; a negative answer is expressed with RCODE plus the proof records in authorityRRs and the extension negativeTTL.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/resultLine"
+    },
+    {
+      "$ref": "#/$defs/errorLine"
+    }
+  ],
+  "$defs": {
+    "resultLine": {
+      "title": "RESULT line",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "RESULT"
+        },
+        "QNAME": {
+          "$ref": "common.schema.json#/$defs/dnsName"
+        },
+        "QTYPE": {
+          "$ref": "common.schema.json#/$defs/uint16"
+        },
+        "QTYPEname": {
+          "$ref": "common.schema.json#/$defs/mnemonic"
+        },
+        "QCLASS": {
+          "$ref": "common.schema.json#/$defs/uint16"
+        },
+        "QCLASSname": {
+          "$ref": "common.schema.json#/$defs/mnemonic"
+        },
+        "status": {
+          "description": "isc_result_totext() of the lookup result, e.g. \"success\", \"ncache nxdomain\".",
+          "type": "string",
+          "minLength": 1
+        },
+        "events": {
+          "description": "delv's warnings, as dig's events: {type, text}; omitted when none.",
+          "$ref": "common.schema.json#/$defs/events"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/detail"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "QNAME",
+        "QTYPE",
+        "QTYPEname",
+        "QCLASS",
+        "QCLASSname",
+        "status",
+        "details"
+      ],
+      "additionalProperties": false
+    },
+    "errorLine": {
+      "title": "ERROR line",
+      "description": "The lookup never ran (the name could not be converted, or the resolver could not be set up): the text-mode error message, with no result to report.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ERROR"
+        },
+        "events": {
+          "description": "delv's warnings, as dig's events: {type, text}; omitted when none.",
+          "$ref": "common.schema.json#/$defs/events"
+        },
+        "error": {
+          "$ref": "common.schema.json#/$defs/error"
+        }
+      },
+      "required": [
+        "type",
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "detail": {
+      "title": "One validated group of records",
+      "description": "A partial message object: header members are absent except for the synthesized RCODE/RCODEname of a negative answer; the records of the group are in answerRRs (positive) or authorityRRs (negative proof).",
+      "allOf": [
+        {
+          "$ref": "common.schema.json#/$defs/messageMembers"
+        }
+      ],
+      "properties": {
+        "validation": {
+          "description": "delv's trust level for the group: the eleven trust strings of bin/delv/delv.c with spaces as underscores, optionally prefixed by negative_response_ for a negative answer.",
+          "type": "string",
+          "pattern": "^(negative_response_)?(untrusted|signed_additional_data_pending_validation|signed_answer_pending_validation|unsigned_additional_data|glue_data|unsigned_answer|answer_not_validated|authority_data|authoritative|fully_validated|ultimate_trust)$"
+        },
+        "negativeTTL": {
+          "description": "Negative-cache TTL of a negative answer.",
+          "$ref": "common.schema.json#/$defs/uint32"
+        }
+      },
+      "required": [
+        "validation"
+      ],
+      "unevaluatedProperties": false
+    }
+  }
+}

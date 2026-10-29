@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "dig.schema.json",
+  "title": "dig +json output line",
+  "description": "One line of dig +json (JSON Lines): a MESSAGE line per response dig prints, or an ERROR line when a lookup ends without a response. Every line is one level deep. mdig uses mdig.schema.json, which narrows this one.",
+  "oneOf": [
+    { "$ref": "#/$defs/messageLine" },
+    { "$ref": "#/$defs/errorLine" }
+  ],
+  "$defs": {
+    "messageLine": {
+      "title": "MESSAGE line",
+      "type": "object",
+      "allOf": [ { "$ref": "common.schema.json#/$defs/socketMembers" } ],
+      "properties": {
+        "type": { "const": "MESSAGE" },
+        "transport": { "$ref": "common.schema.json#/$defs/transport" },
+        "verification": { "$ref": "common.schema.json#/$defs/verification" },
+        "events": { "$ref": "common.schema.json#/$defs/events" },
+        "queryMessage": {
+          "description": "Only with +qr, and on the first line of a zone transfer only. Dated by send time. Has QR: 0.",
+          "$ref": "common.schema.json#/$defs/wireMessage"
+        },
+        "responseMessage": {
+          "description": "The response this line reports. Dated by receive time. Has QR: 1.",
+          "$ref": "common.schema.json#/$defs/wireMessage"
+        }
+      },
+      "required": [
+        "type", "socketFamily", "socketProtocol",
+        "responseAddress", "responsePort", "queryAddress", "queryPort",
+        "responseMessage"
+      ],
+      "unevaluatedProperties": false
+    },
+    "errorLine": {
+      "title": "ERROR line",
+      "description": "The lookup ended without a response to print: a dighost_error() text (no servers could be reached, a failed transfer, ...). Never carries a message object or the socket members; events that ended the lookup are attached here.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "ERROR" },
+        "events": { "$ref": "common.schema.json#/$defs/events" },
+        "error": { "$ref": "common.schema.json#/$defs/error" }
+      },
+      "required": ["type", "error"],
+      "additionalProperties": false
+    }
+  }
+}
