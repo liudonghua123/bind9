@@ -698,12 +698,28 @@ printmessage(dig_query_t *query, const isc_buffer_t *msgbuf, dns_message_t *msg,
 		 * that line, not at send time.
 		 */
 		if (!isquery) {
+			dig_lookup_t *lookup = query->lookup;
 			json_object *line = json_envelope(query);
+
+			/*
+			 * The query was sent once; a zone transfer carries
+			 * it on the line of its first message only.
+			 */
+			if (lookup->qr && query->msg_count == 0) {
+				json_object_object_add(
+					line, "queryMessage",
+					dns_json_message(
+						lookup->sendmsg,
+						&query->time_sent,
+						lookup->use_usec,
+						isc_buffer_usedlength(
+							&lookup->renderbuf)));
+			}
 			json_object_object_add(
 				line, "responseMessage",
 				dns_json_message(
 					msg, &query->time_recv,
-					query->lookup->use_usec,
+					lookup->use_usec,
 					isc_buffer_usedlength(msgbuf)));
 			dns_json_writeline(stdout, line);
 		}

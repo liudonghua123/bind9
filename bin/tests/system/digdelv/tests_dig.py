@@ -464,6 +464,54 @@ def test_json_edns(dig, ns3, options, flags, option_names):
 
 
 @isctest.mark.with_json_c
+def test_json_query_message(dig, ns3):
+    """
+    Check that +qr adds the sent query to its response's line as
+    queryMessage instead of printing it at send time.
+    """
+    result = dig(
+        f"+json +qr +dnssec +coflag +ednsopt=UPDATE-LEASE:00000e1000127500 "
+        f"@{ns3.ip} a.example"
+    )
+    lines = isctest.jsonout.check("dig", result.out)
+    assert len(lines) == 1
+    query = lines[0]["queryMessage"]
+    response = lines[0]["responseMessage"]
+    assert query["QR"] == 0
+    assert query["ID"] == response["ID"]
+    assert query["QNAME"] == "a.example."
+    assert query["ANCOUNT"] == 0
+    assert "answerRRs" not in query
+    assert query["dateSeconds"] <= response["dateSeconds"]
+    assert query["EDNS"]["flags"] == ["DO", "CO"]
+    options = {option["name"]: option for option in query["EDNS"]["options"]}
+    assert options["UL"] == {
+        "code": 2,
+        "name": "UL",
+        "value": {"LEASE": 3600, "KEY-LEASE": 1209600},
+    }
+    assert len(options["COOKIE"]["value"]) == 1
+
+
+@isctest.mark.with_json_c
+def test_json_query_message_axfr(dig, ans5, set_response_sequence):
+    """
+    Check that a zone transfer carries queryMessage on its first line
+    only and that every line reports the same message ID.
+    """
+    set_response_sequence("complete-axfr")
+    result = dig(f"+json +qr @{ans5.ip} example AXFR")
+    lines = isctest.jsonout.check("dig", result.out)
+    assert "queryMessage" in lines[0]
+    assert all("queryMessage" not in line for line in lines[1:])
+    assert {line["responseMessage"]["ID"] for line in lines} == {
+        lines[0]["queryMessage"]["ID"]
+    }
+    assert lines[0]["responseMessage"]["answerRRs"][0]["TYPEname"] == "SOA"
+    assert lines[-1]["responseMessage"]["answerRRs"][-1]["TYPEname"] == "SOA"
+
+
+@isctest.mark.with_json_c
 def test_json_timestamp_precision(dig, ns3):
     """
     Check that -u gives dateString and dateSeconds microsecond precision.
@@ -478,10 +526,12 @@ def test_json_timestamp_precision(dig, ns3):
 @isctest.mark.with_json_c
 def test_json_error_line(dig, ns3):
     """
-    Check that a lookup that gets no response ends in an ERROR line.
+    Check that a lookup that gets no response ends in an ERROR line,
+    which never carries the query even with +qr.
     """
     result = dig(
-        f"+json +time=1 +tries=1 @{ns3.ip} -p 1 a.example", raise_on_exception=False
+        f"+json +qr +time=1 +tries=1 @{ns3.ip} -p 1 a.example",
+        raise_on_exception=False,
     )
     assert isctest.jsonout.check("dig", result.out) == [
         {"type": "ERROR", "error": {"text": "no servers could be reached"}}
