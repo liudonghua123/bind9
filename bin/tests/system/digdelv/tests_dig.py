@@ -512,6 +512,19 @@ def test_json_query_message_axfr(dig, ans5, set_response_sequence):
 
 
 @isctest.mark.with_json_c
+def test_json_transfer_failed(dig, ns2):
+    """
+    Check that a refused zone transfer ends in an ERROR line after the
+    response that refused it, so the stream stays JSON.
+    """
+    result = dig(f"+json @{ns2.ip} example AXFR")
+    lines = isctest.jsonout.check("dig", result.out)
+    assert lines[0]["responseMessage"]["RCODEname"] == "REFUSED"
+    errors = [line["error"]["text"] for line in lines if line["type"] == "ERROR"]
+    assert errors[0] == "Transfer failed."
+
+
+@isctest.mark.with_json_c
 def test_json_timestamp_precision(dig, ns3):
     """
     Check that -u gives dateString and dateSeconds microsecond precision.

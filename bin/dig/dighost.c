@@ -3046,6 +3046,20 @@ print_query_size(dig_query_t *query) {
 	}
 }
 
+/*
+ * Report a failed zone transfer.  In JSON mode it ends the lookup with
+ * an ERROR line like every other error; the text modes keep the "; "
+ * comment they have always printed.
+ */
+static void
+transfer_failed(const char *text) {
+	if (json) {
+		dighost_error("%s", text);
+	} else {
+		printf("; %s\n", text);
+	}
+}
+
 static void
 send_udp(dig_query_t *query) {
 	dig_query_t *sendquery = NULL;
@@ -3537,7 +3551,7 @@ tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 		} else if (query->lookup->rdtype == dns_rdatatype_ixfr ||
 			   query->lookup->rdtype == dns_rdatatype_axfr)
 		{
-			puts("; Transfer failed.");
+			transfer_failed("Transfer failed.");
 		}
 
 		if (!query->canceled) {
@@ -3657,7 +3671,7 @@ check_for_more_data(dig_lookup_t *lookup, dig_query_t *query,
 	query->byte_count += len;
 
 	if (ISC_LIST_EMPTY(msg->sections[DNS_SECTION_ANSWER])) {
-		puts("; Transfer failed.");
+		transfer_failed("Transfer failed.");
 		return true;
 	}
 	MSG_SECTION_FOREACH(msg, DNS_SECTION_ANSWER, name) {
@@ -3674,8 +3688,9 @@ check_for_more_data(dig_lookup_t *lookup, dig_query_t *query,
 				if ((!query->first_soa_rcvd) &&
 				    (rdata.type != dns_rdatatype_soa))
 				{
-					puts("; Transfer failed.  "
-					     "Didn't start with SOA answer.");
+					transfer_failed(
+						"Transfer failed.  Didn't "
+						"start with SOA answer.");
 					return true;
 				}
 				if ((!query->second_rr_rcvd) &&
