@@ -53,6 +53,10 @@
 #include <dns/types.h>
 #include <dns/view.h>
 
+#ifdef HAVE_JSON_C
+#include <json_object.h>
+#endif /* ifdef HAVE_JSON_C */
+
 #define CHECKM(str, x)                                                      \
 	{                                                                   \
 		if ((x) != ISC_R_SUCCESS) {                                 \
@@ -106,6 +110,7 @@ static bool display_authority = true;
 static bool display_additional = true;
 static bool display_unknown_format = false;
 static bool yaml = false;
+static bool json = false;
 static bool continue_on_error = false;
 static uint32_t display_splitwidth = 0xffffffff;
 static isc_sockaddr_t srcaddr;
@@ -185,6 +190,21 @@ rcode_totext(dns_rcode_t rcode) {
 	return totext.deconsttext;
 }
 
+#ifdef HAVE_JSON_C
+/*
+ * Write one JSON Lines record: the object serialized on a single line,
+ * terminated by a newline and flushed, so that a consumer sees it as soon
+ * as it is complete.  Consumes the object.
+ */
+static void
+print_json_line(json_object *obj) {
+	printf("%s\n",
+	       json_object_to_json_string_ext(obj, JSON_C_TO_STRING_PLAIN));
+	fflush(stdout);
+	json_object_put(obj);
+}
+#endif /* ifdef HAVE_JSON_C */
+
 static void
 recvresponse(void *arg) {
 	dns_request_t *request = (dns_request_t *)arg;
@@ -222,6 +242,13 @@ recvresponse(void *arg) {
 	msgbuf = dns_request_getanswer(request);
 	result = dns_request_getresponse(request, response, parseflags);
 	CHECKM("dns_request_getresponse", result);
+
+#ifdef HAVE_JSON_C
+	if (json) {
+		print_json_line(json_object_new_object());
+		goto cleanup;
+	}
+#endif /* ifdef HAVE_JSON_C */
 
 	styleflags |= DNS_STYLEFLAG_REL_OWNER;
 	if (yaml) {
@@ -495,7 +522,8 @@ repopulate_buffer:
 		CHECKM("dns_message_pseudosectiontotext", result);
 	}
 
-	if (display_headers && display_comments && !display_short_form && !yaml)
+	if (display_headers && display_comments && !display_short_form &&
+	    !yaml && !json)
 	{
 		printf("\n");
 	}
@@ -799,6 +827,8 @@ help(void) {
 	       "human-readable units)\n"
 	       "                 +[no]unknownformat  (Print RDATA in RFC 3597 "
 	       "\"unknown\" format)\n"
+	       "                 +[no]json           (Present the results as "
+	       "JSON)\n"
 	       "                 +[no]all            (Set or clear all display "
 	       "flags)\n"
 	       "                 +[no]multiline      (Print records in an "
@@ -1359,6 +1389,19 @@ plus_option(char *option, struct query *query, bool global) {
 			goto invalid_option;
 		}
 		break;
+	case 'j': /* json */
+		FULLCHECK("json");
+#ifdef HAVE_JSON_C
+		json = state;
+		if (state) {
+			yaml = false;
+		}
+#else  /* ifdef HAVE_JSON_C */
+		if (state) {
+			fatal("JSON support not enabled");
+		}
+#endif /* ifdef HAVE_JSON_C */
+		break;
 	case 'm': /* multiline */
 		FULLCHECK("multiline");
 		GLOBAL();
@@ -1578,6 +1621,7 @@ plus_option(char *option, struct query *query, bool global) {
 		FULLCHECK("yaml");
 		yaml = state;
 		if (state) {
+			json = false;
 			display_rrcomments = 1;
 		}
 		break;

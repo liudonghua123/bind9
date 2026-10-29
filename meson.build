@@ -1443,6 +1443,7 @@ executable(
         libisccfg_dep,
 
         idn2_dep,
+        json_c_dep,
     ],
 )
 
@@ -1629,6 +1630,8 @@ executable(
     dependencies: [
         libdns_dep,
         libisc_dep,
+
+        json_c_dep,
     ],
 )
 

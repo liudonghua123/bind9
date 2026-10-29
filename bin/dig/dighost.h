@@ -249,7 +249,7 @@ extern dig_searchlistlist_t search_list;
 extern unsigned int extrabytes;
 
 extern bool check_ra, have_ipv4, have_ipv6, specified_source, usesearch,
-	showsearch, yaml;
+	showsearch, yaml, json;
 extern in_port_t port;
 extern bool port_set;
 extern unsigned int timeout;

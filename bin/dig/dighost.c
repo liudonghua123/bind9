@@ -95,7 +95,8 @@ static bool cancel_now = false;
 
 bool check_ra = false, have_ipv4 = false, have_ipv6 = false,
      specified_source = false, free_now = false, usesearch = false,
-     showsearch = false, keep_open = false, verbose = false, yaml = false;
+     showsearch = false, keep_open = false, verbose = false, yaml = false,
+     json = false;
 in_port_t port = 53;
 bool port_set = false;
 unsigned int timeout = 0;
@@ -3039,7 +3040,7 @@ failure_tls:
 
 static void
 print_query_size(dig_query_t *query) {
-	if (!yaml) {
+	if (!yaml && !json) {
 		printf(";; QUERY SIZE: %u\n\n",
 		       isc_buffer_usedlength(&query->lookup->renderbuf));
 	}
@@ -3320,12 +3321,13 @@ try_next_server(dig_lookup_t *lookup) {
 }
 
 /*
- * Print the lookup's startup banner.  It is skipped in +yaml mode, where
- * the ";"-prefixed banner is not valid YAML and would corrupt the output.
+ * Print the lookup's startup banner.  It is skipped in +yaml and +json
+ * mode, where the ";"-prefixed banner is not valid YAML or JSON and would
+ * corrupt the output.
  */
 static void
 print_cmdline(const dig_lookup_t *l) {
-	if (!yaml) {
+	if (!yaml && !json) {
 		printf("%s", l->cmdline);
 	}
 }
@@ -4145,7 +4147,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 		dighost_warning("Warning: Message parser reports malformed "
 				"message packet.");
 	} else if (result != ISC_R_SUCCESS) {
-		if (!yaml) {
+		if (!yaml && !json) {
 			printf(";; Got bad packet: %s\n",
 			       isc_result_totext(result));
 			hex_dump(&b);

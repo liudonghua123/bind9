@@ -467,6 +467,12 @@ abbreviation is unambiguous; for example, :option:`+cd` is equivalent to
    responses instead of retrying with TCP. By default, TCP retries are
    performed.
 
+.. option:: +json, +nojson
+
+   When enabled, this option prints the responses (and, if :option:`+qr` is in use, also the
+   outgoing queries) as JSON, one object per line. It requires :program:`dig`
+   to be built with json-c.
+
 .. option:: +keepalive, +nokeepalive
 
    This option sends [or does not send] an EDNS Keepalive option.

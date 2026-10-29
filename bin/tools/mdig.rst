@@ -306,6 +306,11 @@ The local query options are:
 
    This toggles sending of an EDNS Expire option.
 
+.. option:: +json, +nojson
+
+   This toggles printing of the responses as JSON, one object per line.
+   It requires :program:`mdig` to be built with json-c.
+
 .. option:: +nsid, +nonsid
 
    This toggles inclusion of an EDNS name server ID request when sending a query.

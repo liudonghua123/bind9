@@ -47,6 +47,10 @@
 
 #include "dighost.h"
 
+#ifdef HAVE_JSON_C
+#include <json_object.h>
+#endif /* ifdef HAVE_JSON_C */
+
 #define ADD_STRING(b, s)                                          \
 	{                                                         \
 		if (strlen(s) >= isc_buffer_availablelength(b)) { \
@@ -248,6 +252,8 @@ help(void) {
 #endif /* ifdef HAVE_LIBIDN2 */
 	       "                 +[no]ignore         (Don't revert to TCP for "
 	       "TC responses.)\n"
+	       "                 +[no]json           (Present the results as "
+	       "JSON)\n"
 	       "                 +[no]keepalive      (Request EDNS TCP "
 	       "keepalive)\n"
 	       "                 +[no]keepopen       (Keep the TCP socket open "
@@ -377,7 +383,7 @@ received(unsigned int bytes, isc_sockaddr_t *from, dig_query_t *query) {
 
 	isc_sockaddr_format(from, fromtext, sizeof(fromtext));
 
-	if (short_form || yaml) {
+	if (short_form || yaml || json) {
 		return;
 	}
 
@@ -634,6 +640,21 @@ isdotlocal(dns_message_t *msg) {
 	return false;
 }
 
+#ifdef HAVE_JSON_C
+/*
+ * Write one JSON Lines record: the object serialized on a single line,
+ * terminated by a newline and flushed, so that a consumer sees it as soon
+ * as it is complete.  Consumes the object.
+ */
+static void
+print_json_line(json_object *obj) {
+	printf("%s\n",
+	       json_object_to_json_string_ext(obj, JSON_C_TO_STRING_PLAIN));
+	fflush(stdout);
+	json_object_put(obj);
+}
+#endif /* ifdef HAVE_JSON_C */
+
 /*
  * Callback from dighost.c to print the reply from a server
  */
@@ -650,6 +671,13 @@ printmessage(dig_query_t *query, const isc_buffer_t *msgbuf, dns_message_t *msg,
 	bool dns64prefix = query->lookup->dns64prefix;
 
 	UNUSED(msgbuf);
+
+#ifdef HAVE_JSON_C
+	if (json) {
+		print_json_line(json_object_new_object());
+		return ISC_R_SUCCESS;
+	}
+#endif /* ifdef HAVE_JSON_C */
 
 	dig_idnsetup(query->lookup, true);
 
@@ -1016,7 +1044,8 @@ repopulate_buffer:
 		}
 	}
 
-	if (headers && query->lookup->comments && !short_form && !yaml) {
+	if (headers && query->lookup->comments && !short_form && !yaml && !json)
+	{
 		printf("\n");
 	}
 
@@ -2046,6 +2075,22 @@ plus_option(char *option, bool is_batchfile, bool *need_clone,
 			lookup->ignore = state;
 		}
 		break;
+	case 'j': /* json */
+		FULLCHECK("json");
+#ifdef HAVE_JSON_C
+		json = state;
+		if (state) {
+			yaml = false;
+			printcmd = false;
+			lookup->stats = false;
+			lookup->rrcomments = -1;
+		}
+#else  /* ifdef HAVE_JSON_C */
+		if (state) {
+			fatal("JSON support not enabled");
+		}
+#endif /* ifdef HAVE_JSON_C */
+		break;
 	case 'k':
 		switch (cmd[1]) {
 		case 'e':
@@ -2587,6 +2632,7 @@ plus_option(char *option, bool is_batchfile, bool *need_clone,
 		FULLCHECK("yaml");
 		yaml = state;
 		if (state) {
+			json = false;
 			printcmd = false;
 			lookup->stats = false;
 			lookup->rrcomments = -1;
@@ -3281,7 +3327,8 @@ parse_args(bool is_batchfile, bool config_only, int argc, char **argv) {
 	 * The whole command line has now been parsed, so every option is in
 	 * its final state.  Build the greeting only now: deferring it until
 	 * here is what lets the banner reflect options such as +[no]cmd,
-	 * +short and +yaml that may follow the query name on the command line.
+	 * +short, +yaml and +json that may follow the query name on the
+	 * command line.
 	 *
 	 * The greeting belongs to the first lookup this call appended.  Because
 	 * lookup_list is global and may already hold lookups on entry (e.g.
@@ -3395,6 +3442,13 @@ static void
 dig_error(const char *format, ...) {
 	va_list args;
 
+#ifdef HAVE_JSON_C
+	if (json) {
+		print_json_line(json_object_new_object());
+		return;
+	}
+#endif /* ifdef HAVE_JSON_C */
+
 	if (yaml) {
 		printf("- type: DIG_ERROR\n");
 
@@ -3420,7 +3474,7 @@ static void
 dig_warning(const char *format, ...) {
 	va_list args;
 
-	if (!yaml) {
+	if (!yaml && !json) {
 		printf(";; ");
 
 		va_start(args, format);
@@ -3435,7 +3489,7 @@ static void
 dig_comments(dig_lookup_t *lookup, const char *format, ...) {
 	va_list args;
 
-	if (lookup->comments && !yaml && !short_form) {
+	if (lookup->comments && !yaml && !json && !short_form) {
 		printf(";; ");
 
 		va_start(args, format);
