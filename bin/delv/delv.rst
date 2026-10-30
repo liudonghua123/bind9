@@ -416,6 +416,11 @@ assign values to options like the timeout interval. They have the form
    The default is to print RDATA for known types in the type's
    presentation format.
 
+.. option:: +json, +nojson
+
+   This option prints the result as a single JSON object on one line.
+   It requires :program:`delv` to be built with json-c.
+
 .. option:: +yaml, +noyaml
 
    This option prints response data in YAML format.

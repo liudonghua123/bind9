@@ -1427,6 +1427,8 @@ executable(
         libisc_dep,
         libisccfg_dep,
         libns_dep,
+
+        json_c_dep,
     ],
 )
 

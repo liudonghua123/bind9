@@ -126,6 +126,40 @@ dns_json_message(dns_message_t *msg, const isc_time_t *when, bool usec,
  *\li	A new object owned by the caller.
  */
 
+void
+dns_json_addname(struct json_object *obj, const char *key,
+		 const dns_name_t *name);
+void
+dns_json_addrdatatype(struct json_object *obj, const char *key,
+		      const char *namekey, dns_rdatatype_t type);
+void
+dns_json_addrdataclass(struct json_object *obj, const char *key,
+		       const char *namekey, dns_rdataclass_t rdclass);
+void
+dns_json_addrcode(struct json_object *obj, const char *key, const char *namekey,
+		  dns_rcode_t rcode);
+/*%<
+ * Add the members dns_json_message() uses for a name (its presentation
+ * form as the string 'key'), a type, class or rcode (the integer 'key'
+ * and its mnemonic as the string 'namekey'; a decimal string where IANA
+ * has no mnemonic), for building partial message objects.
+ *
+ * Requires:
+ *\li	'obj', 'key', 'namekey' and 'name' are not NULL.
+ */
+
+void
+dns_json_addrdataset(struct json_object **arrayp, isc_mem_t *mctx,
+		     const dns_name_t *owner, dns_rdataset_t *rdataset);
+/*%<
+ * Append one RFC 8427 resource record object per record of 'rdataset',
+ * owned by 'owner', to '*arrayp', creating the array on the first record
+ * when '*arrayp' is NULL.
+ *
+ * Requires:
+ *\li	'arrayp', 'mctx', 'owner' and 'rdataset' are not NULL.
+ */
+
 struct json_object *
 dns_json_error(const char *format, ...) ISC_FORMAT_PRINTF(1, 2);
 struct json_object *

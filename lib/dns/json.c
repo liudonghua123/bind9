@@ -948,6 +948,61 @@ dns_json_message(dns_message_t *msg, const isc_time_t *when, bool usec,
 	return obj;
 }
 
+void
+dns_json_addname(json_object *obj, const char *key, const dns_name_t *name) {
+	REQUIRE(obj != NULL);
+	REQUIRE(key != NULL);
+	REQUIRE(name != NULL);
+
+	add_name(obj, key, name);
+}
+
+void
+dns_json_addrdatatype(json_object *obj, const char *key, const char *namekey,
+		      dns_rdatatype_t type) {
+	REQUIRE(obj != NULL);
+	REQUIRE(key != NULL);
+	REQUIRE(namekey != NULL);
+
+	add_rdatatype(obj, key, namekey, type);
+}
+
+void
+dns_json_addrdataclass(json_object *obj, const char *key, const char *namekey,
+		       dns_rdataclass_t rdclass) {
+	REQUIRE(obj != NULL);
+	REQUIRE(key != NULL);
+	REQUIRE(namekey != NULL);
+
+	add_rdataclass(obj, key, namekey, rdclass);
+}
+
+void
+dns_json_addrcode(json_object *obj, const char *key, const char *namekey,
+		  dns_rcode_t rcode) {
+	char text[sizeof("RESERVED15")];
+	isc_buffer_t b;
+
+	REQUIRE(obj != NULL);
+	REQUIRE(key != NULL);
+	REQUIRE(namekey != NULL);
+
+	isc_buffer_init(&b, text, sizeof(text));
+	RUNTIME_CHECK(dns_rcode_totext(rcode, &b) == ISC_R_SUCCESS);
+	add_mnemonic(obj, key, namekey, rcode, &b);
+}
+
+void
+dns_json_addrdataset(json_object **arrayp, isc_mem_t *mctx,
+		     const dns_name_t *owner, dns_rdataset_t *rdataset) {
+	REQUIRE(arrayp != NULL);
+	REQUIRE(mctx != NULL);
+	REQUIRE(owner != NULL);
+	REQUIRE(rdataset != NULL);
+
+	add_rdataset(arrayp, mctx, owner, rdataset);
+}
+
 json_object *
 dns_json_errorv(const char *format, va_list args) {
 	char text[1024];

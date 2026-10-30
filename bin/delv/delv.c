@@ -76,6 +76,13 @@
 
 #include <dst/dst.h>
 
+#ifdef HAVE_JSON_C
+#include <json_object.h>
+
+#include <dns/json.h>
+#include <dns/ncache.h>
+#endif /* ifdef HAVE_JSON_C */
+
 #include <isccfg/clause.h>
 #include <isccfg/grammar.h>
 #include <isccfg/namedconf.h>
@@ -132,7 +139,7 @@ static uint32_t splitwidth = 0xffffffff;
 static bool showcomments = true, showdnssec = true, showtrust = true,
 	    rrcomments = true, noclass = false, nocrypto = false, nottl = false,
 	    multiline = false, short_form = false, print_unknown_format = false,
-	    yaml = false, fulltrace = false;
+	    yaml = false, json = false, fulltrace = false;
 
 static uint32_t maxqueries = MAX_QUERIES;
 static uint32_t maxtotal = MAX_TOTAL;
@@ -262,6 +269,8 @@ usage(int ret) {
 		"level)\n"
 		"                 +[no]unknownformat  (Print RDATA in RFC 3597 "
 		"\"unknown\" format)\n"
+		"                 +[no]json           (Present the results as "
+		"JSON)\n"
 		"                 +[no]vtrace         (Trace validation "
 		"process)\n"
 		"                 +[no]yaml           (Present the results as "
@@ -303,10 +312,65 @@ warn(const char *format, ...) {
 static void
 delv_log(int level, const char *fmt, ...) ISC_FORMAT_PRINTF(2, 3);
 
+#ifdef HAVE_JSON_C
+/*
+ * The warnings delv can raise, identified for the events list.
+ */
+typedef enum {
+	DELV_EVENT_HINT_IGNORED,
+	DELV_EVENT_SERVER_IGNORED,
+	DELV_EVENT_MAX
+} delv_event_t;
+
+static const char *json_event_names[DELV_EVENT_MAX] = {
+	[DELV_EVENT_HINT_IGNORED] = "HINT_IGNORED",
+	[DELV_EVENT_SERVER_IGNORED] = "SERVER_IGNORED",
+};
+
+/*
+ * The warnings raised so far, waiting for the line that carries them.
+ */
+static json_object *json_events = NULL;
+
+/*
+ * Whether an ERROR line was written: the generic "resolution failed"
+ * message is then redundant.
+ */
+static bool json_errored = false;
+
+static void
+json_take_events(json_object *line) {
+	if (json_events != NULL) {
+		json_object_object_add(line, "events", json_events);
+		json_events = NULL;
+	}
+}
+#else  /* ifdef HAVE_JSON_C */
+typedef int delv_event_t;
+#endif /* ifdef HAVE_JSON_C */
+
 static void
 delv_log(int level, const char *fmt, ...) {
 	va_list ap;
 	char msgbuf[2048];
+
+#ifdef HAVE_JSON_C
+	/*
+	 * In JSON mode an error is an ERROR line of the output, not a
+	 * message on stderr; the traces the user asked for stay there.
+	 */
+	if (json && level <= ISC_LOG_ERROR) {
+		json_object *line = NULL;
+
+		va_start(ap, fmt);
+		line = dns_json_errorv(fmt, ap);
+		va_end(ap);
+		json_take_events(line);
+		dns_json_writeline(stdout, line);
+		json_errored = true;
+		return;
+	}
+#endif /* ifdef HAVE_JSON_C */
 
 	if (!isc_log_wouldlog(level)) {
 		return;
@@ -318,6 +382,44 @@ delv_log(int level, const char *fmt, ...) {
 	isc_log_write(DELV_LOGCATEGORY_DEFAULT, DELV_LOGMODULE_DEFAULT, level,
 		      "%s", msgbuf);
 	va_end(ap);
+}
+
+static void
+delv_warning(delv_event_t event, const char *fmt, ...) ISC_FORMAT_PRINTF(2, 3);
+
+/*
+ * A warning: logged in text mode, recorded as an event for the next
+ * line in JSON mode.
+ */
+static void
+delv_warning(delv_event_t event, const char *fmt, ...) {
+	va_list ap;
+	char msgbuf[2048];
+
+	va_start(ap, fmt);
+	vsnprintf(msgbuf, sizeof(msgbuf), fmt, ap);
+	va_end(ap);
+
+#ifdef HAVE_JSON_C
+	if (json) {
+		json_object *obj = json_object_new_object();
+
+		json_object_object_add(
+			obj, "type",
+			json_object_new_string(json_event_names[event]));
+		json_object_object_add(obj, "text",
+				       json_object_new_string(msgbuf));
+		if (json_events == NULL) {
+			json_events = json_object_new_array();
+		}
+		json_object_array_add(json_events, obj);
+		return;
+	}
+#else  /* ifdef HAVE_JSON_C */
+	UNUSED(event);
+#endif /* ifdef HAVE_JSON_C */
+
+	delv_log(ISC_LOG_WARNING, "%s", msgbuf);
 }
 
 static int loglevel = 0;
@@ -366,21 +468,21 @@ setup_logging(FILE *errout) {
 	}
 }
 
-static void
-print_status(dns_rdataset_t *rdataset) {
-	char buf[1024] = { 0 };
-
-	REQUIRE(rdataset != NULL);
-
-	if (!showtrust || !dns_rdataset_isassociated(rdataset)) {
-		return;
-	}
+/*
+ * The trust level of 'rdataset' in words; with +yaml or +json the words
+ * are joined by underscores into the identifier the structured outputs
+ * use.
+ */
+static const char *
+trust_status(dns_rdataset_t *rdataset) {
+	static char buf[1024];
+	bool identifier = yaml || json;
 
 	buf[0] = '\0';
 
 	if (rdataset->attributes.negative) {
 		strlcat(buf, "negative response", sizeof(buf));
-		strlcat(buf, yaml ? "_" : ", ", sizeof(buf));
+		strlcat(buf, identifier ? "_" : ", ", sizeof(buf));
 	}
 
 	switch (rdataset->trust) {
@@ -389,14 +491,14 @@ print_status(dns_rdataset_t *rdataset) {
 		break;
 	case dns_trust_pending_additional:
 		strlcat(buf, "signed additional data", sizeof(buf));
-		if (!yaml) {
+		if (!identifier) {
 			strlcat(buf, ", ", sizeof(buf));
 		}
 		strlcat(buf, "pending validation", sizeof(buf));
 		break;
 	case dns_trust_pending_answer:
 		strlcat(buf, "signed answer", sizeof(buf));
-		if (!yaml) {
+		if (!identifier) {
 			strlcat(buf, ", ", sizeof(buf));
 		}
 		strlcat(buf, "pending validation", sizeof(buf));
@@ -428,21 +530,138 @@ print_status(dns_rdataset_t *rdataset) {
 		break;
 	}
 
-	if (yaml) {
+	if (identifier) {
 		char *p;
 
-		/* Convert spaces to underscores for YAML */
+		/* Convert spaces to underscores for YAML and JSON */
 		for (p = buf; p != NULL && *p != '\0'; p++) {
 			if (*p == ' ') {
 				*p = '_';
 			}
 		}
+	}
 
-		printf("  - %s:\n", buf);
+	return buf;
+}
+
+static void
+print_status(dns_rdataset_t *rdataset) {
+	REQUIRE(rdataset != NULL);
+
+	if (!showtrust || !dns_rdataset_isassociated(rdataset)) {
+		return;
+	}
+
+	if (yaml) {
+		printf("  - %s:\n", trust_status(rdataset));
 	} else {
-		printf("; %s\n", buf);
+		printf("; %s\n", trust_status(rdataset));
 	}
 }
+
+#ifdef HAVE_JSON_C
+/*
+ * The RESULT line: the question, the status, and in "details" one
+ * partial RFC 8427 message object per run of records with the same
+ * trust level, each carrying that level as "validation".  A negative
+ * answer is its own entry, expressed with the RFC's vocabulary: RCODE,
+ * the question it answers, the proof records in "authorityRRs" and
+ * the negative-cache TTL as "negativeTTL".
+ */
+static void
+print_json(const dns_name_t *query_name, dns_namelist_t *namelist,
+	   isc_result_t result) {
+	json_object *obj = json_object_new_object();
+	json_object *details = json_object_new_array();
+	json_object *answers = NULL;
+	dns_trust_t trust = dns_trust_none;
+
+	json_object_object_add(obj, "type", json_object_new_string("RESULT"));
+	dns_json_addname(obj, "QNAME", query_name);
+	dns_json_addrdatatype(obj, "QTYPE", "QTYPEname", qtype);
+	dns_json_addrdataclass(obj, "QCLASS", "QCLASSname", dns_rdataclass_in);
+	json_object_object_add(
+		obj, "status",
+		json_object_new_string(isc_result_totext(result)));
+	json_take_events(obj);
+
+	ISC_LIST_FOREACH(*namelist, response_name, link) {
+		ISC_LIST_FOREACH(response_name->list, rdataset, link) {
+			json_object *entry = NULL;
+
+			if (!dns_rdataset_isassociated(rdataset)) {
+				continue;
+			}
+			if (!showdnssec &&
+			    rdataset->type == dns_rdatatype_rrsig)
+			{
+				continue;
+			}
+
+			if (rdataset->attributes.negative) {
+				json_object *proof = NULL;
+
+				entry = json_object_new_object();
+				json_object_object_add(
+					entry, "validation",
+					json_object_new_string(
+						trust_status(rdataset)));
+				dns_json_addname(entry, "QNAME",
+						 dns_name(response_name));
+				dns_json_addrdatatype(entry, "QTYPE",
+						      "QTYPEname", qtype);
+				dns_json_addrdataclass(entry, "QCLASS",
+						       "QCLASSname",
+						       rdataset->rdclass);
+				dns_json_addrcode(entry, "RCODE", "RCODEname",
+						  rdataset->attributes.nxdomain
+							  ? dns_rcode_nxdomain
+							  : dns_rcode_noerror);
+				json_object_object_add(
+					entry, "negativeTTL",
+					json_object_new_int64(rdataset->ttl));
+
+				DNS_RDATASET_FOREACH(rdataset) {
+					dns_name_t found;
+					dns_rdataset_t rds = DNS_RDATASET_INIT;
+
+					dns_name_init(&found);
+					dns_ncache_current(rdataset, &found,
+							   &rds);
+					dns_json_addrdataset(&proof, isc_g_mctx,
+							     &found, &rds);
+					dns_rdataset_disassociate(&rds);
+				}
+				if (proof != NULL) {
+					json_object_object_add(
+						entry, "authorityRRs", proof);
+				}
+				json_object_array_add(details, entry);
+				answers = NULL;
+				continue;
+			}
+
+			if (answers == NULL || rdataset->trust != trust) {
+				entry = json_object_new_object();
+				json_object_object_add(
+					entry, "validation",
+					json_object_new_string(
+						trust_status(rdataset)));
+				answers = json_object_new_array();
+				json_object_object_add(entry, "answerRRs",
+						       answers);
+				json_object_array_add(details, entry);
+				trust = rdataset->trust;
+			}
+			dns_json_addrdataset(&answers, isc_g_mctx,
+					     dns_name(response_name), rdataset);
+		}
+	}
+
+	json_object_object_add(obj, "details", details);
+	dns_json_writeline(stdout, obj);
+}
+#endif /* ifdef HAVE_JSON_C */
 
 static void
 printdata(dns_rdataset_t *rdataset, const dns_name_t *owner) {
@@ -1137,6 +1356,19 @@ plus_option(char *option) {
 			goto invalid_option;
 		}
 		break;
+	case 'j': /* json */
+		FULLCHECK("json");
+#ifdef HAVE_JSON_C
+		json = state;
+		if (state) {
+			yaml = false;
+		}
+#else  /* ifdef HAVE_JSON_C */
+		if (state) {
+			fatal("JSON support not enabled");
+		}
+#endif /* ifdef HAVE_JSON_C */
+		break;
 	case 'm':
 		switch (cmd[1]) {
 		case 'a':
@@ -1371,6 +1603,7 @@ plus_option(char *option) {
 		FULLCHECK("yaml");
 		yaml = state;
 		if (state) {
+			json = false;
 			rrcomments = false;
 		}
 		break;
@@ -1848,6 +2081,13 @@ print_result(const dns_name_t *query_name, isc_result_t result) {
 static void
 resolve_cb(dns_client_t *client, const dns_name_t *query_name,
 	   dns_namelist_t *namelist, isc_result_t result) {
+#ifdef HAVE_JSON_C
+	if (json) {
+		print_json(query_name, namelist, result);
+		goto cleanup;
+	}
+#endif /* ifdef HAVE_JSON_C */
+
 	print_result(query_name, result);
 
 	ISC_LIST_FOREACH(*namelist, response_name, link) {
@@ -1856,6 +2096,9 @@ resolve_cb(dns_client_t *client, const dns_name_t *query_name,
 		}
 	}
 
+#ifdef HAVE_JSON_C
+cleanup:
+#endif /* ifdef HAVE_JSON_C */
 	dns_client_freeresanswer(client, namelist);
 	isc_mem_put(isc_g_mctx, namelist, sizeof(*namelist));
 
@@ -1916,7 +2159,20 @@ run_resolve(void *arg) {
 				 resopt, namelist, resolve_cb));
 	return;
 cleanup:
+	/*
+	 * The lookup never ran, so there is no answer to report; in JSON
+	 * mode the failure is an ERROR line, unless the step that failed
+	 * has already written a more specific one.
+	 */
+#ifdef HAVE_JSON_C
+	if (json && json_errored) {
+		goto done;
+	}
+#endif /* ifdef HAVE_JSON_C */
 	print_result(query_name, result);
+#ifdef HAVE_JSON_C
+done:
+#endif /* ifdef HAVE_JSON_C */
 
 	isc_mem_put(isc_g_mctx, namelist, sizeof(*namelist));
 	isc_loopmgr_shutdown();
@@ -2238,16 +2494,16 @@ main(int argc, char *argv[]) {
 	setup_logging(logfp);
 
 	if (!fulltrace && hintfile != NULL) {
-		delv_log(ISC_LOG_WARNING,
-			 "WARNING: not using internal name server mode, "
-			 "hint file will be ignored");
+		delv_warning(DELV_EVENT_HINT_IGNORED,
+			     "WARNING: not using internal name server mode, "
+			     "hint file will be ignored");
 	}
 
 	if (fulltrace && server != NULL) {
-		delv_log(ISC_LOG_WARNING,
-			 "WARNING: using internal name server mode: "
-			 "'@%s' will be ignored",
-			 server);
+		delv_warning(DELV_EVENT_SERVER_IGNORED,
+			     "WARNING: using internal name server mode: "
+			     "'@%s' will be ignored",
+			     server);
 	}
 
 	isc_tlsctx_cache_create(isc_g_mctx, &tlsctx_client_cache);

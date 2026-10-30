@@ -329,6 +329,97 @@ def test_yaml_negative(delv, ns3, qtype, qname, status):
     assert len(str(answer).split()) == 5
 
 
+@isctest.mark.with_json_c
+def test_json_any(delv, ns3):
+    """
+    Check the structure of delv +json output: the question, the status
+    and one details entry per trust level with its records.
+    """
+    result = delv(f"+json @{ns3.ip} any ns2.example")
+    lines = isctest.jsonout.check("delv", result.out)
+    assert len(lines) == 1
+    data = lines[0]
+    assert data["type"] == "RESULT"
+    assert data["status"] == "success"
+    assert data["QNAME"] == "ns2.example."
+    assert data["QTYPEname"] == "ANY"
+    assert data["QCLASSname"] == "IN"
+    detail = data["details"][0]
+    assert detail["validation"] == "answer_not_validated"
+    answer = detail["answerRRs"][0]
+    assert answer["NAME"] == "ns2.example."
+    assert answer["CLASSname"] == "IN"
+    assert isinstance(answer["TTL"], int)
+    assert answer[f"rdata{answer['TYPEname']}"]
+
+
+@isctest.mark.with_json_c
+@pytest.mark.parametrize(
+    "qtype,qname,status,rcodename",
+    [
+        param("type500", "ns2.example", "ncache nxrrset", "NOERROR", id="nodata"),
+        param(
+            "a",
+            "this-does-not-exist.ns2.example",
+            "ncache nxdomain",
+            "NXDOMAIN",
+            id="nxdomain",
+        ),
+    ],
+)
+def test_json_negative(delv, ns3, qtype, qname, status, rcodename):
+    """
+    Check the structure of delv +json output for negative responses:
+    the entry answers the question with an RCODE, the negative-cache
+    TTL and the proof records in the authority section.
+    """
+    result = delv(f"+json @{ns3.ip} {qtype} {qname}")
+    data = isctest.jsonout.check("delv", result.out)[0]
+    assert data["status"] == status
+    assert data["QNAME"] == f"{qname}."
+    detail = data["details"][0]
+    assert detail["validation"] == "negative_response_answer_not_validated"
+    assert detail["QNAME"] == f"{qname}."
+    assert detail["QTYPEname"] == qtype.upper()
+    assert detail["RCODEname"] == rcodename
+    assert isinstance(detail["negativeTTL"], int)
+    assert "answerRRs" not in detail
+    assert "SOA" in [rr["TYPEname"] for rr in detail["authorityRRs"]]
+
+
+@isctest.mark.with_json_c
+def test_json_bad_name(delv):
+    """
+    Check that a name that cannot be converted yields one ERROR line
+    with the specific message text mode logs, and nothing on stderr:
+    the lookup never ran, so there is no result.
+    """
+    result = delv("+json .#")
+    assert isctest.jsonout.check("delv", result.out) == [
+        {"type": "ERROR", "error": {"text": "failed to convert name .#: empty label"}}
+    ]
+    assert "empty label" not in result.err
+
+
+@isctest.mark.with_json_c
+def test_json_warning_event(delv, ns3):
+    """
+    Check that a warning is carried as an event on the RESULT line and
+    not printed on stderr.
+    """
+    result = delv(f"+json +hint=root.hint @{ns3.ip} a ns2.example")
+    data = isctest.jsonout.check("delv", result.out)[0]
+    assert data["type"] == "RESULT"
+    assert data["events"] == [
+        {
+            "type": "HINT_IGNORED",
+            "text": "WARNING: not using internal name server mode, "
+            "hint file will be ignored",
+        }
+    ]
+    assert "hint file will be ignored" not in result.err
+
+
 @pytest.mark.usefixtures("ns1")
 def test_ns_output(delv):
     """
