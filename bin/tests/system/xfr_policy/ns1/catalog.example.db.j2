@@ -1,0 +1,15 @@
+$TTL 300
+catalog.example. IN SOA ns hostmaster @serial | default(1)@ 3600 3600 86400 300
+catalog.example. IN NS ns
+ns IN A @ns.ip@
+version TXT "2"
+m1.zones PTR member1.
+m2.zones PTR member2.
+{% if oversized | default(false) %}
+{% for i in range(300) %}
+pad@i@ TXT "padding"
+{% endfor %}
+{% endif %}
+{% if updated | default(false) %}
+m3.zones PTR member3.
+{% endif %}
