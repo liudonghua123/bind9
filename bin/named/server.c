@@ -6249,6 +6249,16 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 		goto cleanup;
 	}
 
+	/*
+	 * Explicit declarations must not reconfigure live catalog members.
+	 * A duplicate may only be detected later, during batch insertion.
+	 */
+	if (zone != NULL && !modify && !is_catz_member &&
+	    dns_zone_get_parentcatz(zone) != NULL)
+	{
+		dns_zone_detach(&zone);
+	}
+
 	if (zone != NULL &&
 	    !named_zone_reusable(zone, zconfig, vconfig, config, kasplist))
 	{
