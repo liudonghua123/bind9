@@ -21,7 +21,7 @@ dnstap-read - print dnstap data in human-readable form
 Synopsis
 ~~~~~~~~
 
-:program:`dnstap-read` [**-m**] [**-p**] [**-x**] [**-y**] {file}
+:program:`dnstap-read` [**-j**] [**-m**] [**-p**] [**-x**] [**-y**] {file}
 
 Description
 ~~~~~~~~~~~
@@ -29,10 +29,17 @@ Description
 :program:`dnstap-read` reads ``dnstap`` data from a specified file and prints
 it in a human-readable format. By default, ``dnstap`` data is printed in
 a short summary format, but if the :option:`-y` option is specified, a
-longer and more detailed YAML format is used.
+longer and more detailed YAML format is used, and if the :option:`-j`
+option is specified, one JSON object per frame is printed.
 
 Options
 ~~~~~~~
+
+.. option:: -j
+
+   This option prints ``dnstap`` data as JSON, one object per line per
+   frame, with millisecond timestamps. It requires :program:`dnstap-read`
+   to be built with json-c.
 
 .. option:: -m
 

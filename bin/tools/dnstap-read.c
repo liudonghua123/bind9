@@ -55,9 +55,16 @@
 
 #include "dnstap.pb-c.h"
 
+#ifdef HAVE_JSON_C
+#include <json_object.h>
+
+#include <dns/json.h>
+#endif /* ifdef HAVE_JSON_C */
+
 bool printmessage = false;
 bool hexmessage = false;
 bool yaml = false;
+bool json = false;
 bool timestampmillis = false;
 
 #define CHECKM(op, msg)                                        \
@@ -88,7 +95,8 @@ fatal(const char *format, ...) {
 
 static void
 usage(void) {
-	fprintf(stderr, "dnstap-read [-mpxy] [filename]\n");
+	fprintf(stderr, "dnstap-read [-jmpxy] [filename]\n");
+	fprintf(stderr, "\t-j\tprint JSON format, one object per frame\n");
 	fprintf(stderr, "\t-m\ttrace memory allocations\n");
 	fprintf(stderr, "\t-p\tprint the full DNS message\n");
 	fprintf(stderr,
@@ -339,6 +347,180 @@ print_yaml(dns_dtdata_t *dt) {
 	}
 }
 
+#ifdef HAVE_JSON_C
+static void
+json_add_ip(json_object *obj, const char *key, const ProtobufCBinaryData *ip) {
+	char buf[INET6_ADDRSTRLEN];
+
+	if ((ip->len == 4 || ip->len == 16) &&
+	    inet_ntop(ip->len == 4 ? AF_INET : AF_INET6, ip->data, buf,
+		      sizeof(buf)) != NULL)
+	{
+		json_object_object_add(obj, key, json_object_new_string(buf));
+	}
+}
+
+static void
+json_add_frame(json_object *obj, const Dnstap__Dnstap *frame) {
+	if (frame->has_identity) {
+		json_object_object_add(
+			obj, "identity",
+			json_object_new_string_len(
+				(const char *)frame->identity.data,
+				frame->identity.len));
+	}
+	if (frame->has_version) {
+		json_object_object_add(
+			obj, "version",
+			json_object_new_string_len(
+				(const char *)frame->version.data,
+				frame->version.len));
+	}
+}
+
+/*
+ * The ERROR line for a frame that dns_dt_parse() rejected, so that the
+ * lines can be counted against the frames.  The parser has freed what
+ * it unpacked, so the frame is unpacked again for its identity and
+ * version, when it is a dnstap frame at all.
+ */
+static void
+print_json_rejected(isc_region_t *input, isc_result_t result) {
+	json_object *line = dns_json_error("%s", isc_result_totext(result));
+	Dnstap__Dnstap *frame = dnstap__dnstap__unpack(NULL, input->length,
+						       input->base);
+
+	if (frame != NULL) {
+		json_add_frame(line, frame);
+		dnstap__dnstap__free_unpacked(frame, NULL);
+	}
+	dns_json_writeline(stdout, line);
+}
+
+/*
+ * The frame as one JSON line: the dnstap message type as "type", the
+ * frame's identity and version, the socket members and the query zone
+ * the frame carries, and the message object of its direction, dated by
+ * the frame's timestamp for that direction.  A frame whose DNS message
+ * does not parse is an ERROR line.
+ */
+static void
+print_json(dns_dtdata_t *dt) {
+	Dnstap__Dnstap *frame = dt->frame;
+	Dnstap__Message *m = frame->message;
+	const ProtobufCEnumValue *mtype = NULL;
+	json_object *line = NULL;
+	const isc_time_t *when = NULL;
+
+	if (dt->msg == NULL) {
+		line = dns_json_error("DNS message does not parse");
+		json_add_frame(line, frame);
+		dns_json_writeline(stdout, line);
+		return;
+	}
+
+	mtype = protobuf_c_enum_descriptor_get_value(
+		&dnstap__message__type__descriptor, m->type);
+	if (mtype == NULL) {
+		return;
+	}
+
+	line = json_object_new_object();
+	json_object_object_add(line, "type",
+			       json_object_new_string(mtype->name));
+	json_add_frame(line, frame);
+
+	if (m->has_socket_family) {
+		const ProtobufCEnumValue *family =
+			protobuf_c_enum_descriptor_get_value(
+				&dnstap__socket_family__descriptor,
+				m->socket_family);
+		if (family != NULL) {
+			json_object_object_add(
+				line, "socketFamily",
+				json_object_new_string(family->name));
+		}
+	}
+
+	if (m->has_socket_protocol) {
+		const char *protocol = NULL;
+
+		switch (m->socket_protocol) {
+		case DNSTAP__SOCKET_PROTOCOL__UDP:
+		case DNSTAP__SOCKET_PROTOCOL__DNSCryptUDP:
+			protocol = "UDP";
+			break;
+		case DNSTAP__SOCKET_PROTOCOL__TCP:
+		case DNSTAP__SOCKET_PROTOCOL__DNSCryptTCP:
+			protocol = "TCP";
+			break;
+		case DNSTAP__SOCKET_PROTOCOL__DOT:
+			protocol = "DOT";
+			break;
+		case DNSTAP__SOCKET_PROTOCOL__DOH:
+			protocol = "DOH";
+			break;
+		case DNSTAP__SOCKET_PROTOCOL__DOQ:
+			protocol = "DOQ";
+			break;
+		default:
+			break;
+		}
+		if (protocol != NULL) {
+			json_object_object_add(
+				line, "socketProtocol",
+				json_object_new_string(protocol));
+		}
+	}
+
+	if (m->has_query_address) {
+		json_add_ip(line, "queryAddress", &m->query_address);
+	}
+	if (m->has_response_address) {
+		json_add_ip(line, "responseAddress", &m->response_address);
+	}
+	if (m->has_query_port) {
+		json_object_object_add(line, "queryPort",
+				       json_object_new_int(m->query_port));
+	}
+	if (m->has_response_port) {
+		json_object_object_add(line, "responsePort",
+				       json_object_new_int(m->response_port));
+	}
+
+	if (m->has_query_zone) {
+		dns_fixedname_t fn;
+		dns_name_t *name = dns_fixedname_initname(&fn);
+		char text[DNS_NAME_FORMATSIZE];
+		isc_buffer_t b;
+
+		isc_buffer_init(&b, m->query_zone.data, m->query_zone.len);
+		isc_buffer_add(&b, m->query_zone.len);
+		isc_buffer_setactive(&b, m->query_zone.len);
+		if (dns_name_fromwire(name, &b, NULL, NULL) == ISC_R_SUCCESS) {
+			isc_buffer_init(&b, text, sizeof(text));
+			if (dns_name_totext(name, 0, &b) == ISC_R_SUCCESS) {
+				json_object_object_add(
+					line, "queryZone",
+					json_object_new_string_len(
+						text,
+						isc_buffer_usedlength(&b)));
+			}
+		}
+	}
+
+	when = dt->query ? &dt->qtime : &dt->rtime;
+	if (isc_time_isepoch(when)) {
+		when = NULL;
+	}
+	json_object_object_add(
+		line, dt->query ? "queryMessage" : "responseMessage",
+		dns_json_message(dt->msg, when, false, dt->msgdata.length));
+
+	dns_json_writeline(stdout, line);
+}
+#endif /* ifdef HAVE_JSON_C */
+
 int
 main(int argc, char *argv[]) {
 	isc_result_t result;
@@ -349,8 +531,15 @@ main(int argc, char *argv[]) {
 
 	isc_commandline_init(argc, argv);
 
-	while ((ch = isc_commandline_parse(argc, argv, "mptxy")) != -1) {
+	while ((ch = isc_commandline_parse(argc, argv, "jmptxy")) != -1) {
 		switch (ch) {
+		case 'j':
+#ifdef HAVE_JSON_C
+			json = true;
+#else  /* ifdef HAVE_JSON_C */
+			fatal("JSON support not enabled");
+#endif /* ifdef HAVE_JSON_C */
+			break;
 		case 'm':
 			isc_mem_debugon(ISC_MEM_DEBUGRECORD);
 			break;
@@ -399,8 +588,21 @@ main(int argc, char *argv[]) {
 
 		result = dns_dt_parse(isc_g_mctx, &input, &dt);
 		if (result != ISC_R_SUCCESS) {
+#ifdef HAVE_JSON_C
+			if (json) {
+				print_json_rejected(&input, result);
+			}
+#endif /* ifdef HAVE_JSON_C */
 			continue;
 		}
+
+#ifdef HAVE_JSON_C
+		if (json) {
+			print_json(dt);
+			dns_dtdata_free(&dt);
+			continue;
+		}
+#endif /* ifdef HAVE_JSON_C */
 
 		if (yaml) {
 			print_yaml(dt);

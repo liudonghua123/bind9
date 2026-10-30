@@ -1600,6 +1600,7 @@ if config.has('HAVE_DNSTAP')
             libisc_dep,
 
             dnstap_dep,
+            json_c_dep,
         ],
     )
 endif

@@ -14,6 +14,7 @@ from pathlib import Path
 import glob
 import os
 import re
+import struct
 
 import dns.rcode
 import dns.rrset
@@ -29,6 +30,96 @@ pytestmark = [
     isctest.mark.with_dnstap,
     pytest.mark.extra_artifacts(ARTIFACTS),
 ]
+
+
+@isctest.mark.with_json_c
+def test_dnstap_read_json():
+    """
+    Check that dnstap-read -j prints one JSON line per frame that
+    validates against the dnstap-read schema, with the message object
+    of the frame's direction and a millisecond timestamp.
+    """
+    result = isctest.run.cmd(
+        [isctest.vars.ALL["DNSTAPREAD"], "-j", "large-answer.fstrm"]
+    )
+    lines = isctest.jsonout.check("dnstap-read", result.out)
+    assert lines
+    for line in lines:
+        direction = "query" if line["type"].endswith("_QUERY") else "response"
+        message = line[f"{direction}Message"]
+        assert message["QR"] == (0 if direction == "query" else 1)
+        assert re.match(
+            r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$", message["dateString"]
+        )
+
+
+def fstrm_frames(path):
+    """
+    Split an fstrm file into its control frames and data frames.
+    """
+    with open(path, "rb") as f:
+        data = f.read()
+    control, frames, i = [], [], 0
+    while i < len(data):
+        (length,) = struct.unpack(">I", data[i : i + 4])
+        i += 4
+        if length == 0:
+            (length,) = struct.unpack(">I", data[i : i + 4])
+            control.append(data[i - 4 : i + 4 + length])
+            i += 4 + length
+        else:
+            frames.append(data[i : i + length])
+            i += length
+    return control, frames
+
+
+def protobuf_field(number, wire_type, payload):
+    def varint(value):
+        out = b""
+        while True:
+            byte, value = value & 0x7F, value >> 7
+            out += bytes([byte | (0x80 if value else 0)])
+            if not value:
+                return out
+
+    if wire_type == 2:
+        payload = varint(len(payload)) + payload
+    else:
+        payload = varint(payload)
+    return varint((number << 3) | wire_type) + payload
+
+
+@isctest.mark.with_json_c
+def test_dnstap_read_json_rejected_frame():
+    """
+    Check that a frame dns_dt_parse() rejects, which the other output
+    modes skip, is an ERROR line carrying the identity and version the
+    frame had.  The frame is a Dnstap protobuf with an undefined type.
+    """
+    start, frames = fstrm_frames("large-answer.fstrm")
+    rejected = (
+        protobuf_field(1, 2, b"sheep")  # identity
+        + protobuf_field(2, 2, b"BIND 9.x")  # version
+        + protobuf_field(15, 0, 99)  # type: not MESSAGE
+    )
+    with open("dnstap.out.rejected", "wb") as f:
+        f.write(start[0])
+        for frame in frames + [rejected]:
+            f.write(struct.pack(">I", len(frame)) + frame)
+        for frame in start[1:]:
+            f.write(frame)
+
+    result = isctest.run.cmd(
+        [isctest.vars.ALL["DNSTAPREAD"], "-j", "dnstap.out.rejected"]
+    )
+    lines = isctest.jsonout.check("dnstap-read", result.out)
+    assert len(lines) == len(frames) + 1
+    assert lines[-1] == {
+        "type": "ERROR",
+        "error": {"text": "malformed DNSTAP data"},
+        "identity": "sheep",
+        "version": "BIND 9.x",
+    }
 
 
 def test_dnstap_dispatch_socket_addresses(ns3):
