@@ -126,6 +126,16 @@ typedef enum dst_algorithm {
 	DST_MAX_ALGS = 261,
 } dst_algorithm_t;
 
+/*%
+ * RSA key size limits in bits. Keys shorter than DST_RSA_RECOMMENDED_MIN
+ * are still accepted, down to DST_RSA_MINSIZE, so that existing keys keep
+ * working, but creating or loading them triggers a warning.
+ */
+#define DST_RSA_MINSIZE		1024
+#define DST_RSA_RECOMMENDED_MIN 1280
+#define DST_RSA_MINSIZE_FIPS	2048
+#define DST_RSA_MAXSIZE		4096
+
 /*% 'Type' for dst_read_key() */
 #define DST_TYPE_KEY	  0x1000000 /* KEY key */
 #define DST_TYPE_PRIVATE  0x2000000

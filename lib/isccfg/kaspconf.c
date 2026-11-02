@@ -329,11 +329,11 @@ cfg_kaspkey_fromconfig(const cfg_obj_t *config, dns_kasp_t *kasp,
 			case DST_ALG_RSASHA512:
 			case DST_ALG_RSASHA256PRIVATEOID:
 			case DST_ALG_RSASHA512PRIVATEOID:
-				min = 1024;
+				min = DST_RSA_MINSIZE;
 				if (isc_crypto_fips_mode()) {
-					min = 2048;
+					min = DST_RSA_MINSIZE_FIPS;
 				}
-				if (size < min || size > 4096) {
+				if (size < min || size > DST_RSA_MAXSIZE) {
 					if (log_errors) {
 						kaspcfg_log(
 							obj, ISC_LOG_ERROR,
@@ -343,6 +343,19 @@ cfg_kaspkey_fromconfig(const cfg_obj_t *config, dns_kasp_t *kasp,
 							alg.base, size);
 					}
 					CLEANUP(ISC_R_RANGE);
+				}
+				if (size < DST_RSA_RECOMMENDED_MIN &&
+				    log_errors)
+				{
+					kaspcfg_log(
+						obj, ISC_LOG_WARNING,
+						"dnssec-policy: key with "
+						"algorithm %s has key length "
+						"%u, shorter than the minimum "
+						"of %u bits recommended for "
+						"new keys",
+						alg.base, size,
+						DST_RSA_RECOMMENDED_MIN);
 				}
 				break;
 			case DST_ALG_ECDSA256:
