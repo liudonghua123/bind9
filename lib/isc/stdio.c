@@ -122,7 +122,22 @@ isc_stdio_flush(FILE *f ISC_ATTR_UNUSED) {
 
 isc_result_t
 isc_stdio_sync(FILE *f) {
-	int r = fdatasync(fileno(f));
+	struct stat buf;
+	int r;
+
+	if (fstat(fileno(f), &buf) != 0) {
+		return isc__errno2result(errno);
+	}
+
+	/*
+	 * Only call fdatasync() on regular files; it fails with EINVAL on
+	 * pipes and terminals, which the stream dumpers write to.
+	 */
+	if ((buf.st_mode & S_IFMT) != S_IFREG) {
+		return ISC_R_SUCCESS;
+	}
+
+	r = fdatasync(fileno(f));
 	if (r == 0) {
 		return ISC_R_SUCCESS;
 	} else {
