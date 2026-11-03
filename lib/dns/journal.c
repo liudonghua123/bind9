@@ -1231,7 +1231,7 @@ dns_journal_commit(dns_journal_t *j) {
 		journal_header_encode(&j->header, &rawheader);
 		CHECK(journal_seek(j, 0));
 		CHECK(journal_write(j, &rawheader, sizeof(rawheader)));
-		CHECK(isc_stdio_sync_range(j->fp, 0, sizeof(rawheader)));
+		CHECK(isc_stdio_sync(j->fp));
 		j->state = JOURNAL_STATE_WRITE;
 		return ISC_R_SUCCESS;
 	}
@@ -1329,7 +1329,6 @@ dns_journal_commit(dns_journal_t *j) {
 	journal_header_encode(&j->header, &rawheader);
 	CHECK(journal_seek(j, 0));
 	CHECK(journal_write(j, &rawheader, sizeof(rawheader)));
-	CHECK(isc_stdio_sync_range(j->fp, 0, sizeof(rawheader)));
 
 	/*
 	 * Update the index.
@@ -1343,8 +1342,9 @@ dns_journal_commit(dns_journal_t *j) {
 	CHECK(index_to_disk(j));
 
 	/*
-	 * Commit the header to stable storage.
+	 * Commit the header and the index to stable storage.
 	 */
+	CHECK(isc_stdio_sync(j->fp));
 
 	/*
 	 * We no longer have a transaction open.
@@ -2738,8 +2738,6 @@ index_to_disk(dns_journal_t *j) {
 
 		CHECK(journal_seek(j, sizeof(journal_rawheader_t)));
 		CHECK(journal_write(j, j->rawindex, rawbytes));
-		CHECK(isc_stdio_sync_range(j->fp, sizeof(journal_rawheader_t),
-					   rawbytes));
 	}
 cleanup:
 	return result;

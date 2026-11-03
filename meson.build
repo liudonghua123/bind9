@@ -572,7 +572,6 @@ foreach fn, header : {
     # Misc.
     'chroot': '#include <unistd.h>',
     'clock_gettime': '#include <time.h>',
-    'sync_file_range': '#include <fcntl.h>',
     'sysctlbyname': '#include <sys/sysctl.h>',
 }
     if cc.has_function(fn, prefix: header, args: sys_defines)

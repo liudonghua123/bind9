@@ -64,10 +64,3 @@ isc_stdio_sync(FILE *f);
  * equivalent system-dependent operation.  Note that this function has no
  * direct counterpart in the stdio library.
  */
-
-isc_result_t
-isc_stdio_sync_range(FILE *f, off_t offset, off_t nbytes);
-/*%<
- * Like isc_stdio_sync(), but only for the given byte range of the file.
- * Uses sync_file_range() where available and falls back to fsync().
- */
