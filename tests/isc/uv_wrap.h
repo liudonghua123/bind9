@@ -14,6 +14,7 @@
 #pragma once
 
 #if HAVE_CMOCKA
+#include <errno.h>
 #include <inttypes.h>
 #include <sched.h> /* IWYU pragma: keep */
 #include <setjmp.h>
@@ -21,6 +22,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -48,9 +50,19 @@ int
 __wrap_uv_udp_getsockname(const uv_udp_t *handle, struct sockaddr *name,
 			  int *namelen);
 int
-__wrap_uv_udp_send(uv_udp_send_t *req, uv_udp_t *handle, const uv_buf_t bufs[],
-		   unsigned int nbufs, const struct sockaddr *addr,
-		   uv_udp_send_cb send_cb);
+__wrap_uv_udp_try_send(uv_udp_t *handle, const uv_buf_t bufs[],
+		       unsigned int nbufs, const struct sockaddr *addr);
+#ifdef HAVE_UV_UDP_TRY_SEND2
+int
+__wrap_uv_udp_try_send2(uv_udp_t *handle, unsigned int count, uv_buf_t *bufs[],
+			unsigned int nbufs[], struct sockaddr *addrs[],
+			unsigned int flags);
+#endif
+#ifdef HAVE_SENDMMSG
+int
+__wrap_sendmmsg(int sockfd, struct mmsghdr *msgvec, unsigned int vlen,
+		int flags);
+#endif
 int
 __wrap_uv_udp_recv_start(uv_udp_t *handle, uv_alloc_cb alloc_cb,
 			 uv_udp_recv_cb recv_cb);
@@ -146,16 +158,99 @@ __wrap_uv_udp_getsockname(const uv_udp_t *handle, struct sockaddr *name,
 	return atomic_load(&__state_uv_udp_getsockname);
 }
 
-static atomic_int __state_uv_udp_send = 0;
+/*
+ * A scripted value is used for one call only and returned without calling
+ * libuv; the calls are counted for the batching tests.
+ */
+static atomic_int __state_uv_udp_try_send = 0;
+static atomic_int __calls_uv_udp_try_send = 0;
 int
-__wrap_uv_udp_send(uv_udp_send_t *req, uv_udp_t *handle, const uv_buf_t bufs[],
-		   unsigned int nbufs, const struct sockaddr *addr,
-		   uv_udp_send_cb send_cb) {
-	if (atomic_load(&__state_uv_udp_send) == 0) {
-		return uv_udp_send(req, handle, bufs, nbufs, addr, send_cb);
+__wrap_uv_udp_try_send(uv_udp_t *handle, const uv_buf_t bufs[],
+		       unsigned int nbufs, const struct sockaddr *addr) {
+	int state = atomic_exchange(&__state_uv_udp_try_send, 0);
+
+	atomic_fetch_add(&__calls_uv_udp_try_send, 1);
+	if (state == 0) {
+		return uv_udp_try_send(handle, bufs, nbufs, addr);
 	}
-	return atomic_load(&__state_uv_udp_send);
+	return state;
 }
+
+#ifdef HAVE_UV_UDP_TRY_SEND2
+/*
+ * A scripted value is used for one call only and returned without calling
+ * libuv: a positive one as the number of datagrams sent, a negative one
+ * as the libuv error.  The calls, the last 'count' and the last result
+ * are recorded for the batching tests.
+ */
+static atomic_int __state_uv_udp_try_send2 = 0;
+static atomic_int __calls_uv_udp_try_send2 = 0;
+static atomic_int __count_uv_udp_try_send2 = 0;
+static atomic_int __result_uv_udp_try_send2 = 0;
+int
+__wrap_uv_udp_try_send2(uv_udp_t *handle, unsigned int count, uv_buf_t *bufs[],
+			unsigned int nbufs[], struct sockaddr *addrs[],
+			unsigned int flags) {
+	int state = atomic_exchange(&__state_uv_udp_try_send2, 0);
+	int r = state;
+
+	atomic_fetch_add(&__calls_uv_udp_try_send2, 1);
+	atomic_store(&__count_uv_udp_try_send2, count);
+	if (state == 0) {
+		r = uv_udp_try_send2(handle, count, bufs, nbufs, addrs, flags);
+	}
+	atomic_store(&__result_uv_udp_try_send2, r);
+	return r;
+}
+#define RESET_RETURN_uv_udp_try_send2                        \
+	{                                                    \
+		atomic_store(&__state_uv_udp_try_send2, 0);  \
+		atomic_store(&__calls_uv_udp_try_send2, 0);  \
+		atomic_store(&__count_uv_udp_try_send2, 0);  \
+		atomic_store(&__result_uv_udp_try_send2, 0); \
+	}
+#else
+#define RESET_RETURN_uv_udp_try_send2
+#endif /* HAVE_UV_UDP_TRY_SEND2 */
+
+#ifdef HAVE_SENDMMSG
+/*
+ * A scripted value is used for one call only: a positive one is returned
+ * as the number of datagrams sent without calling sendmmsg(), a negative
+ * one is the errno to fail with.  The calls, the last 'vlen' and the
+ * last result are recorded for the batching tests.
+ */
+static atomic_int __state_sendmmsg = 0;
+static atomic_int __calls_sendmmsg = 0;
+static atomic_int __count_sendmmsg = 0;
+static atomic_int __result_sendmmsg = 0;
+int
+__wrap_sendmmsg(int sockfd, struct mmsghdr *msgvec, unsigned int vlen,
+		int flags) {
+	int state = atomic_exchange(&__state_sendmmsg, 0);
+	int r = state;
+
+	atomic_fetch_add(&__calls_sendmmsg, 1);
+	atomic_store(&__count_sendmmsg, vlen);
+	if (state == 0) {
+		r = sendmmsg(sockfd, msgvec, vlen, flags);
+	} else if (state < 0) {
+		errno = -state;
+		r = -1;
+	}
+	atomic_store(&__result_sendmmsg, r);
+	return r;
+}
+#define RESET_RETURN_sendmmsg                        \
+	{                                            \
+		atomic_store(&__state_sendmmsg, 0);  \
+		atomic_store(&__calls_sendmmsg, 0);  \
+		atomic_store(&__count_sendmmsg, 0);  \
+		atomic_store(&__result_sendmmsg, 0); \
+	}
+#else
+#define RESET_RETURN_sendmmsg
+#endif /* HAVE_SENDMMSG */
 
 static atomic_int __state_uv_udp_recv_start = 0;
 int
@@ -275,9 +370,15 @@ __wrap_uv_fileno(const uv_handle_t *handle, uv_os_fd_t *fd) {
 #define uv_udp_connect(...)	__wrap_uv_udp_connect(__VA_ARGS__)
 #define uv_udp_getpeername(...) __wrap_uv_udp_getpeername(__VA_ARGS__)
 #define uv_udp_getsockname(...) __wrap_uv_udp_getsockname(__VA_ARGS__)
-#define uv_udp_send(...)	__wrap_uv_udp_send(__VA_ARGS__)
-#define uv_udp_recv_start(...)	__wrap_uv_udp_recv_start(__VA_ARGS__)
-#define uv_udp_recv_stop(...)	__wrap_uv_udp_recv_stop(__VA_ARGS__)
+#define uv_udp_try_send(...)	__wrap_uv_udp_try_send(__VA_ARGS__)
+#ifdef HAVE_UV_UDP_TRY_SEND2
+#define uv_udp_try_send2(...) __wrap_uv_udp_try_send2(__VA_ARGS__)
+#endif
+#ifdef HAVE_SENDMMSG
+#define sendmmsg(...) __wrap_sendmmsg(__VA_ARGS__)
+#endif
+#define uv_udp_recv_start(...) __wrap_uv_udp_recv_start(__VA_ARGS__)
+#define uv_udp_recv_stop(...)  __wrap_uv_udp_recv_stop(__VA_ARGS__)
 
 #define uv_tcp_open(...)	__wrap_uv_tcp_open(__VA_ARGS__)
 #define uv_tcp_bind(...)	__wrap_uv_tcp_bind(__VA_ARGS__)
@@ -299,7 +400,10 @@ __wrap_uv_fileno(const uv_handle_t *handle, uv_os_fd_t *fd) {
 		atomic_store(&__state_uv_udp_connect, 0);      \
 		atomic_store(&__state_uv_udp_getpeername, 0);  \
 		atomic_store(&__state_uv_udp_getsockname, 0);  \
-		atomic_store(&__state_uv_udp_send, 0);         \
+		atomic_store(&__state_uv_udp_try_send, 0);     \
+		atomic_store(&__calls_uv_udp_try_send, 0);     \
+		RESET_RETURN_uv_udp_try_send2;                 \
+		RESET_RETURN_sendmmsg;                         \
 		atomic_store(&__state_uv_udp_recv_start, 0);   \
 		atomic_store(&__state_uv_udp_recv_stop, 0);    \
 		atomic_store(&__state_uv_tcp_open, 0);         \

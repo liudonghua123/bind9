@@ -569,6 +569,9 @@ foreach fn, header : {
     'free_sized': '#include <stdlib.h>',
     'free_aligned_sized': '#include <stdlib.h>',
 
+    # Batched datagram sends
+    'sendmmsg': '#include <sys/socket.h>',
+
     # Misc.
     'chroot': '#include <unistd.h>',
     'clock_gettime': '#include <time.h>',
@@ -757,6 +760,11 @@ foreach sym : ['UV_UDP_LINUX_RECVERR', 'UV_UDP_MMSG_CHUNK', 'UV_UDP_MMSG_FREE']
         config.set('HAVE_DECL_@0@'.format(sym), 1)
     endif
 endforeach
+
+config.set(
+    'HAVE_UV_UDP_TRY_SEND2',
+    cc.has_function('uv_udp_try_send2', prefix: '#include <uv.h>', dependencies: uv_dep),
+)
 
 if not cc.has_members('struct msghdr', '__pad1', '__pad2', prefix: '#include <sys/socket.h>')
     if cc.has_header_symbol('uv.h', 'UV_UDP_RECVMMSG', dependencies: uv_dep)

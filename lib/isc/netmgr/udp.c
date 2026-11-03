@@ -11,6 +11,8 @@
  * information regarding copyright ownership.
  */
 
+#include <errno.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <isc/async.h>
@@ -61,12 +63,12 @@
 	*/
 
 static void
-udp_send_cb(uv_udp_send_t *req, int status);
-
-static void
 udp_close_cb(uv_handle_t *handle);
 static void
 udp_timer_close_cb(uv_handle_t *handle);
+
+static void
+udp_discard_sends(isc_nmsocket_t *sock);
 
 #define UDP_LISTENER_MAGIC ISC_MAGIC('U', 'D', 'P', 'L')
 #define VALID_UDP_LISTENER(listener)                      \
@@ -84,6 +86,7 @@ struct isc_nm_udplistener {
 	isc_barrier_t stop_barrier;
 	unsigned int uv_flags;
 	bool closing;
+
 	uint32_t nchildren;
 	isc_nmsocket_t *children[] ISC_ATTR_COUNTED_BY(nchildren);
 };
@@ -503,6 +506,8 @@ stop_udp_child_job(void *arg) {
 		isc__nm_udp_close(sock);
 	}
 
+	udp_discard_sends(sock);
+
 	REQUIRE(!sock->worker->loop->paused);
 	isc_barrier_wait(&listener->stop_barrier);
 
@@ -697,41 +702,278 @@ free:
 	isc__nm_free_uvbuf(sock, buf);
 }
 
+/*
+ * Send the datagram right away from the caller's buffer.  A send from a
+ * listening socket is completed synchronously, one from a client socket
+ * asynchronously, so that the caller of isc_nm_send() never gets its
+ * callback from inside the call; a failure is always reported
+ * asynchronously.
+ */
 static void
-udp_send_cb(uv_udp_send_t *req, int status) {
-	isc_result_t result = ISC_R_SUCCESS;
-	isc__nm_uvreq_t *uvreq = uv_handle_get_data((uv_handle_t *)req);
-	isc_nmsocket_t *sock = NULL;
+udp_send(isc_nmsocket_t *sock, isc__nm_uvreq_t *uvreq) {
+	const struct sockaddr *sa = sock->connected
+					    ? NULL
+					    : &uvreq->handle->peer.type.sa;
+	int r = 0;
 
-	REQUIRE(VALID_UVREQ(uvreq));
-	REQUIRE(VALID_NMHANDLE(uvreq->handle));
-
-	sock = uvreq->sock;
-
-	REQUIRE(VALID_NMSOCK(sock));
-	REQUIRE(sock->tid == isc_tid());
-
-	if (status < 0) {
+	r = uv_udp_try_send(&sock->uv_handle.udp, &uvreq->uvbuf, 1, sa);
+	if (r >= 0) {
+		RUNTIME_CHECK((unsigned int)r == uvreq->uvbuf.len);
+		isc__nm_sendcb(sock, uvreq, ISC_R_SUCCESS, sock->client);
+	} else {
 		isc__nm_incstats(sock, STATID_SENDFAIL);
-		isc__nm_failed_send_cb(sock, uvreq, isc_uverr2result(status),
-				       false);
+		isc__nm_failed_send_cb(sock, uvreq, isc_uverr2result(r), true);
+	}
+}
+
+/*
+ * Cancel the sends still waiting for a flush: the socket is closing or the
+ * worker is shutting down, so they would not go out anyway.
+ */
+static void
+udp_discard_sends(isc_nmsocket_t *sock) {
+	isc__networker_t *worker = sock->worker;
+
+	if (ISC_LINK_LINKED(sock, pending_link)) {
+		ISC_LIST_UNLINK(worker->pending_sockets, sock, pending_link);
+	}
+
+	isc__nm_uvreq_t *uvreq = NULL;
+	while ((uvreq = ISC_LIST_HEAD(sock->pending_sends)) != NULL) {
+		ISC_LIST_UNLINK(sock->pending_sends, uvreq, pending_link);
+		isc__nm_failed_send_cb(sock, uvreq, ISC_R_CANCELED, true);
+	}
+	sock->npending = 0;
+}
+
+/*
+ * Try to send the first 'count' datagrams of the socket's batch: with a
+ * single sendmmsg() call, through uv_udp_try_send2() without it, or one
+ * datagram at a time with uv_udp_try_send() without either.  Returns the
+ * number of datagrams sent, or a negative libuv error code when nothing
+ * was sent: UV_EAGAIN when the socket buffer is full, otherwise the error
+ * of the first datagram.
+ */
+#ifdef HAVE_SENDMMSG
+STATIC_ASSERT(sizeof(uv_buf_t) == sizeof(struct iovec) &&
+		      offsetof(uv_buf_t, base) ==
+			      offsetof(struct iovec, iov_base) &&
+		      offsetof(uv_buf_t, len) ==
+			      offsetof(struct iovec, iov_len),
+	      "uv_buf_t must have the layout of struct iovec");
+
+static int
+udp_try_sendmmsg(isc_nmsocket_t *sock, unsigned int count) {
+	struct mmsghdr msgs[ISC_NETMGR_UDP_SENDMMSG_WIDTH];
+	unsigned int n = 0;
+	int r;
+
+	ISC_LIST_FOREACH(sock->pending_sends, uvreq, pending_link) {
+		msgs[n++] = (struct mmsghdr){
+			.msg_hdr.msg_name = &uvreq->handle->peer.type.sa,
+			.msg_hdr.msg_namelen = uvreq->handle->peer.length,
+			.msg_hdr.msg_iov = (struct iovec *)&uvreq->uvbuf,
+			.msg_hdr.msg_iovlen = 1,
+		};
+		if (n == count) {
+			break;
+		}
+	}
+	INSIST(n == count);
+
+	do {
+		r = sendmmsg(sock->fd, msgs, count, MSG_DONTWAIT);
+	} while (r == -1 && errno == EINTR);
+
+	if (r == -1) {
+		return uv_translate_sys_error(errno);
+	}
+	return r;
+}
+#elif defined(HAVE_UV_UDP_TRY_SEND2)
+static int
+udp_try_sendmmsg(isc_nmsocket_t *sock, unsigned int count) {
+	uv_buf_t *bufs[ISC_NETMGR_UDP_SENDMMSG_WIDTH];
+	unsigned int nbufs[ISC_NETMGR_UDP_SENDMMSG_WIDTH];
+	struct sockaddr *addrs[ISC_NETMGR_UDP_SENDMMSG_WIDTH];
+	unsigned int n = 0;
+
+	ISC_LIST_FOREACH(sock->pending_sends, uvreq, pending_link) {
+		bufs[n] = &uvreq->uvbuf;
+		nbufs[n] = 1;
+		addrs[n] = &uvreq->handle->peer.type.sa;
+		n++;
+		if (n == count) {
+			break;
+		}
+	}
+	INSIST(n == count);
+
+	return uv_udp_try_send2(&sock->uv_handle.udp, count, bufs, nbufs, addrs,
+				0);
+}
+#else
+static int
+udp_try_sendmmsg(isc_nmsocket_t *sock, unsigned int count) {
+	INSIST(count > 0);
+
+	unsigned int n = 0;
+	int r = UV_EINVAL;
+
+	ISC_LIST_FOREACH(sock->pending_sends, uvreq, pending_link) {
+		const struct sockaddr *sa =
+			sock->connected ? NULL : &uvreq->handle->peer.type.sa;
+		r = uv_udp_try_send(&sock->uv_handle.udp, &uvreq->uvbuf, 1, sa);
+		if (r <= 0) {
+			break;
+		}
+		n++;
+		if (n == count) {
+			break;
+		}
+	}
+
+	return n == 0 ? r : (int)n;
+}
+#endif /* HAVE_SENDMMSG */
+
+/*
+ * Send the socket's pending batch with as few udp_try_sendmmsg() calls as
+ * possible, and whatever the last call did not accept one by one with
+ * udp_send().  The sends accepted by udp_try_sendmmsg() are completed
+ * here, synchronously; udp_send() completes the others.
+ */
+static void
+udp_flush_sends(isc_nmsocket_t *sock) {
+	REQUIRE(sock->tid == isc_tid());
+	REQUIRE(ISC_LINK_LINKED(sock, pending_link));
+	REQUIRE(sock->npending > 0);
+
+	if (isc__nmsocket_closing(sock)) {
+		udp_discard_sends(sock);
 		return;
 	}
 
-	isc__nm_sendcb(sock, uvreq, result, false);
-}
+	while (!ISC_LIST_EMPTY(sock->pending_sends)) {
+		unsigned int count = ISC_MIN(sock->npending,
+					     ISC_NETMGR_UDP_SENDMMSG_WIDTH);
+		int sent = udp_try_sendmmsg(sock, count);
+		/*
+		 * A negative value means that nothing was sent: the rest
+		 * goes through udp_send() below, which reports the error.
+		 */
+		INSIST(sent <= (int)count);
 
-static _Atomic(isc_stdtime_t) last_udpsends_log = 0;
+		for (int i = 0; i < sent; i++) {
+			isc__nm_uvreq_t *uvreq =
+				ISC_LIST_HEAD(sock->pending_sends);
+			ISC_LIST_UNLINK(sock->pending_sends, uvreq,
+					pending_link);
+			isc__nm_sendcb(sock, uvreq, ISC_R_SUCCESS, false);
+			sock->npending--;
+		}
 
-static bool
-can_log_udp_sends(void) {
-	isc_stdtime_t now = isc_stdtime_now();
-	isc_stdtime_t last = atomic_exchange_relaxed(&last_udpsends_log, now);
-	if (now != last) {
-		return true;
+		if (sent <= 0) {
+			break;
+		}
 	}
 
-	return false;
+	/* send the rest one by one; udp_send() completes them */
+	isc__nm_uvreq_t *uvreq = NULL;
+	while ((uvreq = ISC_LIST_HEAD(sock->pending_sends)) != NULL) {
+		ISC_LIST_UNLINK(sock->pending_sends, uvreq, pending_link);
+		udp_send(sock, uvreq);
+		sock->npending--;
+	}
+
+	if (sock->npending == 0) {
+		ISC_LIST_UNLINK(sock->worker->pending_sockets, sock,
+				pending_link);
+	}
+}
+
+static void
+udp_flush_worker(isc__networker_t *worker) {
+	isc_nmsocket_t *sock = NULL;
+
+	/* udp_flush_sends() unlinks the socket */
+	while ((sock = ISC_LIST_HEAD(worker->pending_sockets)) != NULL) {
+		udp_flush_sends(sock);
+	}
+}
+
+/*
+ * Queue the send for the socket's next batch, which udp_flush_sends()
+ * sends at the end of the loop phase.  The caller's buffer stays in use
+ * until its send callback runs.
+ */
+static void
+udp_enqueue_send(isc_nmsocket_t *sock, isc__nm_uvreq_t *uvreq) {
+	REQUIRE(!sock->connected);
+	REQUIRE(uvreq != NULL);
+
+	isc__networker_t *worker = sock->worker;
+
+	if (!ISC_LINK_LINKED(sock, pending_link)) {
+		INSIST(ISC_LIST_EMPTY(sock->pending_sends));
+		ISC_LIST_APPEND(worker->pending_sockets, sock, pending_link);
+	}
+	ISC_LIST_APPEND(sock->pending_sends, uvreq, pending_link);
+	sock->npending++;
+}
+
+static void
+udp_flush_check_cb(uv_check_t *handle) {
+	udp_flush_worker(uv_handle_get_data(handle));
+}
+
+static void
+udp_flush_prepare_cb(uv_prepare_t *handle) {
+	udp_flush_worker(uv_handle_get_data(handle));
+}
+
+void
+isc__nm_udp_worker_setup(void *arg) {
+	isc__networker_t *worker = arg;
+	uv_loop_t *loop = &worker->loop->loop;
+	int r;
+
+	REQUIRE(worker->loop->tid == isc_tid());
+
+	/*
+	 * The check handle flushes the responses right after the poll phase
+	 * that received the queries; the prepare handle flushes anything
+	 * queued from the pending and idle phases before the loop blocks.
+	 */
+	r = uv_check_init(loop, &worker->send_check);
+	UV_RUNTIME_CHECK(uv_check_init, r);
+	uv_handle_set_data(&worker->send_check, worker);
+	r = uv_check_start(&worker->send_check, udp_flush_check_cb);
+	UV_RUNTIME_CHECK(uv_check_start, r);
+
+	r = uv_prepare_init(loop, &worker->send_prepare);
+	UV_RUNTIME_CHECK(uv_prepare_init, r);
+	uv_handle_set_data(&worker->send_prepare, worker);
+	r = uv_prepare_start(&worker->send_prepare, udp_flush_prepare_cb);
+	UV_RUNTIME_CHECK(uv_prepare_start, r);
+}
+
+void
+isc__nm_udp_worker_teardown(isc__networker_t *worker) {
+	REQUIRE(worker->loop->tid == isc_tid());
+	REQUIRE(worker->shuttingdown);
+
+	ISC_LIST_FOREACH(worker->pending_sockets, sock, pending_link) {
+		udp_discard_sends(sock);
+	}
+
+	uv_close(&worker->send_check, NULL);
+	uv_close(&worker->send_prepare, NULL);
+}
+
+void
+isc__nm_udp_worker_destroy(isc__networker_t *worker) {
+	INSIST(ISC_LIST_EMPTY(worker->pending_sockets));
 }
 
 /*
@@ -743,13 +985,10 @@ void
 isc__nm_udp_send(isc_nmhandle_t *handle, const isc_region_t *region,
 		 isc_nm_cb_t cb, void *cbarg) {
 	isc_nmsocket_t *sock = handle->sock;
-	const isc_sockaddr_t *peer = &handle->peer;
-	const struct sockaddr *sa = NULL;
 	isc__nm_uvreq_t *uvreq = NULL;
 	isc__networker_t *worker = NULL;
 	uint32_t maxudp;
-	int r;
-	isc_result_t result;
+	isc_result_t result = ISC_R_SUCCESS;
 
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_udpsocket);
@@ -757,7 +996,6 @@ isc__nm_udp_send(isc_nmhandle_t *handle, const isc_region_t *region,
 
 	worker = sock->worker;
 	maxudp = atomic_load(&isc__netmgr->maxudp);
-	sa = sock->connected ? NULL : &peer->type.sa;
 
 	/*
 	 * We're simulating a firewall blocking UDP packets bigger than
@@ -783,51 +1021,24 @@ isc__nm_udp_send(isc_nmhandle_t *handle, const isc_region_t *region,
 
 	if (isc__nm_closing(worker)) {
 		result = ISC_R_SHUTTINGDOWN;
-		goto fail;
-	}
-
-	if (isc__nmsocket_closing(sock)) {
+	} else if (isc__nmsocket_closing(sock)) {
 		result = ISC_R_CANCELED;
-		goto fail;
 	}
 
-	if (uv_udp_get_send_queue_size(&sock->uv_handle.udp) >
-	    ISC_NETMGR_UDP_SENDBUF_SIZE)
-	{
-		/*
-		 * The kernel UDP send queue is full, try sending the UDP
-		 * response synchronously instead of just failing.
-		 */
-		r = uv_udp_try_send(&sock->uv_handle.udp, &uvreq->uvbuf, 1, sa);
-		if (r < 0) {
-			if (can_log_udp_sends()) {
-				isc__netmgr_log(
-					ISC_LOG_ERROR,
-					"Sending UDP messages failed: %s",
-					isc_result_totext(isc_uverr2result(r)));
-			}
+	if (result != ISC_R_SUCCESS) {
+		isc__nm_failed_send_cb(sock, uvreq, result, true);
+		return;
+	}
 
-			isc__nm_incstats(sock, STATID_SENDFAIL);
-			result = isc_uverr2result(r);
-			goto fail;
-		}
-
-		RUNTIME_CHECK(r == (int)region->length);
-		isc__nm_sendcb(sock, uvreq, ISC_R_SUCCESS, true);
-
+	/*
+	 * The responses from the listening sockets are batched; a client
+	 * socket sends right away.
+	 */
+	if (!sock->client) {
+		udp_enqueue_send(sock, uvreq);
 	} else {
-		/* Send the message asynchronously */
-		r = uv_udp_send(&uvreq->uv_req.udp_send, &sock->uv_handle.udp,
-				&uvreq->uvbuf, 1, sa, udp_send_cb);
-		if (r < 0) {
-			isc__nm_incstats(sock, STATID_SENDFAIL);
-			result = isc_uverr2result(r);
-			goto fail;
-		}
+		udp_send(sock, uvreq);
 	}
-	return;
-fail:
-	isc__nm_failed_send_cb(sock, uvreq, result, true);
 }
 
 static isc_result_t
@@ -1072,6 +1283,9 @@ isc__nm_udp_close(isc_nmsocket_t *sock) {
 	REQUIRE(!sock->closing);
 
 	sock->closing = true;
+
+	/* The sends still waiting for a flush are cancelled */
+	udp_discard_sends(sock);
 
 	/*
 	 * The order of the close operation is important here, the uv_close()
