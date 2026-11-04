@@ -56,11 +56,13 @@
 #define CHECK_STATE(conn, ...)
 #endif /* ISC_QUIC_STATE_CHECK */
 
+typedef void (*transition_fn)(isc_quic_conn_t *conn);
 typedef isc_result_t (*pull_packet_fn)(isc_quic_conn_t *conn, isc_region_t out,
 				       size_t *written, isc_sockaddr_t *from,
 				       isc_sockaddr_t *to);
 
 typedef struct quic_conn_state_node {
+	transition_fn transition;
 	pull_packet_fn pull_packet;
 } quic_conn_state_node_t;
 
@@ -145,6 +147,24 @@ static const uint32_t preferred_versions[] = {
 	NGTCP2_PROTO_VER_V1,
 };
 
+static void
+transition_invalid(isc_quic_conn_t *conn);
+
+static void
+transition_handshake(isc_quic_conn_t *conn);
+
+static void
+transition_connected(isc_quic_conn_t *conn);
+
+static void
+transition_closing(isc_quic_conn_t *conn);
+
+static void
+transition_draining(isc_quic_conn_t *conn);
+
+static void
+transition_terminated(isc_quic_conn_t *conn);
+
 static isc_result_t
 pull_packet_invalid(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
 		    isc_sockaddr_t *from, isc_sockaddr_t *to);
@@ -158,8 +178,12 @@ pull_packet_connected(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
 		      isc_sockaddr_t *from, isc_sockaddr_t *to);
 
 static isc_result_t
-pull_packet_closed(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
-		   isc_sockaddr_t *from, isc_sockaddr_t *to);
+pull_packet_closing(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
+		    isc_sockaddr_t *from, isc_sockaddr_t *to);
+
+static isc_result_t
+pull_packet_draining(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
+		     isc_sockaddr_t *from, isc_sockaddr_t *to);
 
 static isc_result_t
 pull_packet_terminated(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
@@ -372,11 +396,30 @@ static const ngtcp2_callbacks server_cb = {
 };
 
 static quic_conn_state_node_t state_table[] = {
-	[QUIC_CONN_STATE_INVALID] = { pull_packet_invalid },
-	[QUIC_CONN_STATE_HANDSHAKE] = { pull_packet_nodata },
-	[QUIC_CONN_STATE_CONNECTED] = { pull_packet_connected },
-	[QUIC_CONN_STATE_CLOSED] = { pull_packet_closed },
-	[QUIC_CONN_STATE_TERMINATED] = { pull_packet_terminated },
+	[QUIC_CONN_STATE_INVALID] = {
+		.transition = transition_invalid,
+		.pull_packet = pull_packet_invalid,
+	},
+	[QUIC_CONN_STATE_HANDSHAKE] = {
+		.transition = transition_handshake,
+		.pull_packet = pull_packet_nodata,
+	},
+	[QUIC_CONN_STATE_CONNECTED] = {
+		.transition = transition_connected,
+		.pull_packet = pull_packet_connected,
+	},
+	[QUIC_CONN_STATE_CLOSING] = {
+		.transition = transition_closing,
+		.pull_packet = pull_packet_closing,
+	},
+	[QUIC_CONN_STATE_DRAINING] = {
+		.transition = transition_draining,
+		.pull_packet = pull_packet_draining,
+	},
+	[QUIC_CONN_STATE_TERMINATED] = {
+		.transition = transition_terminated,
+		.pull_packet = pull_packet_terminated,
+	},
 };
 
 static const ngtcp2_crypto_ctx initial_aes128gcm_sha256_ctx = {
@@ -546,6 +589,10 @@ destroy(isc_quic_conn_t *conn) {
 
 	conn->magic = 0x00;
 	mctx = conn->mem.user_data;
+
+	if (conn->closing_packet != NULL) {
+		isc_mem_put(mctx, conn->closing_packet, conn->closing_len);
+	}
 
 #if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
 	tls = ngtcp2_conn_get_tls_native_handle2(conn->inner);
@@ -861,6 +908,187 @@ abandon_streams(isc_quic_conn_t *conn) {
 	}
 }
 
+static void
+disassociate_routing_info(isc_quic_conn_t *conn) {
+#if NGTCP2_VERSION_NUM >= 0x011600 /* 1.22.0 */
+	ngtcp2_cid_token2 *token;
+#else
+	ngtcp2_cid_token *token;
+#endif
+	isc_constregion_t cid;
+	isc_result_t result;
+	ngtcp2_cid *ngcid;
+	isc_mem_t *mctx;
+	uint8_t reset[ISC_QUIC_STATELESS_TOKEN_LENGTH];
+	size_t i, len;
+
+	mctx = conn->mem.user_data;
+
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+	len = ngtcp2_conn_get_scid2(conn->inner, NULL);
+	ngcid = isc_mem_cget(mctx, len, sizeof(*ngcid));
+	ngtcp2_conn_get_scid2(conn->inner, ngcid);
+#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
+	len = ngtcp2_conn_get_scid(conn->inner, NULL);
+	ngcid = isc_mem_cget(mctx, len, sizeof(*ngcid));
+	ngtcp2_conn_get_scid(conn->inner, ngcid);
+#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
+	for (i = 0; i < len; i++) {
+		cid = (isc_constregion_t){ ngcid[i].datalen, ngcid[i].data };
+		result = isc_quic_router_del_cid(conn->router, cid);
+		if (result == ISC_R_SUCCESS) {
+			(void)isc_quic_router_stateless_reset_from_cid(
+				conn->router, cid, reset);
+			(void)isc_quic_router_del_stateless_reset(conn->router,
+								  reset);
+		}
+	}
+	isc_mem_cput(mctx, ngcid, len, sizeof(*ngcid));
+
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+	len = ngtcp2_conn_get_active_dcid3(conn->inner, NULL);
+	token = isc_mem_cget(mctx, len, sizeof(*token));
+	ngtcp2_conn_get_active_dcid3(conn->inner, token);
+#elif NGTCP2_VERSION_NUM >= 0x011600 /* 1.22.0 */
+	len = ngtcp2_conn_get_active_dcid2(conn->inner, NULL);
+	token = isc_mem_cget(mctx, len, sizeof(*token));
+	ngtcp2_conn_get_active_dcid2(conn->inner, token);
+#else
+	len = ngtcp2_conn_get_active_dcid(conn->inner, NULL);
+	token = isc_mem_cget(mctx, len, sizeof(*token));
+	ngtcp2_conn_get_active_dcid(conn->inner, token);
+#endif
+	for (i = 0; i < len; i++) {
+		if (token[i].token_present != 0) {
+#if NGTCP2_VERSION_NUM >= 0x011600 /* 1.22.0 */
+			(void)isc_quic_router_del_stateless_reset(
+				conn->router, token[i].token.data);
+#else  /* NGTCP2_VERSION_NUM >= 0x011600 */
+			(void)isc_quic_router_del_stateless_reset(
+				conn->router, token[i].token);
+#endif /* NGTCP2_VERSION_NUM >= 0x011600 */
+		}
+	}
+	isc_mem_cput(mctx, token, len, sizeof(*token));
+
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+	ngcid = UNCONST(ngtcp2_conn_get_dcid2(conn->inner));
+#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
+	ngcid = UNCONST(ngtcp2_conn_get_dcid(conn->inner));
+#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
+	if (ngcid->datalen != 0) {
+		cid = (isc_constregion_t){ ngcid->datalen, ngcid->data };
+		(void)isc_quic_router_del_cid(conn->router, cid);
+	}
+
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+	ngcid = UNCONST(ngtcp2_conn_get_client_initial_dcid2(conn->inner));
+#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
+	ngcid = UNCONST(ngtcp2_conn_get_client_initial_dcid(conn->inner));
+#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
+	if (ngcid->datalen != 0) {
+		cid = (isc_constregion_t){ ngcid->datalen, ngcid->data };
+		(void)isc_quic_router_del_cid(conn->router, cid);
+	}
+}
+
+static void
+transition(isc_quic_conn_t *conn, isc__quic_conn_state_t state) {
+	REQUIRE(state < ARRAY_SIZE(state_table));
+	if (conn->state != state) {
+		state_table[state].transition(conn);
+	}
+}
+
+static void
+transition_invalid(isc_quic_conn_t *conn ISC_ATTR_UNUSED) {
+	UNREACHABLE();
+}
+
+static void
+transition_handshake(isc_quic_conn_t *conn) {
+	INSIST(conn->state != QUIC_CONN_STATE_CLOSING &&
+	       conn->state != QUIC_CONN_STATE_DRAINING &&
+	       conn->state != QUIC_CONN_STATE_TERMINATED);
+
+	conn->state = QUIC_CONN_STATE_HANDSHAKE;
+}
+
+static void
+transition_connected(isc_quic_conn_t *conn) {
+	INSIST(conn->state != QUIC_CONN_STATE_CLOSING &&
+	       conn->state != QUIC_CONN_STATE_DRAINING &&
+	       conn->state != QUIC_CONN_STATE_TERMINATED);
+
+	conn->state = QUIC_CONN_STATE_CONNECTED;
+}
+
+static void
+transition_closing(isc_quic_conn_t *conn) {
+	ngtcp2_path_storage ps;
+	ngtcp2_ssize len;
+	uint8_t packet[ISC_QUIC_PACKET_MAX_LENGTH];
+
+	INSIST(conn->state != QUIC_CONN_STATE_DRAINING &&
+	       conn->state != QUIC_CONN_STATE_TERMINATED);
+
+	ngtcp2_path_storage_zero(&ps);
+
+	len = ngtcp2_conn_write_connection_close(
+		conn->inner, &ps.path, NULL, packet, sizeof(packet),
+		&conn->ccerr, isc_time_monotonic());
+	if (len <= 0) {
+		transition_terminated(conn);
+		return;
+	}
+
+	conn->closing_len = len;
+	conn->closing_packet = isc_mem_get(conn->mem.user_data, len);
+	memmove(conn->closing_packet, packet, len);
+
+	/*
+	 * If there is no `stream_abandoned` callback, streams are freed when
+	 * the state machine is being destroyed.
+	 */
+	if (conn->cb != NULL && conn->cb->stream_abandoned != NULL) {
+		abandon_streams(conn);
+	}
+
+	disassociate_routing_info(conn);
+	conn->state = QUIC_CONN_STATE_CLOSING;
+}
+
+static void
+transition_draining(isc_quic_conn_t *conn) {
+	INSIST(conn->state != QUIC_CONN_STATE_CLOSING &&
+	       conn->state != QUIC_CONN_STATE_TERMINATED);
+
+	/*
+	 * If there is no `stream_abandoned` callback, streams are freed when
+	 * the state machine is being destroyed.
+	 */
+	if (conn->cb != NULL && conn->cb->stream_abandoned != NULL) {
+		abandon_streams(conn);
+	}
+
+	disassociate_routing_info(conn);
+	conn->state = QUIC_CONN_STATE_DRAINING;
+}
+
+static void
+transition_terminated(isc_quic_conn_t *conn) {
+	/*
+	 * If there is no `stream_abandoned` callback, streams are freed when
+	 * the state machine is being destroyed.
+	 */
+	if (conn->cb != NULL && conn->cb->stream_abandoned != NULL) {
+		abandon_streams(conn);
+	}
+
+	disassociate_routing_info(conn);
+	conn->state = QUIC_CONN_STATE_TERMINATED;
+}
+
 static isc_result_t
 pull_packet_invalid(isc_quic_conn_t *conn ISC_ATTR_UNUSED,
 		    isc_region_t out ISC_ATTR_UNUSED,
@@ -1047,55 +1275,54 @@ pull_packet_connected(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
 }
 
 static isc_result_t
-pull_packet_closed(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
-		   isc_sockaddr_t *from, isc_sockaddr_t *to) {
-	ngtcp2_path_storage ps;
+pull_packet_closing(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
+		    isc_sockaddr_t *from, isc_sockaddr_t *to) {
+	const ngtcp2_path *path;
 	isc_result_t result;
-	ngtcp2_ccerr ccerr = { 0 };
-	ngtcp2_ssize r;
 
-	CHECK_STATE(conn, QUIC_CONN_STATE_CLOSED);
+	CHECK_STATE(conn, QUIC_CONN_STATE_CLOSING);
 
-	ngtcp2_path_storage_zero(&ps);
+	INSIST(conn->closing_packet != NULL);
 
-	r = ngtcp2_conn_write_connection_close(conn->inner, &ps.path, NULL,
-					       out.base, out.length, &ccerr,
-					       isc_time_monotonic());
-	if (r <= 0) {
+	if (out.length < conn->closing_len) {
 		*written = 0;
-		switch (r) {
-		case 0:
-			return ISC_R_UNEXPECTEDEND;
-		case NGTCP2_ERR_NOMEM:
-			return ISC_R_NOMEMORY;
-		case NGTCP2_ERR_NOBUF:
-			return ISC_R_NOSPACE;
-		case NGTCP2_ERR_INVALID_STATE:
-			return ISC_R_UNEXPECTED;
-		case NGTCP2_ERR_PKT_NUM_EXHAUSTED:
-			return ISC_R_NOMORE;
-		case NGTCP2_ERR_CALLBACK_FAILURE:
-			return ISC_R_FAILURE;
-		default:
-			UNREACHABLE();
-		}
+		return ISC_R_NOSPACE;
 	}
 
+	memmove(out.base, conn->closing_packet, conn->closing_len);
+	*written = conn->closing_len;
+
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+	path = ngtcp2_conn_get_path2(conn->inner);
+#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
+	path = ngtcp2_conn_get_path(conn->inner);
+#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
+
 	if (from != NULL) {
-		result = isc_sockaddr_fromsockaddr(
-			from, (const struct sockaddr *)&ps.local_addrbuf);
+		result = isc_sockaddr_fromsockaddr(from, path->local.addr);
 		INSIST(result == ISC_R_SUCCESS);
 	}
 
 	if (to != NULL) {
-		result = isc_sockaddr_fromsockaddr(
-			to, (const struct sockaddr *)&ps.remote_addrbuf);
+		result = isc_sockaddr_fromsockaddr(to, path->remote.addr);
 		INSIST(result == ISC_R_SUCCESS);
 	}
 
-	*written = r;
-
 	return ISC_R_SUCCESS;
+}
+
+static isc_result_t
+pull_packet_draining(isc_quic_conn_t *conn, isc_region_t out ISC_ATTR_UNUSED,
+		     size_t *written, isc_sockaddr_t *from ISC_ATTR_UNUSED,
+		     isc_sockaddr_t *to ISC_ATTR_UNUSED) {
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+	INSIST(ngtcp2_conn_in_draining_period2(conn->inner) != 0);
+#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
+	INSIST(ngtcp2_conn_in_draining_period(conn->inner) != 0);
+#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
+
+	*written = 0;
+	return ISC_R_COMPLETE;
 }
 
 static isc_result_t
@@ -1198,7 +1425,8 @@ handshake_completed_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, void *user_data) {
 	isc_quic_conn_t *conn = user_data;
 
 	CHECK_STATE(conn, QUIC_CONN_STATE_HANDSHAKE);
-	conn->state = QUIC_CONN_STATE_CONNECTED;
+
+	transition(conn, QUIC_CONN_STATE_CONNECTED);
 
 	if (conn->cb != NULL && conn->cb->handshake_completed != NULL) {
 		conn->cb->handshake_completed(conn->cbarg);
@@ -2675,102 +2903,17 @@ isc_quic_conn_get_callback_arg(const isc_quic_conn_t *conn) {
 
 isc_result_t
 isc_quic_conn_shutdown(isc_quic_conn_t *conn) {
-#if NGTCP2_VERSION_NUM >= 0x011600 /* 1.22.0 */
-	ngtcp2_cid_token2 *token;
-#else
-	ngtcp2_cid_token *token;
-#endif
-	isc_constregion_t cid;
-	isc_result_t result;
-	ngtcp2_cid *ngcid;
-	isc_mem_t *mctx;
-	uint8_t reset[ISC_QUIC_STATELESS_TOKEN_LENGTH];
-	size_t i, len;
-
 	REQUIRE(VALID_CONNECTION(conn));
 
-	if (conn->state == QUIC_CONN_STATE_CLOSED ||
-	    conn->state == QUIC_CONN_STATE_TERMINATED)
-	{
+	switch (conn->state) {
+	case QUIC_CONN_STATE_CLOSING:
+	case QUIC_CONN_STATE_DRAINING:
+	case QUIC_CONN_STATE_TERMINATED:
 		return ISC_R_SHUTTINGDOWN;
+	default:
+		transition(conn, QUIC_CONN_STATE_CLOSING);
+		return ISC_R_SUCCESS;
 	}
-
-	conn->state = QUIC_CONN_STATE_CLOSED;
-
-	mctx = conn->mem.user_data;
-
-#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
-	len = ngtcp2_conn_get_scid2(conn->inner, NULL);
-	ngcid = isc_mem_cget(mctx, len, sizeof(*ngcid));
-	ngtcp2_conn_get_scid2(conn->inner, ngcid);
-#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
-	len = ngtcp2_conn_get_scid(conn->inner, NULL);
-	ngcid = isc_mem_cget(mctx, len, sizeof(*ngcid));
-	ngtcp2_conn_get_scid(conn->inner, ngcid);
-#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
-	for (i = 0; i < len; i++) {
-		cid = (isc_constregion_t){ ngcid[i].datalen, ngcid[i].data };
-		result = isc_quic_router_del_cid(conn->router, cid);
-		if (result == ISC_R_SUCCESS) {
-			(void)isc_quic_router_stateless_reset_from_cid(
-				conn->router, cid, reset);
-			(void)isc_quic_router_del_stateless_reset(conn->router,
-								  reset);
-		}
-	}
-	isc_mem_cput(mctx, ngcid, len, sizeof(*ngcid));
-
-#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
-	len = ngtcp2_conn_get_active_dcid3(conn->inner, NULL);
-	token = isc_mem_cget(mctx, len, sizeof(*token));
-	ngtcp2_conn_get_active_dcid3(conn->inner, token);
-#elif NGTCP2_VERSION_NUM >= 0x011600 /* 1.22.0 */
-	len = ngtcp2_conn_get_active_dcid2(conn->inner, NULL);
-	token = isc_mem_cget(mctx, len, sizeof(*token));
-	ngtcp2_conn_get_active_dcid2(conn->inner, token);
-#else
-	len = ngtcp2_conn_get_active_dcid(conn->inner, NULL);
-	token = isc_mem_cget(mctx, len, sizeof(*token));
-	ngtcp2_conn_get_active_dcid(conn->inner, token);
-#endif
-	for (i = 0; i < len; i++) {
-		if (token[i].token_present != 0) {
-#if NGTCP2_VERSION_NUM >= 0x011600 /* 1.22.0 */
-			(void)isc_quic_router_del_stateless_reset(
-				conn->router, token[i].token.data);
-#else  /* NGTCP2_VERSION_NUM >= 0x011600 */
-			(void)isc_quic_router_del_stateless_reset(
-				conn->router, token[i].token);
-#endif /* NGTCP2_VERSION_NUM >= 0x011600 */
-		}
-	}
-	isc_mem_cput(mctx, token, len, sizeof(*token));
-
-#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
-	ngcid = UNCONST(ngtcp2_conn_get_dcid2(conn->inner));
-#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
-	ngcid = UNCONST(ngtcp2_conn_get_dcid(conn->inner));
-#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
-	if (ngcid->datalen != 0) {
-		cid = (isc_constregion_t){ ngcid->datalen, ngcid->data };
-		(void)isc_quic_router_del_cid(conn->router, cid);
-	}
-
-#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
-	ngcid = UNCONST(ngtcp2_conn_get_client_initial_dcid2(conn->inner));
-#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
-	ngcid = UNCONST(ngtcp2_conn_get_client_initial_dcid(conn->inner));
-#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
-	if (ngcid->datalen != 0) {
-		cid = (isc_constregion_t){ ngcid->datalen, ngcid->data };
-		(void)isc_quic_router_del_cid(conn->router, cid);
-	}
-
-	if (conn->cb != NULL && conn->cb->stream_abandoned != NULL) {
-		abandon_streams(conn);
-	}
-
-	return ISC_R_SUCCESS;
 }
 
 isc_result_t
@@ -2779,15 +2922,19 @@ isc_quic_conn_handle_expiry(isc_quic_conn_t *conn) {
 
 	REQUIRE(VALID_CONNECTION(conn));
 
+	if (conn->state == QUIC_CONN_STATE_TERMINATED) {
+		return ISC_R_IGNORE;
+	}
+
 	r = ngtcp2_conn_handle_expiry(conn->inner, isc_time_monotonic());
 	if (r >= 0) {
 		return ISC_R_SUCCESS;
 	} else if (r == NGTCP2_ERR_IDLE_CLOSE) {
-		conn->state = QUIC_CONN_STATE_TERMINATED;
+		transition(conn, QUIC_CONN_STATE_TERMINATED);
 		return ISC_R_TIMEDOUT;
 	}
 
-	isc_quic_conn_shutdown(conn);
+	transition(conn, QUIC_CONN_STATE_CLOSING);
 
 	return ISC_R_CANCELED;
 }
@@ -2808,35 +2955,49 @@ isc_quic_conn_pull_packet(isc_quic_conn_t *conn, isc_region_t out,
 isc_result_t
 isc_quic_conn_push_packet(isc_quic_conn_t *conn, isc_constregion_t packet,
 			  isc_sockaddr_t *local, isc_sockaddr_t *peer) {
+	isc_result_t result;
 	ngtcp2_path path;
+	int r;
 
 	REQUIRE(VALID_CONNECTION(conn));
 	REQUIRE(packet.base != NULL);
+
+	if (conn->state == QUIC_CONN_STATE_TERMINATED) {
+		return ISC_R_IGNORE;
+	}
 
 	path = (ngtcp2_path){
 		.local = { (ngtcp2_sockaddr *)&local->type.sa, local->length },
 		.remote = { (ngtcp2_sockaddr *)&peer->type.sa, peer->length },
 	};
 
-	switch (ngtcp2_conn_read_pkt(conn->inner, &path, NULL, packet.base,
-				     packet.length, isc_time_monotonic()))
-	{
+	r = ngtcp2_conn_read_pkt(conn->inner, &path, NULL, packet.base,
+				 packet.length, isc_time_monotonic());
+	switch (r) {
 	case 0:
 		return ISC_R_SUCCESS;
 	case NGTCP2_ERR_DROP_CONN:
+		transition(conn, QUIC_CONN_STATE_TERMINATED);
 		return ISC_R_NOMORE;
 	case NGTCP2_ERR_DRAINING:
+		transition(conn, QUIC_CONN_STATE_DRAINING);
 		return ISC_R_CANCELED;
 	case NGTCP2_ERR_CLOSING:
-		return ISC_R_CANCELED;
+		result = ISC_R_CANCELED;
+		break;
 	case NGTCP2_ERR_CRYPTO:
-		return ISC_R_CRYPTOFAILURE;
+		result = ISC_R_CRYPTOFAILURE;
+		break;
 	case NGTCP2_ERR_RETRY:
 		/* TODO(aydin) address validation */
 		FALLTHROUGH;
 	default:
-		return ISC_R_FAILURE;
+		ngtcp2_ccerr_set_liberr(&conn->ccerr, r, NULL, 0);
+		result = ISC_R_FAILURE;
 	}
+
+	transition(conn, QUIC_CONN_STATE_CLOSING);
+	return result;
 }
 
 isc_result_t
