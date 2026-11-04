@@ -32,8 +32,9 @@ typedef enum isc__quic_conn_state {
 	QUIC_CONN_STATE_INVALID = 0x00,
 	QUIC_CONN_STATE_HANDSHAKE = 0x01,
 	QUIC_CONN_STATE_CONNECTED = 0x02,
-	QUIC_CONN_STATE_CLOSED = 0x03,
-	QUIC_CONN_STATE_TERMINATED = 0x04,
+	QUIC_CONN_STATE_CLOSING = 0x03,
+	QUIC_CONN_STATE_DRAINING = 0x04,
+	QUIC_CONN_STATE_TERMINATED = 0x05,
 } isc__quic_conn_state_t;
 
 struct isc_quic_conn {
@@ -62,6 +63,9 @@ struct isc_quic_conn {
 
 	isc__quic_conn_state_t state;
 
+	uint32_t closing_len;
+	uint8_t *closing_packet ISC_ATTR_COUNTED_BY_PTR(closing_len);
+
 /*
  * OpenSSL (not the forks) wants us to keep some information alive and
  * allocated.
@@ -72,6 +76,8 @@ struct isc_quic_conn {
 	ISC_LIST(isc__quic_crypto_frame_data_t) crypto_buffered_frames;
 	ISC_LIST(isc__quic_crypto_frame_data_t) crypto_awaiting_frames;
 #endif /* HAVE_OPENSSL_3 */
+
+	ngtcp2_ccerr ccerr;
 
 	ngtcp2_conn *inner;
 };
