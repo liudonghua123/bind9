@@ -134,6 +134,7 @@ isc_srcset.add(
         'time.c',
         'timer.c',
         'tls.c',
+        'u16map.c',
         'url.c',
         'utf8.c',
         'uv.c',

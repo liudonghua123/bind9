@@ -54,6 +54,7 @@ isc_test = [
     'timer',
     'tls',
     'tlsdns',
+    'u16map',
     'udp',
     'url',
     'utf8',
