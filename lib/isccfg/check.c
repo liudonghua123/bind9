@@ -40,6 +40,7 @@
 #include <isc/sockaddr.h>
 #include <isc/string.h>
 #include <isc/symtab.h>
+#include <isc/u16map.h>
 #include <isc/util.h>
 
 #include <dns/acl.h>
@@ -3354,37 +3355,6 @@ get_zoneopt(const cfg_obj_t *opts1, const cfg_obj_t *opts2,
 	return result;
 }
 
-typedef struct {
-	unsigned int ztype;
-	const char *typestr;
-	const char *znamestr;
-	const char *tmplname;
-} zone_options_check_t;
-
-static bool
-check_zone_option(char *key ISC_ATTR_UNUSED, unsigned int type,
-		  isc_symvalue_t value, void *arg) {
-	const zone_options_check_t *check = arg;
-
-	if (cfg_clause_validforzone(type, check->ztype)) {
-		return false;
-	}
-
-	if (check->tmplname == NULL) {
-		cfg_obj_log(value.as_pointer, ISC_LOG_WARNING,
-			    "option '%s' is not allowed in '%s' zone '%s'",
-			    cfg_clause_as_string[type], check->typestr,
-			    check->znamestr);
-	} else {
-		cfg_obj_log(value.as_pointer, ISC_LOG_WARNING,
-			    "option '%s' is not allowed in '%s' zone '%s' "
-			    "(referencing template '%s')",
-			    cfg_clause_as_string[type], check->typestr,
-			    check->znamestr, check->tmplname);
-	}
-	return false;
-}
-
 isc_result_t
 isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 		      const cfg_obj_t *config, isc_symtab_t *symtab,
@@ -3741,20 +3711,48 @@ isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 	 * Check validity of the zone options.
 	 */
 	if (!cfg_zoneopts_validforzone(zoptions, toptions, ztype)) {
-		zone_options_check_t check = {
-			.ztype = ztype,
-			.typestr = typestr,
-			.znamestr = znamestr,
-		};
+		const cfg_map_t *map = zoptions->value.map;
+		const uint16_t *keys = isc_u16map_keys(map);
+		void **values = isc_u16map_values(map);
 
-		isc_symtab_foreach(zoptions->value.map->symtab,
-				   check_zone_option, &check);
-		if (toptions != NULL) {
-			check.tmplname = tmplname;
-			isc_symtab_foreach(toptions->value.map->symtab,
-					   check_zone_option, &check);
+		for (size_t j = 0; j < map->count; j++) {
+			const enum cfg_clause name = keys[j];
+			if (name == CFG_CLAUSE__ID ||
+			    cfg_clause_validforzone(name, ztype))
+			{
+				continue;
+			}
+
+			cfg_obj_log(values[j], ISC_LOG_WARNING,
+				    "option '%s' is not allowed "
+				    "in '%s' zone '%s'",
+				    cfg_clause_as_string[name], typestr,
+				    znamestr);
+			result = ISC_R_FAILURE;
 		}
-		result = ISC_R_FAILURE;
+
+		if (toptions != NULL) {
+			map = toptions->value.map;
+			keys = isc_u16map_keys(map);
+			values = isc_u16map_values(map);
+
+			for (size_t j = 0; j < map->count; j++) {
+				const enum cfg_clause name = keys[j];
+				if (name == CFG_CLAUSE__ID ||
+				    cfg_clause_validforzone(name, ztype))
+				{
+					continue;
+				}
+
+				cfg_obj_log(values[j], ISC_LOG_WARNING,
+					    "option '%s' is not allowed "
+					    "in '%s' zone '%s' "
+					    "(referencing template '%s')",
+					    cfg_clause_as_string[name], typestr,
+					    znamestr, tmplname);
+				result = ISC_R_FAILURE;
+			}
+		}
 	}
 
 	/*

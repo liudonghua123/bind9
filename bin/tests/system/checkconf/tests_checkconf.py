@@ -46,7 +46,7 @@ def test_checkconf_included_unexpectedeof():
     )
 
     assert (
-        b"included-truncated.conf:1: unknown option 'b'\nincluded-truncated.conf:1: unexpected end of input \nincluded-truncated.conf:1: isc_symtab_define() failed \n"
+        b"included-truncated.conf:1: unknown option 'b'\nincluded-truncated.conf:1: unexpected end of input \n"
         == cmd.proc.stdout
     )
     assert cmd.proc.returncode != 0

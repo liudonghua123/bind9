@@ -24,7 +24,7 @@
 #include <isc/once.h>
 #include <isc/result.h>
 #include <isc/string.h>
-#include <isc/symtab.h>
+#include <isc/u16map.h>
 #include <isc/util.h>
 
 #include <dns/ttl.h>
@@ -4349,15 +4349,6 @@ cfg_clause_validforzone(enum cfg_clause name, unsigned int ztype) {
 	return (zone_flags[name] & ztype) != 0;
 }
 
-static bool
-intersect_zone_flags(char *key ISC_ATTR_UNUSED, unsigned int type,
-		     isc_symvalue_t value ISC_ATTR_UNUSED, void *arg) {
-	unsigned int *allowed = arg;
-
-	*allowed &= zone_flags[type];
-	return false;
-}
-
 bool
 cfg_zoneopts_validforzone(const cfg_obj_t *zoptions, const cfg_obj_t *toptions,
 			  unsigned int ztype) {
@@ -4373,8 +4364,13 @@ cfg_zoneopts_validforzone(const cfg_obj_t *zoptions, const cfg_obj_t *toptions,
 		}
 		REQUIRE(cfg_obj_ismap(maps[i]));
 
-		isc_symtab_foreach(maps[i]->value.map->symtab,
-				   intersect_zone_flags, &allowed);
+		const cfg_map_t *map = maps[i]->value.map;
+		const uint16_t *keys = isc_u16map_keys(map);
+		for (size_t j = 0; j < map->count; j++) {
+			if (keys[j] != CFG_CLAUSE__ID) {
+				allowed &= zone_flags[keys[j]];
+			}
+		}
 	}
 
 	return (allowed & ztype) != 0;

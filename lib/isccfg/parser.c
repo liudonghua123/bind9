@@ -60,7 +60,7 @@
 #include <isc/netscope.h>
 #include <isc/sockaddr.h>
 #include <isc/string.h>
-#include <isc/symtab.h>
+#include <isc/u16map.h>
 #include <isc/util.h>
 
 #include <dns/ttl.h>
@@ -135,8 +135,7 @@ static void
 free_map(cfg_obj_t *obj);
 
 static isc_result_t
-parse_symtab_elt(cfg_parser_t *pctx, const cfg_clausedef_t *clause,
-		 isc_symtab_t *symtab);
+change_directory(const cfg_obj_t *obj);
 
 static void
 free_noop(cfg_obj_t *obj);
@@ -235,6 +234,28 @@ copy_string(cfg_obj_t *to, const cfg_obj_t *from) {
 }
 
 static void
+map_insert(cfg_map_t **mapp, isc_mem_t *mctx, enum cfg_clause key,
+	   cfg_obj_t **valuep) {
+	REQUIRE(valuep != NULL && VALID_CFGOBJ(*valuep));
+
+	isc_u16map_insert(mapp, mctx, (uint16_t)key, *valuep);
+	*valuep = NULL;
+}
+
+static void *
+clone_map_value(void *value) {
+	cfg_obj_t *clone = NULL;
+	cfg_obj_clone(value, &clone);
+	return clone;
+}
+
+static void
+copy_map(cfg_obj_t *to, const cfg_obj_t *from) {
+	to->value.map = isc_u16map_clone(from->value.map, isc_g_mctx,
+					 clone_map_value);
+}
+
+static void
 copy_tokens(cfg_obj_t *to, const cfg_obj_t *from) {
 	size_t n = 0;
 
@@ -250,57 +271,6 @@ copy_tokens(cfg_obj_t *to, const cfg_obj_t *from) {
 				isc_g_mctx, from->value.tokens[i].text);
 		}
 	}
-}
-
-static void
-copy_map_destroy(char *key ISC_ATTR_UNUSED, unsigned int type ISC_ATTR_UNUSED,
-		 isc_symvalue_t symval, void *arg ISC_ATTR_UNUSED) {
-	cfg_obj_t *obj = symval.as_pointer;
-
-	REQUIRE(VALID_CFGOBJ(obj));
-
-	cfg_obj_detach(&obj);
-}
-
-static bool
-copy_map_add(char *key, unsigned int type, isc_symvalue_t value, void *arg) {
-	cfg_obj_t *to = arg;
-	cfg_obj_t *toelt = NULL;
-
-	REQUIRE(VALID_CFGOBJ(value.as_pointer));
-
-	/*
-	 * Only `as_pointer` is used to store the cfg_obj_t object (see
-	 * cfg_map_parsebody)
-	 */
-	cfg_obj_clone(value.as_pointer, &toelt);
-	value.as_pointer = toelt;
-
-	INSIST(isc_symtab_define(to->value.map->symtab, key, type, value,
-				 isc_symexists_reject) == ISC_R_SUCCESS);
-
-	/*
-	 * Do not delete the existing element from `from` table.
-	 */
-	return false;
-}
-
-static void
-copy_map(cfg_obj_t *to, const cfg_obj_t *from) {
-	to->value.map = isc_mem_cget(isc_g_mctx, 1, sizeof(*to->value.map));
-
-	if (from->value.map->id != NULL) {
-		cfg_obj_clone(from->value.map->id, &to->value.map->id);
-	}
-
-	isc_symtab_create(isc_g_mctx, copy_map_destroy, NULL, false,
-			  &to->value.map->symtab);
-	isc_symtab_foreach(from->value.map->symtab, copy_map_add, to);
-
-	/*
-	 * clausesets are statically defined
-	 */
-	to->value.map->clausesets = from->value.map->clausesets;
 }
 
 static void
@@ -2551,7 +2521,7 @@ cfg_parse_mapbody(cfg_parser_t *pctx, const cfg_type_t *type, cfg_obj_t **ret) {
 	cfg_obj_t *obj = NULL;
 	cfg_obj_t *eltobj = NULL;
 	cfg_obj_t *includename = NULL;
-	isc_symvalue_t symval;
+	cfg_obj_t *parsed = NULL;
 
 	REQUIRE(pctx != NULL);
 	REQUIRE(type != NULL);
@@ -2561,7 +2531,7 @@ cfg_parse_mapbody(cfg_parser_t *pctx, const cfg_type_t *type, cfg_obj_t **ret) {
 
 	create_map(pctx, type, &obj);
 
-	obj->value.map->clausesets = clausesets;
+	obj->value.map->arg = clausesets;
 
 	for (;;) {
 		/*
@@ -2714,16 +2684,21 @@ cfg_parse_mapbody(cfg_parser_t *pctx, const cfg_type_t *type, cfg_obj_t **ret) {
 			/* Multivalued clause */
 			cfg_obj_t *listobj = NULL;
 			cfg_listelt_t *elt = NULL;
+			int idx;
 
-			create_list(cfg_parser_currentfile(pctx), pctx->line,
-				    &cfg_type_implicitlist, &listobj);
-			symval.as_pointer = listobj;
-			result = isc_symtab_define_and_return(
-				obj->value.map->symtab, "", clause->name,
-				symval, isc_symexists_reject, &symval);
-			if (result == ISC_R_EXISTS) {
-				CLEANUP_OBJ(listobj);
-				listobj = symval.as_pointer;
+			idx = isc_u16map_find(obj->value.map, clause->name);
+			if (idx >= 0) {
+				listobj =
+					isc_u16map_values(obj->value.map)[idx];
+			} else {
+				create_list(cfg_parser_currentfile(pctx),
+					    pctx->line, &cfg_type_implicitlist,
+					    &listobj);
+				map_insert(&obj->value.map, isc_g_mctx,
+					   clause->name, &listobj);
+				listobj = isc_u16map_values(
+					obj->value.map)[obj->value.map->count -
+							1];
 			}
 
 			CHECK(cfg_parse_listelt(pctx, listobj, clause->type,
@@ -2732,18 +2707,24 @@ cfg_parse_mapbody(cfg_parser_t *pctx, const cfg_type_t *type, cfg_obj_t **ret) {
 			CHECK(parse_semicolon(pctx));
 		} else {
 			/* Single-valued clause */
-			result = parse_symtab_elt(pctx, clause,
-						  obj->value.map->symtab);
-			if (result == ISC_R_EXISTS) {
+			int idx;
+
+			idx = isc_u16map_find(obj->value.map, clause->name);
+			if (idx >= 0) {
 				cfg_parser_error(
 					pctx, CFG_LOG_NEAR, "'%s' redefined",
 					cfg_clause_as_string[clause->name]);
-				CHECK(result);
-			} else if (result != ISC_R_SUCCESS) {
-				cfg_parser_error(pctx, CFG_LOG_NEAR,
-						 "isc_symtab_define() failed");
-				CHECK(result);
+				CHECK(ISC_R_EXISTS);
 			}
+
+			CHECK(cfg_parse_obj(pctx, clause->type, &parsed));
+
+			if ((clause->flags & CFG_CLAUSEFLAG_CHDIR) != 0) {
+				CHECK(change_directory(parsed));
+			}
+
+			map_insert(&obj->value.map, isc_g_mctx, clause->name,
+				   &parsed);
 			CHECK(parse_semicolon(pctx));
 		}
 	}
@@ -2752,6 +2733,7 @@ cfg_parse_mapbody(cfg_parser_t *pctx, const cfg_type_t *type, cfg_obj_t **ret) {
 	return ISC_R_SUCCESS;
 
 cleanup:
+	CLEANUP_OBJ(parsed);
 	CLEANUP_OBJ(value);
 	CLEANUP_OBJ(obj);
 	CLEANUP_OBJ(eltobj);
@@ -2764,9 +2746,6 @@ change_directory(const cfg_obj_t *obj) {
 	isc_result_t result;
 	const char *directory = cfg_obj_asstring(obj);
 
-	/*
-	 * Change directory.
-	 */
 	if (!isc_file_ischdiridempotent(directory)) {
 		cfg_obj_log(obj, ISC_LOG_WARNING,
 			    "option 'directory' contains relative path '%s'",
@@ -2788,29 +2767,6 @@ change_directory(const cfg_obj_t *obj) {
 	}
 
 	return ISC_R_SUCCESS;
-}
-
-static isc_result_t
-parse_symtab_elt(cfg_parser_t *pctx, const cfg_clausedef_t *clause,
-		 isc_symtab_t *symtab) {
-	isc_result_t result;
-	cfg_obj_t *obj = NULL;
-	isc_symvalue_t symval;
-
-	CHECK(cfg_parse_obj(pctx, clause->type, &obj));
-
-	if ((clause->flags & CFG_CLAUSEFLAG_CHDIR) != 0) {
-		CHECK(change_directory(obj));
-	}
-
-	symval.as_pointer = obj;
-	CHECK(isc_symtab_define(symtab, "", clause->name, symval,
-				isc_symexists_reject));
-	return ISC_R_SUCCESS;
-
-cleanup:
-	CLEANUP_OBJ(obj);
-	return result;
 }
 
 /*
@@ -2848,7 +2804,7 @@ parse_any_named_map(cfg_parser_t *pctx, cfg_type_t *nametype,
 
 	CHECK(cfg_parse_obj(pctx, nametype, &idobj));
 	CHECK(cfg_parse_map(pctx, type, &mapobj));
-	mapobj->value.map->id = idobj;
+	map_insert(&mapobj->value.map, isc_g_mctx, CFG_CLAUSE__ID, &idobj);
 	*ret = mapobj;
 	return result;
 cleanup:
@@ -2907,29 +2863,28 @@ print_symval(cfg_printer_t *pctx, const char *name, cfg_obj_t *obj) {
 void
 cfg_print_mapbody(cfg_printer_t *pctx, const cfg_obj_t *obj) {
 	const cfg_clausedef_t *const *clauseset;
+	const cfg_map_t *map;
 
 	REQUIRE(pctx != NULL);
 	REQUIRE(VALID_CFGOBJ(obj));
 
-	for (clauseset = obj->value.map->clausesets; *clauseset != NULL;
-	     clauseset++)
-	{
-		isc_symvalue_t symval;
+	map = obj->value.map;
+
+	for (clauseset = map->arg; *clauseset != NULL; clauseset++) {
 		const cfg_clausedef_t *clause;
 
 		for (clause = *clauseset; clause->name != CFG_CLAUSE__NONE;
 		     clause++)
 		{
-			isc_result_t result;
+			int idx;
 
 			if ((clause->flags & CFG_CLAUSEFLAG_BUILTINONLY) != 0) {
 				continue;
 			}
 
-			result = isc_symtab_lookup(obj->value.map->symtab, "",
-						   clause->name, &symval);
-			if (result == ISC_R_SUCCESS) {
-				cfg_obj_t *symobj = symval.as_pointer;
+			idx = isc_u16map_find(map, clause->name);
+			if (idx >= 0) {
+				cfg_obj_t *symobj = isc_u16map_values(map)[idx];
 				const char *namestr =
 					cfg_clause_as_string[clause->name];
 				if (symobj->type == &cfg_type_implicitlist) {
@@ -2943,10 +2898,6 @@ cfg_print_mapbody(cfg_printer_t *pctx, const cfg_obj_t *obj) {
 					/* Single-valued. */
 					print_symval(pctx, namestr, symobj);
 				}
-			} else if (result == ISC_R_NOTFOUND) {
-				/* do nothing */
-			} else {
-				UNREACHABLE();
 			}
 		}
 	}
@@ -3020,11 +2971,14 @@ cfg_doc_mapbody(cfg_printer_t *pctx, const cfg_type_t *type) {
 
 void
 cfg_print_map(cfg_printer_t *pctx, const cfg_obj_t *obj) {
+	int idx;
+
 	REQUIRE(pctx != NULL);
 	REQUIRE(VALID_CFGOBJ(obj));
 
-	if (obj->value.map->id != NULL) {
-		cfg_print_obj(pctx, obj->value.map->id);
+	idx = isc_u16map_find(obj->value.map, CFG_CLAUSE__ID);
+	if (idx >= 0) {
+		cfg_print_obj(pctx, isc_u16map_values(obj->value.map)[idx]);
 		cfg_print_cstr(pctx, " ");
 	}
 	print_open(pctx);
@@ -3092,36 +3046,52 @@ cfg_obj_ismap(const cfg_obj_t *obj) {
 isc_result_t
 cfg_map_get(const cfg_obj_t *mapobj, enum cfg_clause name,
 	    const cfg_obj_t **obj) {
-	isc_symvalue_t val;
 	const cfg_map_t *map;
+	int idx;
 
 	REQUIRE(mapobj != NULL && mapobj->type->rep == &cfg_rep_map);
 	REQUIRE(name != CFG_CLAUSE__NONE);
 	REQUIRE(obj != NULL && *obj == NULL);
 
 	map = mapobj->value.map;
-
-	RETERR(isc_symtab_lookup(map->symtab, "", name, &val));
-	*obj = val.as_pointer;
+	idx = isc_u16map_find(map, name);
+	if (idx < 0) {
+		return ISC_R_NOTFOUND;
+	}
+	*obj = isc_u16map_values(map)[idx];
 	return ISC_R_SUCCESS;
 }
 
 const cfg_obj_t *
 cfg_map_getname(const cfg_obj_t *mapobj) {
+	int idx;
+
 	REQUIRE(VALID_CFGOBJ(mapobj));
 	REQUIRE(mapobj->type->rep == &cfg_rep_map);
-	return mapobj->value.map->id;
+
+	idx = isc_u16map_find(mapobj->value.map, CFG_CLAUSE__ID);
+	if (idx < 0) {
+		return NULL;
+	}
+	return isc_u16map_values(mapobj->value.map)[idx];
 }
 
 unsigned int
 cfg_map_count(const cfg_obj_t *mapobj) {
 	const cfg_map_t *map;
+	unsigned int count;
 
 	REQUIRE(VALID_CFGOBJ(mapobj));
 	REQUIRE(mapobj->type->rep == &cfg_rep_map);
 
 	map = mapobj->value.map;
-	return isc_symtab_count(map->symtab);
+	count = map->count;
+
+	/* Exclude the internal CFG_CLAUSE__ID entry from the count */
+	if (isc_u16map_find(map, CFG_CLAUSE__ID) >= 0) {
+		count--;
+	}
+	return count;
 }
 
 const cfg_clausedef_t *
@@ -4161,36 +4131,22 @@ cfg_obj_create(cfg_obj_t *file, size_t line, const cfg_type_t *type,
 }
 
 static void
-map_symtabitem_destroy(char *key ISC_ATTR_UNUSED,
-		       unsigned int type ISC_ATTR_UNUSED, isc_symvalue_t symval,
-		       void *userarg ISC_ATTR_UNUSED) {
-	cfg_obj_t *obj = symval.as_pointer;
-
-	REQUIRE(VALID_CFGOBJ(obj));
-
-	cfg_obj_detach(&obj);
-}
-
-static void
 create_map(cfg_parser_t *pctx, const cfg_type_t *type, cfg_obj_t **ret) {
-	isc_symtab_t *symtab = NULL;
 	cfg_obj_t *obj = NULL;
-
 	cfg_obj_create(cfg_parser_currentfile(pctx), pctx->line, type, &obj);
-	isc_symtab_create(isc_g_mctx, map_symtabitem_destroy, pctx, false,
-			  &symtab);
-
-	obj->value.map = isc_mem_cget(isc_g_mctx, 1, sizeof(*obj->value.map));
-	obj->value.map->symtab = symtab;
-
+	obj->value.map = isc_u16map_create(isc_g_mctx, 0);
 	*ret = obj;
 }
 
 static void
+destroy_map_value(void *value) {
+	cfg_obj_t *obj = value;
+	cfg_obj_detach(&obj);
+}
+
+static void
 free_map(cfg_obj_t *obj) {
-	CLEANUP_OBJ(obj->value.map->id);
-	isc_symtab_destroy(&obj->value.map->symtab);
-	isc_mem_put(isc_g_mctx, obj->value.map, sizeof(*obj->value.map));
+	isc_u16map_destroy(&obj->value.map, isc_g_mctx, destroy_map_value);
 }
 
 bool
@@ -4254,13 +4210,10 @@ cfg_print_grammar(const cfg_type_t *type, unsigned int flags,
 
 static isc_result_t
 map_define(cfg_obj_t *mapobj, cfg_obj_t *obj, const cfg_clausedef_t *clause) {
-	isc_result_t result;
-	const cfg_map_t *map;
-	isc_symvalue_t symval;
+	int idx;
 
-	map = mapobj->value.map;
-	result = isc_symtab_lookup(map->symtab, "", clause->name, &symval);
-	if (result == ISC_R_NOTFOUND) {
+	idx = isc_u16map_find(mapobj->value.map, clause->name);
+	if (idx < 0) {
 		if ((clause->flags & CFG_CLAUSEFLAG_MULTI) != 0) {
 			cfg_obj_t *destobj = NULL;
 			cfg_listelt_t *elt = NULL;
@@ -4270,30 +4223,26 @@ map_define(cfg_obj_t *mapobj, cfg_obj_t *obj, const cfg_clausedef_t *clause) {
 			cfg_listelt_create(&elt);
 			cfg_obj_attach(obj, &elt->obj);
 			ISC_LIST_APPEND(*destobj->value.list, elt, link);
-			symval.as_pointer = destobj;
+			map_insert(&mapobj->value.map, isc_g_mctx, clause->name,
+				   &destobj);
 		} else {
-			symval.as_pointer = obj;
+			map_insert(&mapobj->value.map, isc_g_mctx, clause->name,
+				   &obj);
 		}
-
-		result = isc_symtab_define(map->symtab, "", clause->name,
-					   symval, isc_symexists_reject);
-		INSIST(result == ISC_R_SUCCESS);
 	} else {
-		cfg_obj_t *destobj = symval.as_pointer;
+		cfg_obj_t *destobj = isc_u16map_values(mapobj->value.map)[idx];
 		cfg_listelt_t *elt = NULL;
-
-		INSIST(result == ISC_R_SUCCESS);
 
 		if (destobj->type == &cfg_type_implicitlist) {
 			cfg_listelt_create(&elt);
 			cfg_obj_attach(obj, &elt->obj);
 			ISC_LIST_APPEND(*destobj->value.list, elt, link);
 		} else {
-			result = ISC_R_EXISTS;
+			return ISC_R_EXISTS;
 		}
 	}
 
-	return result;
+	return ISC_R_SUCCESS;
 }
 
 isc_result_t

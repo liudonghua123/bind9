@@ -23,6 +23,7 @@
 #include <isc/region.h>
 #include <isc/sockaddr.h>
 #include <isc/types.h>
+#include <isc/u16map.h>
 
 #include <isccfg/cfg.h>
 #include <isccfg/clause.h>
@@ -91,7 +92,7 @@ enum {
 typedef struct cfg_tuplefielddef cfg_tuplefielddef_t;
 typedef struct cfg_printer	 cfg_printer_t;
 typedef ISC_LIST(cfg_listelt_t) cfg_list_t;
-typedef struct cfg_map cfg_map_t;
+typedef isc_u16map_t   cfg_map_t;
 typedef struct cfg_rep cfg_rep_t;
 
 /*
@@ -166,15 +167,6 @@ typedef struct {
 	const char	 *name;
 	const cfg_type_t *type;
 } keyword_type_t;
-
-struct cfg_map {
-	cfg_obj_t *id; /*%< Used for 'named maps' like
-			* keys, zones, &c */
-	const cfg_clausedef_t *const *clausesets; /*%< The clauses that
-						   * can occur in this map;
-						   * used for printing */
-	isc_symtab_t *symtab;
-};
 
 typedef struct cfg_netprefix cfg_netprefix_t;
 
