@@ -288,8 +288,6 @@ axfr_init(dns_xfrin_t *xfr) {
 
 	CHECK(dns_zone_makedb(xfr->zone, &xfr->db));
 
-	dns_zone_rpz_register(xfr->zone);
-
 	dns_rdatacallbacks_init(&xfr->axfr);
 	CHECK(dns_db_beginload(xfr->db, &xfr->axfr));
 	result = ISC_R_SUCCESS;

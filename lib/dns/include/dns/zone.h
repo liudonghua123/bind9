@@ -858,13 +858,6 @@ dns_zone_rpz_enable(dns_zone_t *zone, dns_rpz_zones_t *rpzs,
  */
 
 void
-dns_zone_rpz_register(dns_zone_t *zone);
-/*%
- * If a zone is a response policy zone, account for it gaining an
- * associated database.
- */
-
-void
 dns_zone_dbupdate_notify(dns_zone_t *zone, dns_db_t *db);
 /*%
  * Push the (new) contents of database 'db' to the RPZ summary database

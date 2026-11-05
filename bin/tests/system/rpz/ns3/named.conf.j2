@@ -37,6 +37,8 @@ options {
 		zone "evil-cname"  policy cname a12.tld2. ede blocked;
 		zone "wild-cname"  ede blocked;
 		zone "slow-rpz";
+		zone "startup-failure";
+		zone "inline-startup-failure";
 		zone "outofzone.tld2";
 	}
 	add-soa yes
@@ -174,3 +176,20 @@ zone "wild-cname" {
 		database "dlopen bad-dlz.@DYLIB@ example.org";
 	};
 {% endif %}
+
+// Neither backup file exists, and ns2 does not serve this zone. The
+// servfail-until-ready checks must still observe readiness after startup.
+zone "inline-startup-failure" {
+	type secondary;
+	file "inline-startup-failure.db";
+	primaries { 10.53.0.2; };
+	inline-signing yes;
+	notify no;
+};
+
+// Initially absent; loaded after the startup readiness gate has opened.
+zone "startup-failure" {
+	type primary;
+	file "startup-failure.db";
+	notify no;
+};

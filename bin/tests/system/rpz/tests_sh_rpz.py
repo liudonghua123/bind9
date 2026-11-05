@@ -49,6 +49,7 @@ pytestmark = pytest.mark.extra_artifacts(
         "ns3/named.stats",
         "ns3/outofzone.db",
         "ns3/slow-rpz.db",
+        "ns3/startup-failure.db",
         "ns3/wild-cname.db",
         "ns5/bl.db",
         "ns5/empty.db",

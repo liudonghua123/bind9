@@ -155,8 +155,6 @@ struct dns_rpz_zone {
 	dns_rpz_zones_t *rpzs;		/* owner */
 	isc_time_t	 lastupdated;	/* last time the zone was processed
 					 * */
-	bool		 processed;	/* the zone is processed. */
-	bool		 dbregistered;	/* db callback notify is registered. */
 	bool		 updatepending; /* there is an update pending */
 	bool		 updaterunning; /* there is an update running */
 	dns_db_t	*db;		/* zones database */
@@ -221,8 +219,10 @@ struct dns_rpz_zones {
 	dns_rpz_zone_t	  *zones[DNS_RPZ_MAX_ZONES];
 	dns_rpz_triggers_t triggers[DNS_RPZ_MAX_ZONES];
 
-	_Atomic(dns_rpz_num_t) zones_registered;
-	_Atomic(dns_rpz_num_t) zones_processed;
+	/*
+	 * One bit per configured zone awaiting initial processing or failure.
+	 */
+	_Atomic(dns_rpz_zbits_t) initial_pending;
 
 	/*
 	 * RPZ policy version number.
@@ -394,13 +394,10 @@ dns_rpz_dbupdate(dns_rpz_zone_t *rpz, dns_db_t *db);
  * zone's database has been (re)loaded or a new version committed.
  */
 void
-dns_rpz_unregister(dns_rpz_zone_t *rpz);
-void
-dns_rpz_register(dns_rpz_zone_t *rpz);
+dns_rpz_initialload_done(dns_rpz_zone_t *rpz);
 /*%<
- * Account for 'rpz' gaining ('register') or losing ('unregister') an
- * associated zone database.  Must be called by the zone layer around the
- * lifetime of the policy zone's database.
+ * Complete the startup readiness check for 'rpz', after its initial
+ * processing or a failed initial load.  Subsequent calls have no effect.
  */
 
 void

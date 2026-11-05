@@ -3755,8 +3755,6 @@ rpz_rewrite(ns_client_t *client, dns_rdatatype_t qtype, isc_result_t qresult,
 	dns_rpz_have_t have;
 	dns_rpz_popt_t popt;
 	bool first_time;
-	dns_rpz_num_t zones_registered;
-	dns_rpz_num_t zones_processed;
 
 	int rpz_ver;
 	unsigned int options;
@@ -3787,8 +3785,8 @@ rpz_rewrite(ns_client_t *client, dns_rdatatype_t qtype, isc_result_t qresult,
 	have = rpzs->have;
 	popt = rpzs->p;
 	first_time = rpzs->first_time;
-	zones_registered = atomic_load_acquire(&rpzs->zones_registered);
-	zones_processed = atomic_load_acquire(&rpzs->zones_processed);
+	const dns_rpz_zbits_t initial_pending =
+		atomic_load_acquire(&rpzs->initial_pending);
 	rpz_ver = rpzs->rpz_ver;
 	RWUNLOCK(&rpzs->search_lock, isc_rwlocktype_read);
 
@@ -3816,9 +3814,7 @@ rpz_rewrite(ns_client_t *client, dns_rdatatype_t qtype, isc_result_t qresult,
 	}
 
 	/* Check if the initial loading of RPZ is complete. */
-	if (first_time && popt.servfail_until_ready &&
-	    zones_processed < zones_registered)
-	{
+	if (first_time && popt.servfail_until_ready && initial_pending != 0) {
 		/* Do not pollute SERVFAIL cache  */
 		client->inner.nosetfc = true;
 
