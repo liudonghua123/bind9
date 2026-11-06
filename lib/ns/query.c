@@ -4226,6 +4226,13 @@ rpz_ck_dnssec(ns_client_t *client, isc_result_t qresult,
 	return true;
 }
 
+static bool
+strict_subdomain(const dns_name_t *one, const dns_name_t *two) {
+	dns_namereln_t namereln = dns_name_fullcompare(one, two, &(int){ 0 },
+						       &(unsigned int){ 0U });
+	return namereln == dns_namereln_subdomain;
+}
+
 static void
 query_findclosestnsec3(dns_name_t *qname, dns_db_t *db,
 		       dns_dbversion_t *version, ns_client_t *client,
@@ -4292,7 +4299,7 @@ again:
 		dns_rdata_reset(&rdata);
 		optout = ((nsec3.flags & DNS_NSEC3FLAG_OPTOUT) != 0);
 		if (found != NULL && optout &&
-		    dns_name_issubdomain(&name, dns_db_origin(db)))
+		    strict_subdomain(&name, dns_db_origin(db)))
 		{
 			dns_rdataset_cleanup(rdataset);
 			dns_rdataset_cleanup(sigrdataset);
