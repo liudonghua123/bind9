@@ -198,7 +198,6 @@ zone "peer.peer-ns-spoof" {
 zone "dnskey-rrsigs-stripped" {
 	type primary;
 	file "dnskey-rrsigs-stripped.db.signed";
-	check-zonemd ignore;
 };
 
 zone "ds-rrsigs-stripped" {
@@ -219,7 +218,6 @@ zone "missing-dnskey" {
 zone "missing-ksk" {
 	type primary;
 	file "missing-ksk.db.signed";
-	check-zonemd ignore;
 };
 
 zone "wrong-dnskey" {

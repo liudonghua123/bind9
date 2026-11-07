@@ -47,11 +47,14 @@
 #include <dns/view.h>
 #include <dns/xfrin.h>
 #include <dns/zone.h>
+#include <dns/zonefetch.h>
+#include <dns/zonemd.h>
 #include <dns/zoneproperties.h>
 
 #include <dst/dst.h>
 
 #include "probes-dns.h"
+#include "zone_p.h"
 
 /*
  * Incoming AXFR and IXFR.
@@ -229,7 +232,9 @@ static isc_result_t
 ixfr_putdata(dns_xfrin_t *xfr, dns_diffop_t op, dns_name_t *name, dns_ttl_t ttl,
 	     dns_rdata_t *rdata);
 static isc_result_t
-ixfr_commit(dns_xfrin_t *xfr);
+ixfr_commit(dns_xfrin_t *xfr, bool commit);
+static void
+ixfr_end(dns_xfrin_t *xfr);
 
 static isc_result_t
 xfr_rr(dns_xfrin_t *xfr, dns_name_t *name, uint32_t ttl, dns_rdata_t *rdata);
@@ -272,10 +277,242 @@ xfrin_log(dns_xfrin_t *xfr, int level, const char *fmt, ...)
 	ISC_FORMAT_PRINTF(3, 4);
 
 /**************************************************************************/
+
+/*
+ * Routines to fetch the DS RRset from the parent zone, if needed for
+ * ZONEMD verification.
+ */
+static isc_result_t
+dsfetch_start(dns_zonefetch_t *fetch) {
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_DS);
+
+	fetch->qtype = dns_rdatatype_ds;
+	fetch->qname = dns_zone_getorigin(fetch->zone);
+
+	return ISC_R_SUCCESS;
+}
+
+static void
+dsfetch_continue(dns_zonefetch_t *fetch) {
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_DS);
+	/* No continue path for dsfetch exists. */
+	REQUIRE(0);
+}
+
+static void
+dsfetch_cleanup(dns_zonefetch_t *fetch) {
+	dns_dsfetch_t *dsfetch = NULL;
+	dns_zone_t *zone = NULL;
+
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_DS);
+
+	dsfetch = &fetch->fetchdata.dsfetch;
+
+	/*
+	 * The zone needs to be unlocked in case this is the last
+	 * reference and xfrin_destroy() is called.  dns_xfrin_detach
+	 * calls dns_zone_idetach so we need to attach the
+	 * zone here.
+	 */
+	dns__zone_iattach_locked(dsfetch->xfr->zone, &zone);
+	dns__zone_unlock(zone);
+	dns_xfrin_detach(&dsfetch->xfr);
+	dns__zone_lock(zone);
+	dns__zone_idetach_locked(&zone);
+}
+
+static isc_result_t
+dsfetch_done(dns_zonefetch_t *fetch, isc_result_t result) {
+	dns_dsfetch_t *dsfetch = NULL;
+	dns_xfrin_t *xfr = NULL;
+
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_DS);
+
+	dsfetch = &fetch->fetchdata.dsfetch;
+	xfr = dsfetch->xfr;
+
+	xfrin_log(xfr, ISC_LOG_DEBUG(3), "DS lookup complete: %s",
+		  isc_result_totext(result));
+
+	dns_zone_fetchdone(xfr->zone, fetch);
+
+	if (atomic_load(&xfr->shuttingdown)) {
+		return ISC_R_SHUTTINGDOWN;
+	}
+
+	/*
+	 * This function is called with the zone locked by
+	 * dns_zonefetch_done(), but it needs to be unlocked when
+	 * the xfr is shut down, so we unlock it temporarily before
+	 * xfrin_end() or xfrin_fail().
+	 */
+	bool fatal = dns_zone_zonemd_fatal(xfr->zone);
+	if (fatal &&
+	    (result != ISC_R_SUCCESS || fetch->rrset.trust < dns_trust_secure))
+	{
+		if (result == ISC_R_SUCCESS) {
+			result = DNS_R_BROKENCHAIN;
+		}
+		dns__zone_unlock(xfr->zone);
+		xfrin_fail(xfr, result, "failed validating ZONEMD");
+		dns__zone_lock(xfr->zone);
+	} else {
+		dns_rdataset_t *dsset = NULL;
+
+		if (result != ISC_R_SUCCESS) {
+			INSIST(!fatal);
+			xfrin_log(xfr, ISC_LOG_INFO,
+				  "DS lookup failed (%s) but "
+				  "ZONEMD failure permitted",
+				  isc_result_totext(result));
+		} else if (fetch->rrset.trust < dns_trust_secure) {
+			INSIST(!fatal);
+			xfrin_log(xfr, ISC_LOG_INFO,
+				  "DS lookup succeeded but DS is insecure");
+		} else {
+			dsset = &fetch->rrset;
+		}
+
+		result = dns_zone_validatezonemd(xfr->zone, xfr->db, xfr->ver,
+						 dsset);
+		if (result != ISC_R_SUCCESS && result != ISC_R_NOTFOUND) {
+			dns__zone_unlock(xfr->zone);
+			xfrin_fail(xfr, result, "failed validating ZONEMD");
+			dns__zone_lock(xfr->zone);
+			return result;
+		}
+
+		/*
+		 * Success, we can now commit the new database.
+		 */
+		if (dsset != NULL && xfr->zone->type == dns_zone_mirror &&
+		    dns_zone_zonemd_fatal(xfr->zone))
+		{
+			/*
+			 * If ZONEMD checks were set to be fatal and we
+			 * validated against a trust anchor or valid parent
+			 * DS, then we can trust the validity of the zone
+			 * contents now. If it's a mirror zone, we force
+			 * the trust level to "secure".
+			 */
+			dns_db_settrust(xfr->db, dns_trust_secure);
+		}
+
+		dns__zone_unlock(xfr->zone);
+		if (xfr->is_ixfr) {
+			if (atomic_load(&xfr->state) == XFRST_IXFR_END) {
+				ixfr_end(xfr);
+			}
+		} else {
+			result = axfr_finalize(xfr);
+			xfr->diff_running = false;
+			if (result == ISC_R_SUCCESS) {
+				xfrin_end(xfr, result);
+			} else {
+				xfrin_fail(xfr, result,
+					   "failed validating ZONEMD");
+			}
+		}
+		dns__zone_lock(xfr->zone);
+	}
+
+	return result;
+}
+
+static isc_result_t
+xfrin_fetchds(dns_xfrin_t *xfr) {
+	dns_zonefetch_t *fetch = NULL;
+	dns_dsfetch_t *dsfetch = NULL;
+
+#ifdef ENABLE_AFL
+	if (dns_fuzzing_resolver) {
+		return ISC_R_FAILURE;
+	}
+#endif /* ifdef ENABLE_AFL */
+
+	fetch = isc_mem_get(xfr->mctx, sizeof(dns_zonefetch_t));
+	*fetch = (dns_zonefetch_t){
+		.zone = xfr->zone,
+		.fetchtype = DNS_ZONEFETCHTYPE_DS,
+		.fetchmethods =
+			(dns_zonefetch_methods_t){
+				.start_fetch = dsfetch_start,
+				.continue_fetch = dsfetch_continue,
+				.cleanup_fetch = dsfetch_cleanup,
+				.done_fetch = dsfetch_done,
+			},
+	};
+	isc_mem_attach(xfr->mctx, &fetch->mctx);
+
+	dsfetch = &fetch->fetchdata.dsfetch;
+	dns_xfrin_attach(xfr, &dsfetch->xfr);
+
+	dns_zone_schedulefetch(xfr->zone, fetch, dns_zone_getorigin(xfr->zone));
+	return DNS_R_CONTINUE;
+}
+
+static isc_result_t
+xfrin_validatezonemd(dns_xfrin_t *xfr) {
+	isc_result_t result;
+	dns_zone_t *zone = xfr->zone;
+	dns_rdataset_t dsset = DNS_RDATASET_INIT;
+
+	/* We don't need to validate the ZONEMD */
+	if (!dns_zone_zonemd_check(xfr->zone)) {
+		return ISC_R_SUCCESS;
+	}
+
+	/*
+	 * If ZONEMD isn't present, we still need to ensure
+	 * that it wasn't expected.
+	 */
+	if (!dns_zonemd_present(xfr->db, xfr->ver)) {
+		dns__zone_lock(xfr->zone);
+		result = dns_zone_validatezonemd(xfr->zone, xfr->db, xfr->ver,
+						 NULL);
+		dns__zone_unlock(xfr->zone);
+		if (result == ISC_R_NOTFOUND) {
+			result = ISC_R_SUCCESS;
+		}
+		return result;
+	}
+
+	dns_view_trustanchor(xfr->view, dns_zone_getorigin(zone), &dsset);
+	if (dns_rdataset_isassociated(&dsset)) {
+		dns__zone_lock(xfr->zone);
+		result = dns_zone_validatezonemd(zone, xfr->db, xfr->ver,
+						 &dsset);
+		dns__zone_unlock(xfr->zone);
+		dns_rdataset_cleanup(&dsset);
+		if (result != ISC_R_SUCCESS && result != ISC_R_NOTFOUND) {
+			xfrin_log(xfr, ISC_LOG_ERROR, "%s: %s",
+				  "failed validating ZONEMD",
+				  isc_result_totext(result));
+			return result;
+		}
+
+		if (zone->type == dns_zone_mirror &&
+		    dns_zone_zonemd_fatal(zone))
+		{
+			/*
+			 * If ZONEMD checks were set to be fatal, then we
+			 * can trust the validity of the zone contents now.
+			 * If it's a mirror zone, we force the trust
+			 * level to "secure".
+			 */
+			dns_db_settrust(xfr->db, dns_trust_secure);
+		}
+
+		return ISC_R_SUCCESS;
+	} else {
+		/* No trust anchor found, so try to fetch the parent DS */
+		return xfrin_fetchds(xfr);
+	}
+}
+
 /*
  * AXFR handling
  */
-
 static isc_result_t
 axfr_init(dns_xfrin_t *xfr) {
 	isc_result_t result;
@@ -354,12 +591,26 @@ axfr_apply(void *arg) {
 		 * shouldn't impact query performance.
 		 */
 		result = dns_zone_checkzonemd(xfr->zone, xfr->db, xfr->ver);
-		if (result == DNS_R_BADZONE) {
+		switch (result) {
+		case DNS_R_BADZONE:
 			goto cleanup;
-		} else if (result != ISC_R_SUCCESS &&
-			   dns_zone_gettype(xfr->zone) == dns_zone_mirror)
-		{
-			CHECK(dns_zone_verifydb(xfr->view, xfr->db, xfr->ver));
+			break;
+		case ISC_R_NOTFOUND:
+			if (dns_zone_gettype(xfr->zone) == dns_zone_mirror) {
+				CHECK(dns_zone_verifydb(xfr->view, xfr->db,
+							xfr->ver));
+			}
+			break;
+		case ISC_R_SUCCESS:
+			if (dns_zone_gettype(xfr->zone) == dns_zone_mirror &&
+			    !dns_zone_zonemd_fatal(xfr->zone))
+			{
+				CHECK(dns_zone_verifydb(xfr->view, xfr->db,
+							xfr->ver));
+			}
+			break;
+		default:
+			UNREACHABLE();
 		}
 	}
 	result = ISC_R_SUCCESS;
@@ -380,18 +631,20 @@ axfr_apply_done(void *arg, isc_result_t result) {
 		result = ISC_R_SHUTTINGDOWN;
 	}
 
-	if (result == ISC_R_SUCCESS) {
-		result = dns_zone_validatezonemd(xfr->zone, xfr->db, xfr->ver,
-						 NULL);
-		if (result != ISC_R_NOTFOUND) {
-			CHECK(result);
-		}
-
-		CHECK(dns_db_endload(xfr->db, &xfr->axfr));
-		CHECK(axfr_finalize(xfr));
-	} else {
-		(void)dns_db_endload(xfr->db, &xfr->axfr);
+	bool done = (result != ISC_R_SUCCESS);
+	dns_db_endload(xfr->db, &xfr->axfr);
+	if (done) {
+		CLEANUP(result);
 	}
+
+	/*
+	 * If there's a ZONEMD, and we need to fetch the parent
+	 * DS to validate it, then xfrin_validatezonemd() will return
+	 * DNS_R_CONTINUE.  In that case axfr_finalize() will eventually
+	 * be run by dsfetch_done().
+	 */
+	CHECK(xfrin_validatezonemd(xfr));
+	CHECK(axfr_finalize(xfr));
 
 cleanup:
 	xfr->diff_running = false;
@@ -400,7 +653,7 @@ cleanup:
 		if (atomic_load(&xfr->state) == XFRST_AXFR_END) {
 			xfrin_end(xfr, result);
 		}
-	} else {
+	} else if (result != DNS_R_CONTINUE) {
 		xfrin_fail(xfr, result, "failed while processing responses");
 	}
 
@@ -435,6 +688,7 @@ axfr_finalize(dns_xfrin_t *xfr) {
 
 typedef struct ixfr_apply_data {
 	dns_diff_t diff; /*%< Pending database changes */
+	bool final;
 	isc_queue_node_t queue_node;
 } ixfr_apply_data_t;
 
@@ -532,17 +786,33 @@ ixfr_apply_one(dns_xfrin_t *xfr, ixfr_apply_data_t *data) {
 	 */
 	dns_db_commitupdate(xfr->db, &callbacks);
 
-	/*
-	 * We're in an offloaded work thread, so running this
-	 * shouldn't impact query performance.
-	 */
-	result = dns_zone_checkzonemd(xfr->zone, xfr->db, xfr->ver);
-	if (result == DNS_R_BADZONE) {
-		goto cleanup;
-	} else if (result != ISC_R_SUCCESS &&
-		   dns_zone_gettype(xfr->zone) == dns_zone_mirror)
-	{
-		CHECK(dns_zone_verifydb(xfr->view, xfr->db, xfr->ver));
+	if (data->final) {
+		/*
+		 * We're in an offloaded work thread, so running this
+		 * shouldn't impact query performance.
+		 */
+		result = dns_zone_checkzonemd(xfr->zone, xfr->db, xfr->ver);
+		switch (result) {
+		case DNS_R_BADZONE:
+			goto cleanup;
+			break;
+		case ISC_R_NOTFOUND:
+			if (dns_zone_gettype(xfr->zone) == dns_zone_mirror) {
+				CHECK(dns_zone_verifydb(xfr->view, xfr->db,
+							xfr->ver));
+			}
+			break;
+		case ISC_R_SUCCESS:
+			if (dns_zone_gettype(xfr->zone) == dns_zone_mirror &&
+			    !dns_zone_zonemd_fatal(xfr->zone))
+			{
+				CHECK(dns_zone_verifydb(xfr->view, xfr->db,
+							xfr->ver));
+			}
+			break;
+		default:
+			UNREACHABLE();
+		}
 	}
 
 	/*
@@ -559,7 +829,27 @@ cleanup:
 	 */
 	dns_db_abortupdate(xfr->db, &callbacks);
 
+	if (xfr->ixfr.journal != NULL) {
+		dns_journal_destroy(&xfr->ixfr.journal);
+	}
+
 	return result;
+}
+
+static void
+ixfr_end(dns_xfrin_t *xfr) {
+	isc_result_t result = ISC_R_SUCCESS;
+
+	if (xfr->ixfr.journal != NULL) {
+		result = dns_journal_sync(xfr->ixfr.journal);
+	}
+	if (result == ISC_R_SUCCESS) {
+		dns_db_closeversion(xfr->db, &xfr->ver, true);
+		dns_zone_markdirty(xfr->zone);
+		xfrin_end(xfr, ISC_R_SUCCESS);
+	} else {
+		xfrin_fail(xfr, result, "journal commit failed");
+	}
 }
 
 static isc_result_t
@@ -618,12 +908,6 @@ ixfr_apply_done(void *arg, isc_result_t result) {
 	}
 	CHECK(result);
 
-	result = dns_zone_validatezonemd(xfr->zone, xfr->db, xfr->ver, NULL);
-	if (result == ISC_R_NOTFOUND) {
-		result = ISC_R_SUCCESS;
-	}
-	CHECK(result);
-
 	/* Reschedule */
 	if (!xfr->retry_axfr && !isc_queue_empty(&xfr->diff_queue)) {
 		isc_work_enqueue(xfr->loop, ISC_WORKLANE_SLOW, ixfr_apply,
@@ -645,12 +929,18 @@ cleanup:
 		xfr->retry_axfr = false;
 	}
 
-	if (!xfr->retry_axfr && result == ISC_R_SUCCESS) {
-		dns_db_closeversion(xfr->db, &xfr->ver, true);
-		dns_zone_markdirty(xfr->zone);
+	bool ixfr_ending = (atomic_load(&xfr->state) == XFRST_IXFR_END);
+	if (!xfr->retry_axfr && result == ISC_R_SUCCESS && ixfr_ending) {
+		result = xfrin_validatezonemd(xfr);
+		if (result == DNS_R_CONTINUE) {
+			dns_xfrin_detach(&xfr);
+			return;
+		}
+	}
 
-		if (atomic_load(&xfr->state) == XFRST_IXFR_END) {
-			xfrin_end(xfr, result);
+	if (!xfr->retry_axfr && result == ISC_R_SUCCESS) {
+		if (ixfr_ending) {
+			ixfr_end(xfr);
 		}
 	} else {
 		dns_db_closeversion(xfr->db, &xfr->ver, false);
@@ -679,11 +969,11 @@ cleanup:
  * Apply a set of IXFR changes to the database.
  */
 static isc_result_t
-ixfr_commit(dns_xfrin_t *xfr) {
+ixfr_commit(dns_xfrin_t *xfr, bool final) {
 	isc_result_t result = ISC_R_SUCCESS;
 	ixfr_apply_data_t *data = isc_mem_get(xfr->mctx, sizeof(*data));
 
-	*data = (ixfr_apply_data_t){ 0 };
+	*data = (ixfr_apply_data_t){ .final = final };
 	isc_queue_node_init(&data->queue_node);
 
 	if (xfr->ver == NULL) {
@@ -875,7 +1165,10 @@ redo:
 			uint32_t soa_serial = dns_soa_getserial(rdata);
 			if (soa_serial == atomic_load_relaxed(&xfr->end_serial))
 			{
-				CHECK(ixfr_commit(xfr));
+				/*
+				 * Commit this and any other pending deltas.
+				 */
+				CHECK(ixfr_commit(xfr, true));
 				atomic_store(&xfr->state, XFRST_IXFR_END);
 				break;
 			} else if (soa_serial != xfr->ixfr.current_serial) {
@@ -885,7 +1178,7 @@ redo:
 					  xfr->ixfr.current_serial, soa_serial);
 				CLEANUP(DNS_R_FORMERR);
 			} else {
-				CHECK(ixfr_commit(xfr));
+				CHECK(ixfr_commit(xfr, false));
 				atomic_store(&xfr->state, XFRST_IXFR_DELSOA);
 				goto redo;
 			}

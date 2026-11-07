@@ -147,12 +147,11 @@ dns_zonefetch_done(void *arg) {
 	}
 
 	/* Clean up */
+	fetch->fetchmethods.cleanup_fetch(fetch);
 	isc_refcount_decrement(dns__zone_irefs(zone));
 
 	dns_rdataset_cleanup(rrset);
 	dns_rdataset_cleanup(sigset);
-
-	fetch->fetchmethods.cleanup_fetch(fetch);
 
 	dns_resolver_freefresp(&resp);
 

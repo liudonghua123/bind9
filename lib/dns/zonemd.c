@@ -390,3 +390,30 @@ dns_zonemd_supported(dns_rdata_t *rdata) {
 		return false;
 	}
 }
+
+bool
+dns_zonemd_present(dns_db_t *db, dns_dbversion_t *ver) {
+	isc_result_t result;
+	dns_dbnode_t *node = NULL;
+	dns_rdataset_t set = DNS_RDATASET_INIT, sig = DNS_RDATASET_INIT;
+	bool found = false;
+
+	/* Not applicable to cache or stub databases */
+	if (!dns_db_iszone(db)) {
+		return false;
+	}
+
+	CHECK(dns_db_getoriginnode(db, &node));
+
+	result = dns_db_findrdataset(db, node, ver, dns_rdatatype_zonemd,
+				     dns_rdatatype_none, 0, &set, &sig);
+	found = (result == ISC_R_SUCCESS) && dns_rdataset_isassociated(&sig);
+	dns_rdataset_cleanup(&set);
+	dns_rdataset_cleanup(&sig);
+
+cleanup:
+	if (node != NULL) {
+		dns_db_detachnode(&node);
+	}
+	return found;
+}

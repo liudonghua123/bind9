@@ -45,3 +45,10 @@ dns_zonemd_supported(dns_rdata_t *rdata);
  *\li	'rdata->length' is at least 6
  *\li	'rdata->type' is dns_rdatatype_zonemd
  */
+
+bool
+dns_zonemd_present(dns_db_t *db, dns_dbversion_t *ver);
+/*%<
+ * Returns true if version 'ver' of database 'db' contains a signed
+ * ZONEMD record at the apex.
+ */

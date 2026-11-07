@@ -47,6 +47,13 @@ zone "verify-ixfr" {
 	check-zonemd ignore;
 };
 
+zone "verify-nozonemd-ixfr" {
+	type primary;
+	file "verify-nozonemd-ixfr.db.signed";
+	ixfr-from-differences yes;
+	allow-transfer { 10.53.0.3; };
+};
+
 zone "verify-reconfig" {
 	type primary;
 	file "verify-reconfig.db.signed";

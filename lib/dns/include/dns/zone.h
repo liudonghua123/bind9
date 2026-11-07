@@ -36,6 +36,7 @@
 #include <dns/skr.h>
 #include <dns/types.h>
 #include <dns/xfrin.h>
+#include <dns/zonefetch.h>
 #include <dns/zt.h>
 
 /*
@@ -991,6 +992,19 @@ dns_zone_checkzonemd(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *ver);
  * 				of the zone contents, etc.
  */
 
+bool
+dns_zone_zonemd_check(dns_zone_t *zone);
+/*%<
+ * Returns true if 'zone' is configured with either "check-zonemd warn"
+ * or "check-zonemd fail".
+ */
+
+bool
+dns_zone_zonemd_fatal(dns_zone_t *zone);
+/*%<
+ * Returns true if 'zone' is configured with "check-zonemd fail".
+ */
+
 isc_result_t
 dns_zone_verifydb(dns_view_t *view, dns_db_t *db, dns_dbversion_t *ver);
 /*%<
@@ -1102,7 +1116,30 @@ dns_zone_isexpired(dns_zone_t *zone);
  * Return true if a (secondary, mirror, etc.) zone is expired
  *
  * Requires:
- * \li  'zone\ to be a valid zone.
+ * \li  'zone` to be a valid zone.
+ */
+
+void
+dns_zone_schedulefetch(dns_zone_t *zone, dns_zonefetch_t *fetch,
+		       dns_name_t *name);
+/*%<
+ * Schedules a zonefetch 'fetch' for zone 'zone', and increments the
+ * count of pending fetches of type 'fetch->type'.
+ *
+ * Requires:
+ * \li  'zone` to be a valid zone.
+ * \li  'fetch` and 'name' are valid arguments to * `dns_zonefetch_schedule()`
+ * \li  'fetch->fetchtype` is set to a valid fetch type.
+ */
+
+void
+dns_zone_fetchdone(dns_zone_t *zone, dns_zonefetch_t *fetch);
+/*%<
+ * Decrements the count of pending fetches for 'fetch->fetchtype'.
+ *
+ * Requires:
+ * \li  'zone` to be a valid zone.
+ * \li  'fetch->fetchtype` is set to a valid fetch type.
  */
 
 #if DNS_ZONE_TRACE

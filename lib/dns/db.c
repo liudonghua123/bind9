@@ -1127,3 +1127,12 @@ dns_db_getzoneversion(dns_db_t *db, isc_buffer_t *b) {
 	}
 	return ISC_R_NOTIMPLEMENTED;
 }
+
+void
+dns_db_settrust(dns_db_t *db, dns_trust_t trust) {
+	REQUIRE(db != NULL);
+
+	if (db->methods->settrust != NULL) {
+		(db->methods->settrust)(db, trust);
+	}
+}

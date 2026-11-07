@@ -239,6 +239,7 @@ struct qpzonedb {
 	isc_stats_t *gluecachestats;
 	/* Locked by lock. */
 	unsigned int attributes;
+	_Atomic(dns_trust_t) trust;
 	uint32_t current_serial;
 	uint32_t least_serial;
 	uint32_t next_serial;
@@ -1218,6 +1219,19 @@ bindrdataset(qpzonedb_t *qpdb, dns_vecheader_t *header,
 	}
 }
 
+/*
+ * If an overriding trust level has been set using dns_db_settrust(),
+ * set an rdataset and corresponding sigrdataset to use it.
+ */
+static void
+fixtrust(qpzonedb_t *qpdb, dns_rdataset_t *rdataset, dns_rdataset_t *sigset) {
+	dns_trust_t trust = atomic_load(&qpdb->trust);
+	if (trust != dns_trust_none) {
+		rdataset->trust = trust;
+		sigset->trust = trust;
+	}
+}
+
 static void
 setnsec3parameters(dns_db_t *db, qpz_version_t *version) {
 	qpznode_t *node = NULL;
@@ -1745,9 +1759,10 @@ qpzone_findrdataset(dns_db_t *db, dns_dbnode_t *dbnode,
 	}
 	if (found != NULL) {
 		bindrdataset(qpdb, found, rdataset DNS__DB_FLARG_PASS);
-		if (foundsig != NULL) {
+		if (foundsig != NULL && sigrdataset != NULL) {
 			bindrdataset(qpdb, foundsig,
 				     sigrdataset DNS__DB_FLARG_PASS);
+			fixtrust(qpdb, rdataset, sigrdataset);
 		}
 	}
 
@@ -2843,6 +2858,7 @@ qpzone_setup_delegation(qpz_search_t *search, dns_name_t *foundname,
 		if (sigrdataset != NULL && search->zonecut_sigheader != NULL) {
 			bindrdataset(search->qpdb, search->zonecut_sigheader,
 				     sigrdataset DNS__DB_FLARG_PASS);
+			fixtrust(search->qpdb, rdataset, sigrdataset);
 		}
 		NODE_UNLOCK(nlock, &nlocktype);
 	}
@@ -3356,10 +3372,12 @@ again:
 				dns_name_copy(name, foundname);
 				bindrdataset(search->qpdb, found,
 					     rdataset DNS__DB_FLARG_PASS);
-				if (foundsig != NULL) {
+				if (foundsig != NULL && sigrdataset != NULL) {
 					bindrdataset(
 						search->qpdb, foundsig,
 						sigrdataset DNS__DB_FLARG_PASS);
+					fixtrust(search->qpdb, rdataset,
+						 sigrdataset);
 				}
 			} else if (found == NULL && foundsig == NULL) {
 				/*
@@ -4116,9 +4134,10 @@ found:
 		if (search.version->secure && !search.version->havensec3) {
 			bindrdataset(search.qpdb, nsecheader,
 				     rdataset DNS__DB_FLARG_PASS);
-			if (nsecsig != NULL) {
+			if (nsecsig != NULL && sigrdataset != NULL) {
 				bindrdataset(search.qpdb, nsecsig,
 					     sigrdataset DNS__DB_FLARG_PASS);
+				fixtrust(search.qpdb, rdataset, sigrdataset);
 			}
 		}
 		if (wild) {
@@ -4173,9 +4192,10 @@ found:
 
 	if (type != dns_rdatatype_any) {
 		bindrdataset(search.qpdb, found, rdataset DNS__DB_FLARG_PASS);
-		if (foundsig != NULL) {
+		if (foundsig != NULL && sigrdataset != NULL) {
 			bindrdataset(search.qpdb, foundsig,
 				     sigrdataset DNS__DB_FLARG_PASS);
+			fixtrust(search.qpdb, rdataset, sigrdataset);
 		}
 	}
 
@@ -5637,11 +5657,14 @@ addglue_to_message(qpzonedb_t *qpdb, dns_glue_t *ge, dns_message_t *msg) {
 				rdataset_a->attributes.required = true;
 				prepend_name = true;
 			}
-		}
 
-		if (sigrdataset_a != NULL) {
-			bindrdataset(qpdb, ge->sigheader_a, sigrdataset_a);
-			ISC_LIST_APPEND(name->list, sigrdataset_a, link);
+			if (sigrdataset_a != NULL) {
+				bindrdataset(qpdb, ge->sigheader_a,
+					     sigrdataset_a);
+				ISC_LIST_APPEND(name->list, sigrdataset_a,
+						link);
+				fixtrust(qpdb, rdataset_a, sigrdataset_a);
+			}
 		}
 
 		if (rdataset_aaaa != NULL) {
@@ -5651,11 +5674,14 @@ addglue_to_message(qpzonedb_t *qpdb, dns_glue_t *ge, dns_message_t *msg) {
 				rdataset_aaaa->attributes.required = true;
 				prepend_name = true;
 			}
-		}
-		if (sigrdataset_aaaa != NULL) {
-			bindrdataset(qpdb, ge->sigheader_aaaa,
-				     sigrdataset_aaaa);
-			ISC_LIST_APPEND(name->list, sigrdataset_aaaa, link);
+
+			if (sigrdataset_aaaa != NULL) {
+				bindrdataset(qpdb, ge->sigheader_aaaa,
+					     sigrdataset_aaaa);
+				ISC_LIST_APPEND(name->list, sigrdataset_aaaa,
+						link);
+				fixtrust(qpdb, rdataset_aaaa, sigrdataset_aaaa);
+			}
 		}
 
 		dns_message_addname(msg, name, DNS_SECTION_ADDITIONAL);
@@ -5947,6 +5973,15 @@ qpzone_abortupdate(dns_db_t *db, dns_rdatacallbacks_t *callbacks) {
 	return ISC_R_SUCCESS;
 }
 
+static void
+settrust(dns_db_t *db, dns_trust_t trust) {
+	qpzonedb_t *qpdb = (qpzonedb_t *)db;
+
+	REQUIRE(VALID_QPZONE(qpdb));
+
+	atomic_store_release(&qpdb->trust, trust);
+}
+
 static dns_dbmethods_t qpdb_zonemethods = {
 	.destroy = qpdb_destroy,
 	.beginload = beginload,
@@ -5978,6 +6013,7 @@ static dns_dbmethods_t qpdb_zonemethods = {
 	.addglue = addglue,
 	.setmaxrrperset = setmaxrrperset,
 	.setmaxtypepername = setmaxtypepername,
+	.settrust = settrust,
 };
 
 static dns_dbnode_methods_t qpznode_methods = (dns_dbnode_methods_t){

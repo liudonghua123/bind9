@@ -172,6 +172,7 @@ typedef struct dns_db_methods {
 	void (*setmaxrrperset)(dns_db_t *db, uint32_t value);
 	void (*setmaxtypepername)(dns_db_t *db, uint32_t value);
 	isc_result_t (*getzoneversion)(dns_db_t *db, isc_buffer_t *b);
+	void (*settrust)(dns_db_t *db, dns_trust_t trust);
 } dns_dbmethods_t;
 
 typedef isc_result_t (*dns_dbcreatefunc_t)(isc_mem_t	    *mctx,
@@ -435,20 +436,6 @@ dns_db_issecure(dns_db_t *db);
  *
  * Returns:
  * \li	#true	'db' is secure.
- * \li	#false	'db' is not secure.
- */
-
-bool
-dns_db_isdnssec(dns_db_t *db);
-/*%<
- * Is 'db' secure or partially secure?
- *
- * Requires:
- *
- * \li	'db' is a valid database with zone semantics.
- *
- * Returns:
- * \li	#true	'db' is secure or is partially.
  * \li	#false	'db' is not secure.
  */
 
@@ -1818,4 +1805,18 @@ dns_db_getzoneversion(dns_db_t *db, isc_buffer_t *b);
  * \li ISC_R_NOTIMPLEMENTED if there is not a database specific
  *     ZONEVERSION
  * \li ISC_R_FAILURE other failures
+ */
+
+void
+dns_db_settrust(dns_db_t *db, dns_trust_t trust);
+/*%<
+ * Set the overriding trust-level for rdatasets from this database.
+ * If set to any value other than dns_trust_none, then a signed rdataset
+ * sourced from this database will have its trust set to that value.
+ * (This can be used, for example, to make non-glue data from a
+ * "mirror" zone use dns_trust_secure after the zone has been
+ * verified using ZONEMD.)
+ *
+ * Requires:
+ * \li 'db' is a valid database
  */
