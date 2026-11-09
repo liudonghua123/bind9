@@ -1,0 +1,22 @@
+// Copyright (C) Internet Systems Consortium, Inc. ("ISC")
+// SPDX-License-Identifier: MPL-2.0
+
+{% set ns1 = Nameserver("ns1") %}
+options {
+	{% include_indented "_common/options.conf.j2" %}
+	recursion yes;
+	dnssec-validation no;
+	empty-zones-enable no;
+	notify no;
+	response-policy { zone "oversized-rpz.example"; } min-update-interval 0
+		servfail-until-ready yes;
+};
+{% include "_common/controls.conf.j2" %}
+
+zone "oversized-rpz.example" {
+	type secondary;
+	primaries { @ns1.ip@; };
+	max-records 120;
+};
+
+zone "example" { type primary; file "example.db"; };

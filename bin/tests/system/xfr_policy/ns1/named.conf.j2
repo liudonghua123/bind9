@@ -10,6 +10,6 @@ options {
 };
 {% include "_common/controls.conf.j2" %}
 
-{% for zone in ["rpz.example", "catalog.example", "member1", "member2", "member3"] %}
+{% for zone in ["rpz.example", "catalog.example", "member1", "member2", "member3", "oversized-rpz.example"] %}
 zone "@zone@" { type primary; file "@zone@.db"; };
 {% endfor %}
