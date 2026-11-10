@@ -2230,7 +2230,7 @@ catz_addmodzone_configure(named_server_t *server, catz_chgzone_t *cz) {
 	if (result == ISC_R_SUCCESS && fwdpolicy == dns_fwdpolicy_only) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 			      ISC_LOG_WARNING,
-			      "catz: catz_addmodzone_cb: "
+			      "catz: catz_addmodzone_configure: "
 			      "zone '%s' will not be processed because of the "
 			      "explicitly configured forwarding for that zone",
 			      nameb);
@@ -2254,7 +2254,7 @@ catz_addmodzone_configure(named_server_t *server, catz_chgzone_t *cz) {
 		if (!dns_zone_getadded(zone)) {
 			isc_log_write(NAMED_LOGCATEGORY_GENERAL,
 				      NAMED_LOGMODULE_SERVER, ISC_LOG_WARNING,
-				      "catz: catz_addmodzone_cb: "
+				      "catz: catz_addmodzone_configure: "
 				      "zone '%s' is not a dynamically "
 				      "added zone",
 				      nameb);
@@ -2266,7 +2266,7 @@ catz_addmodzone_configure(named_server_t *server, catz_chgzone_t *cz) {
 		if (parentcatz == NULL) {
 			isc_log_write(NAMED_LOGCATEGORY_GENERAL,
 				      NAMED_LOGMODULE_SERVER, ISC_LOG_WARNING,
-				      "catz: catz_addmodzone_cb: "
+				      "catz: catz_addmodzone_configure: "
 				      "zone '%s' exists and is not added by "
 				      "a catalog zone, so won't be modified",
 				      nameb);
@@ -2275,7 +2275,7 @@ catz_addmodzone_configure(named_server_t *server, catz_chgzone_t *cz) {
 		if (parentcatz != cz->origin) {
 			isc_log_write(NAMED_LOGCATEGORY_GENERAL,
 				      NAMED_LOGMODULE_SERVER, ISC_LOG_WARNING,
-				      "catz: catz_addmodzone_cb: "
+				      "catz: catz_addmodzone_configure: "
 				      "zone '%s' exists in multiple "
 				      "catalog zones",
 				      nameb);
@@ -2291,7 +2291,7 @@ catz_addmodzone_configure(named_server_t *server, catz_chgzone_t *cz) {
 					      NAMED_LOGMODULE_SERVER,
 					      ISC_LOG_WARNING,
 					      "catz: "
-					      "catz_addmodzone_cb: "
+					      "catz_addmodzone_configure: "
 					      "zone '%s' will not be added "
 					      "because it is an explicitly "
 					      "configured zone",
@@ -2301,7 +2301,7 @@ catz_addmodzone_configure(named_server_t *server, catz_chgzone_t *cz) {
 					      NAMED_LOGMODULE_SERVER,
 					      ISC_LOG_WARNING,
 					      "catz: "
-					      "catz_addmodzone_cb: "
+					      "catz_addmodzone_configure: "
 					      "zone '%s' will not be added "
 					      "because another catalog zone "
 					      "already contains an entry with "
@@ -2427,7 +2427,7 @@ cleanup:
 }
 
 static void
-catz_delzone_cb(catz_chgzone_t *cz) {
+catz_delzone_apply(catz_chgzone_t *cz) {
 	isc_result_t result;
 	dns_zone_t *zone = NULL;
 	dns_db_t *dbp = NULL;
@@ -2443,7 +2443,7 @@ catz_delzone_cb(catz_chgzone_t *cz) {
 	if (result != ISC_R_SUCCESS) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 			      ISC_LOG_WARNING,
-			      "catz: catz_delzone_cb: "
+			      "catz: catz_delzone_apply: "
 			      "zone '%s' not found",
 			      cname);
 		goto cleanup;
@@ -2452,7 +2452,7 @@ catz_delzone_cb(catz_chgzone_t *cz) {
 	if (!dns_zone_getadded(zone)) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 			      ISC_LOG_WARNING,
-			      "catz: catz_delzone_cb: "
+			      "catz: catz_delzone_apply: "
 			      "zone '%s' is not a dynamically added zone",
 			      cname);
 		goto cleanup;
@@ -2461,7 +2461,7 @@ catz_delzone_cb(catz_chgzone_t *cz) {
 	if (dns_zone_get_parentcatz(zone) != cz->origin) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 			      ISC_LOG_WARNING,
-			      "catz: catz_delzone_cb: zone "
+			      "catz: catz_delzone_apply: zone "
 			      "'%s' exists in multiple catalog zones",
 			      cname);
 		goto cleanup;
@@ -2487,7 +2487,7 @@ catz_delzone_cb(catz_chgzone_t *cz) {
 
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 		      ISC_LOG_WARNING,
-		      "catz: catz_delzone_cb: "
+		      "catz: catz_delzone_apply: "
 		      "zone '%s' deleted",
 		      cname);
 cleanup:
@@ -2516,7 +2516,7 @@ catz_drain(catz_cb_data_t *cbd, isc_queue_t *pending) {
 			cz->zone = catz_addmodzone_configure(cbd->server, cz);
 			break;
 		case CATZ_DELZONE:
-			catz_delzone_cb(cz);
+			catz_delzone_apply(cz);
 			break;
 		default:
 			UNREACHABLE();
