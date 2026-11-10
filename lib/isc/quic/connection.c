@@ -581,6 +581,28 @@ static const uint8_t salt_v2[] = {
 	0x81, 0xBE, 0x6E, 0x26, 0x9D, 0xCB, 0xF9, 0xBD, 0x2E, 0xD9,
 };
 
+/**
+ * \brief
+ * Key value of the AEAD when computing the QUIC v1 retry integrity tag.
+ *
+ * The value is specified in RFC9001, Section 5.8.
+ */
+static const uint8_t key_retry_integrity_v1[] = {
+	0xBE, 0x0C, 0x69, 0x0B, 0x9F, 0x66, 0x57, 0x5A,
+	0x1D, 0x76, 0x6B, 0x54, 0xE3, 0x68, 0xC8, 0x4E,
+};
+
+/**
+ * \brief
+ * Key value of the AEAD when computing the QUIC v2 retry integrity tag.
+ *
+ * The value is specified in RFC9369, Section 3.3.3.
+ */
+static const uint8_t key_retry_integrity_v2[] = {
+	0x8F, 0xB4, 0xB0, 0x1B, 0x56, 0xAC, 0x48, 0xE2,
+	0x60, 0xFB, 0xCB, 0xCE, 0xAD, 0x7C, 0xCC, 0x92,
+};
+
 STATIC_ASSERT(ISC_QUIC_PACKET_MAX_LENGTH <= NGTCP2_MAX_UDP_PAYLOAD_SIZE,
 	      "QUIC maximum packet size greater than ngtcp2's own limit");
 
@@ -791,22 +813,27 @@ setup_initial_key(ngtcp2_conn *ngconn, const ngtcp2_cid *dcid) {
 		peer_key[QUIC_AES128_KEY_LENGTH],
 		peer_iv[ISC_CRYPTO_AEAD_MAX_NONCE_LENGTH],
 		peer_hp[QUIC_AES128_KEY_LENGTH];
+	ngtcp2_crypto_aead_ctx retry_aead_ctx = { 0 };
 	ngtcp2_crypto_aead_ctx self_aead_ctx = { 0 }, peer_aead_ctx = { 0 };
 	ngtcp2_crypto_cipher_ctx self_hp_ctx = { 0 }, peer_hp_ctx = { 0 };
 	isc_crypto_quic_hp_protect_t *hp = NULL;
 	isc_crypto_aead_t *aead = NULL;
+	isc_constregion_t retry_key;
 	isc_result_t result;
 	uint32_t version;
-	bool is_server;
+	bool after_retry, is_server;
+	int r;
 
 	uint8_t initial_secret[QUIC_INITIAL_SECRET_LENGTH];
 
 #if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
 	version = ngtcp2_conn_get_client_chosen_version2(ngconn);
 	is_server = ngtcp2_conn_is_server2(ngconn);
+	after_retry = ngtcp2_conn_after_retry2(ngconn);
 #else  /* NGTCP2_VERSION_NUM >= 0x011700 */
 	version = ngtcp2_conn_get_client_chosen_version(ngconn);
 	is_server = ngtcp2_conn_is_server(ngconn);
+	after_retry = ngtcp2_conn_after_retry(ngconn);
 #endif /* NGTCP2_VERSION_NUM >= 0x011700 */
 
 	ngtcp2_conn_set_initial_crypto_ctx(ngconn,
@@ -856,10 +883,42 @@ setup_initial_key(ngtcp2_conn *ngconn, const ngtcp2_cid *dcid) {
 		ISC_CRYPTO_QUIC_HP_PROTECT_ALGORITHM_AES128, &hp));
 	peer_hp_ctx.native_handle = MOVE_OWNERSHIP(hp);
 
-	INSIST(ngtcp2_conn_install_initial_key(
-		       ngconn, &peer_aead_ctx, peer_iv, &peer_hp_ctx,
-		       &self_aead_ctx, self_iv, &self_hp_ctx,
-		       isc_crypto_aes128gcm_nonce_length) == 0);
+	if (!is_server && !after_retry) {
+		switch (version) {
+		case NGTCP2_PROTO_VER_V1:
+			retry_key = (isc_constregion_t){
+				.length = sizeof(key_retry_integrity_v1),
+				.base = key_retry_integrity_v1,
+			};
+			break;
+		case NGTCP2_PROTO_VER_V2:
+			retry_key = (isc_constregion_t){
+				.length = sizeof(key_retry_integrity_v2),
+				.base = key_retry_integrity_v2,
+			};
+			break;
+		default:
+			CLEANUP(ISC_R_NOTIMPLEMENTED);
+		}
+
+		CHECK(isc_crypto_aead_create(
+			ISC_CRYPTO_AEAD_ALGORITHM_AES128GCM, retry_key,
+			ISC_CRYPTO_AEAD_DIRECTION_SEAL, &aead));
+		retry_aead_ctx.native_handle = MOVE_OWNERSHIP(aead);
+	}
+
+	r = ngtcp2_conn_install_initial_key(
+		ngconn, &peer_aead_ctx, peer_iv, &peer_hp_ctx, &self_aead_ctx,
+		self_iv, &self_hp_ctx, isc_crypto_aes128gcm_nonce_length);
+	if (r != 0) {
+		CLEANUP(ISC_R_FAILURE);
+	}
+
+	if (!is_server && !after_retry) {
+		ngtcp2_conn_set_retry_aead(ngconn,
+					   &initial_aes128gcm_sha256_ctx.aead,
+					   &retry_aead_ctx);
+	}
 
 	return ISC_R_SUCCESS;
 
@@ -876,6 +935,10 @@ cleanup:
 		isc_crypto_quic_hp_protect_destroy(&hp);
 	}
 	if (aead != NULL) {
+		isc_crypto_aead_destroy(&aead);
+	}
+	if (retry_aead_ctx.native_handle != NULL) {
+		aead = retry_aead_ctx.native_handle;
 		isc_crypto_aead_destroy(&aead);
 	}
 	if (self_aead_ctx.native_handle != NULL) {
@@ -3009,7 +3072,13 @@ isc_quic_conn_push_packet(isc_quic_conn_t *conn, isc_constregion_t packet,
 		break;
 	case NGTCP2_ERR_RETRY:
 		/* TODO(aydin) address validation */
-		FALLTHROUGH;
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+		INSIST(ngtcp2_conn_is_server2(conn->inner));
+#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
+		INSIST(ngtcp2_conn_is_server(conn->inner));
+#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
+		result = ISC_R_CONNREFUSED;
+		break;
 	default:
 		ngtcp2_ccerr_set_liberr(&conn->ccerr, r, NULL, 0);
 		result = ISC_R_FAILURE;
