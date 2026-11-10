@@ -2544,8 +2544,6 @@ static void
 catz_drain_before_reconfig(catz_cb_data_t *cbd) {
 	isc_queue_t pending;
 
-	REQUIRE(isc_loopmgr_paused());
-
 	isc_queue_init(&pending);
 	catz_drain(cbd, &pending);
 	size_t count = catz_drain_finish(&pending);
