@@ -2388,13 +2388,9 @@ cleanup:
 }
 
 static void
-catz_addmodzone_finish(catz_chgzone_t *cz) {
+catz_addmodzone_load(catz_chgzone_t *cz) {
 	isc_result_t result;
 	dns_zone_t *zone = cz->zone, *current = NULL;
-
-	if (zone == NULL) {
-		goto cleanup;
-	}
 
 	/* A later operation may have deleted or replaced this zone. */
 	result = dns_view_findzone(cz->view, dns_zone_getorigin(zone),
@@ -2424,14 +2420,12 @@ catz_addmodzone_finish(catz_chgzone_t *cz) {
 
 		/* Remove the zone from the zone table */
 		dns_view_delzone(cz->view, zone);
-		goto cleanup;
 	}
 
 cleanup:
 	if (current != NULL) {
 		dns_zone_detach(&current);
 	}
-	catz_chgzone_destroy(cz);
 }
 
 static void
@@ -2538,7 +2532,10 @@ catz_drain_finish(isc_queue_t *pending) {
 	size_t count = 0;
 
 	isc_queue_for_each_entry_safe(pending, cz, next, node) {
-		catz_addmodzone_finish(cz);
+		if (cz->zone != NULL) {
+			catz_addmodzone_load(cz);
+		}
+		catz_chgzone_destroy(cz);
 		count++;
 	}
 	isc_queue_destroy(pending);
