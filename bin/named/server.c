@@ -327,7 +327,6 @@ typedef struct catz_chgzone {
 	dns_catz_zone_t *origin;
 	dns_zone_t *zone;
 	dns_view_t *view;
-	catz_cb_data_t *cbd;
 	catz_type_t type;
 	isc_queue_node_t node;
 } catz_chgzone_t;
@@ -2206,7 +2205,7 @@ catz_chgzone_destroy(catz_chgzone_t *cz) {
 }
 
 static dns_zone_t *
-catz_addmodzone_configure(catz_chgzone_t *cz) {
+catz_addmodzone_configure(named_server_t *server, catz_chgzone_t *cz) {
 	isc_result_t result;
 	dns_fwdpolicy_t fwdpolicy = dns_fwdpolicy_none;
 	dns_name_t *name = NULL;
@@ -2351,11 +2350,10 @@ catz_addmodzone_configure(catz_chgzone_t *cz) {
 
 	/* Mark view unfrozen so that zone can be added */
 	dns_view_thaw(view);
-	result = configure_zone(
-		cz->cbd->server->effectiveconfig, zoneobj,
-		view->newzone.vconfig, view, &cz->cbd->server->viewlist,
-		&cz->cbd->server->kasplist, cz->cbd->server->aclctx, true,
-		false, true, cz->type == CATZ_MODZONE, NULL);
+	result = configure_zone(server->effectiveconfig, zoneobj,
+				view->newzone.vconfig, view, &server->viewlist,
+				&server->kasplist, server->aclctx, true, false,
+				true, cz->type == CATZ_MODZONE, NULL);
 	dns_view_freeze(view);
 
 	if (result != ISC_R_SUCCESS) {
@@ -2515,7 +2513,7 @@ catz_drain(catz_cb_data_t *cbd, isc_queue_t *pending) {
 		switch (cz->type) {
 		case CATZ_ADDZONE:
 		case CATZ_MODZONE:
-			cz->zone = catz_addmodzone_configure(cz);
+			cz->zone = catz_addmodzone_configure(cbd->server, cz);
 			break;
 		case CATZ_DELZONE:
 			catz_delzone_cb(cz);
@@ -2593,7 +2591,6 @@ catz_run(dns_catz_entry_t *entry, dns_catz_zone_t *origin, dns_view_t *view,
 
 	cz = isc_mem_get(view->mctx, sizeof(*cz));
 	*cz = (catz_chgzone_t){
-		.cbd = cbd,
 		.type = type,
 	};
 	isc_queue_node_init(&cz->node);
