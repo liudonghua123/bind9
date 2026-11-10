@@ -2370,7 +2370,7 @@ catz_addmodzone_configure(named_server_t *server, catz_chgzone_t *cz) {
 	/* Later operations in this batch must see the catalog ownership. */
 	dns_zone_setadded(zone, true);
 	dns_zone_set_parentcatz(zone, cz->origin);
-	dns_zone_attach(zone, &configured);
+	configured = MOVE_OWNERSHIP(zone);
 
 cleanup:
 	if (confbuf != NULL) {
