@@ -103,3 +103,50 @@ test(
     timeout: 300,
     workdir: meson.current_build_dir(),
 )
+
+base64_proto_c = custom_target(
+    'base64-protobuf-c',
+    input: 'base64.proto',
+    output: ['base64.pb-c.c', 'base64.pb-c.h'],
+    command: [
+        hypothesis_protoc_c,
+        '--proto_path=@CURRENT_SOURCE_DIR@',
+        '--c_out=@OUTDIR@',
+        '@INPUT@',
+    ],
+)
+base64_proto_py = custom_target(
+    'base64-protobuf-python',
+    input: 'base64.proto',
+    output: 'base64_pb2.py',
+    command: [
+        hypothesis_protoc,
+        '--proto_path=@CURRENT_SOURCE_DIR@',
+        '--python_out=@OUTDIR@',
+        '@INPUT@',
+    ],
+)
+base64_server = executable(
+    'base64_server',
+    'base64_server.c',
+    base64_proto_c,
+    default_sanitize_options,
+    include_directories: test_inc,
+    dependencies: [libisc_dep, hypothesis_proto_dep],
+    build_by_default: false,
+    install: false,
+)
+base64_env = environment(test_env_vars)
+base64_env.set('BASE64_SERVER', base64_server.full_path())
+base64_env.set('PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION', 'python')
+base64_env.prepend('PYTHONPATH', meson.current_build_dir())
+test(
+    'base64-hypothesis',
+    python,
+    args: files('base64_decode.py'),
+    depends: [base64_server, base64_proto_py],
+    env: base64_env,
+    suite: ['hypothesis'],
+    timeout: 300,
+    workdir: meson.current_build_dir(),
+)
