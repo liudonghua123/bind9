@@ -1537,8 +1537,9 @@ unit:gcc:tarball:
 #     image for one architecture and push it to the preview registry,
 #   - "container-image:publish-preview" combines these images into an image
 #     index in the preview registry,
-#   - "container-image:publish-private" copies the image index of a release
-#     from the preview registry to the release registry.
+#   - "container-image:publish-private" and "container-image:publish" copy
+#     the image index of a release from the preview registry to the release
+#     and public registries.
 #
 # The preview registry is set with CI variables: CONTAINER_PREVIEW_REPO_URL
 # is the image repository without a tag (e.g.
@@ -2256,6 +2257,46 @@ publish-cleanup:
       artifacts: false
   tags:
     - smalljob
+
+# Job making the container image of an open source release public: the
+# image index of the release is copied, unchanged, from the preview registry
+# to two public container registries.
+#
+# The destinations are set with CI variables, in the same form as for the
+# "container-image:publish-private" job: CONTAINER_PUBLIC_REPO_URL,
+# CONTAINER_PUBLIC_REPO_USER and CONTAINER_PUBLIC_REPO_API_KEY for the first
+# one, CONTAINER_PUBLIC_MIRROR_REPO_URL, CONTAINER_PUBLIC_MIRROR_REPO_USER and
+# CONTAINER_PUBLIC_MIRROR_REPO_API_KEY for the second.
+
+container-image:publish:
+  <<: *linux_amd64
+  <<: *container_image_skopeo_job
+  <<: *manual_release_job
+  script:
+    - |
+      for VARIABLE in CONTAINER_PREVIEW_REPO_URL CONTAINER_PREVIEW_REPO_USER CONTAINER_PREVIEW_REPO_API_KEY CONTAINER_PUBLIC_REPO_URL CONTAINER_PUBLIC_REPO_USER CONTAINER_PUBLIC_REPO_API_KEY CONTAINER_PUBLIC_MIRROR_REPO_URL CONTAINER_PUBLIC_MIRROR_REPO_USER CONTAINER_PUBLIC_MIRROR_REPO_API_KEY; do
+        if [ -z "$(printenv "${VARIABLE}")" ]; then echo "${VARIABLE} CI variable is required"; exit 1; fi
+      done
+    - printf '%s' "${CONTAINER_PREVIEW_REPO_API_KEY}" | skopeo login --username "${CONTAINER_PREVIEW_REPO_USER}" --password-stdin "${CONTAINER_PREVIEW_REPO_URL}"
+    - printf '%s' "${CONTAINER_PUBLIC_REPO_API_KEY}" | skopeo login --username "${CONTAINER_PUBLIC_REPO_USER}" --password-stdin "${CONTAINER_PUBLIC_REPO_URL}"
+    - printf '%s' "${CONTAINER_PUBLIC_MIRROR_REPO_API_KEY}" | skopeo login --username "${CONTAINER_PUBLIC_MIRROR_REPO_USER}" --password-stdin "${CONTAINER_PUBLIC_MIRROR_REPO_URL}"
+    - VERSION="${CI_COMMIT_TAG#v}"
+    - SERIES="${VERSION%.*}"
+    - SOURCE="docker://${CONTAINER_PREVIEW_REPO_URL}@$(cat container-image-digest.txt)"
+    - |
+      for TAG in "${VERSION}" "${SERIES}"; do
+        skopeo copy --all "${SOURCE}" "docker://${CONTAINER_PUBLIC_REPO_URL}:${TAG}"
+        skopeo copy --all "${SOURCE}" "docker://${CONTAINER_PUBLIC_MIRROR_REPO_URL}:${TAG}"
+      done
+  needs:
+    - job: container-image:publish-preview
+      artifacts: true
+    - job: container-image:publish-private
+      artifacts: false
+    - job: publish
+      artifacts: false
+  rules:
+    - *rule_tag_open_source
 
 # Job assigning issues and merge requests to version milestones
 
