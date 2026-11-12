@@ -1536,7 +1536,9 @@ unit:gcc:tarball:
 #   - "container-image:<architecture>" jobs each build and smoke-test the
 #     image for one architecture and push it to the preview registry,
 #   - "container-image:publish-preview" combines these images into an image
-#     index in the preview registry.
+#     index in the preview registry,
+#   - "container-image:publish-private" copies the image index of a release
+#     from the preview registry to the release registry.
 #
 # The preview registry is set with CI variables: CONTAINER_PREVIEW_REPO_URL
 # is the image repository without a tag (e.g.
@@ -1576,6 +1578,12 @@ trigger-container-build:
     # runtimes nor /dev/fuse.
     BUILDAH_ISOLATION: chroot
     STORAGE_DRIVER: vfs
+
+.container-image-skopeo-job: &container_image_skopeo_job
+  image: quay.io/skopeo/stable:latest
+  variables:
+    # Copying between registries needs no BIND 9 source.
+    GIT_STRATEGY: none
 
 # Set IMAGE to the name of the image index in the preview registry, without
 # the transport prefix.  VERSION has to be set.
@@ -2121,6 +2129,53 @@ staging:
   needs:
     - job: sign
       artifacts: true
+  rules:
+    - *rule_tag
+
+# Job copying the image index of a release from the preview registry to a
+# private release registry.  Tag pipelines also run for security releases
+# that are still under embargo, so the destination must not be public;
+# making the image public is a separate step.
+#
+# The destination is set with CI variables: CONTAINER_RELEASE_REPO_URL is the
+# image repository without a tag (e.g. "registry.example.com/group/bind9"),
+# CONTAINER_RELEASE_REPO_USER and CONTAINER_RELEASE_REPO_API_KEY are the
+# credentials for it.  Images of the subscription edition (version
+# containing "-S") are pushed to CONTAINER_RELEASE_SUB_REPO_URL instead and
+# never to CONTAINER_RELEASE_REPO_URL.
+
+container-image:publish-private:
+  <<: *linux_amd64
+  <<: *container_image_skopeo_job
+  <<: *manual_release_job
+  script:
+    - VERSION="${CI_COMMIT_TAG#v}"
+    - case "${VERSION}" in *-S*) SOURCE_VARIABLE=CONTAINER_PREVIEW_SUB_REPO_URL; REPO_VARIABLE=CONTAINER_RELEASE_SUB_REPO_URL ;; *) SOURCE_VARIABLE=CONTAINER_PREVIEW_REPO_URL; REPO_VARIABLE=CONTAINER_RELEASE_REPO_URL ;; esac
+    - |
+      for VARIABLE in "${SOURCE_VARIABLE}" CONTAINER_PREVIEW_REPO_USER CONTAINER_PREVIEW_REPO_API_KEY "${REPO_VARIABLE}" CONTAINER_RELEASE_REPO_USER CONTAINER_RELEASE_REPO_API_KEY; do
+        if [ -z "$(printenv "${VARIABLE}")" ]; then echo "${VARIABLE} CI variable is required"; exit 1; fi
+      done
+    - SOURCE_REPO="$(printenv "${SOURCE_VARIABLE}")"
+    - IMAGE="$(printenv "${REPO_VARIABLE}")"
+    - printf '%s' "${CONTAINER_PREVIEW_REPO_API_KEY}" | skopeo login --username "${CONTAINER_PREVIEW_REPO_USER}" --password-stdin "${SOURCE_REPO}"
+    - printf '%s' "${CONTAINER_RELEASE_REPO_API_KEY}" | skopeo login --username "${CONTAINER_RELEASE_REPO_USER}" --password-stdin "${IMAGE}"
+    # Copy the image index by the digest exported by the job which created
+    # it, so that the release is the image built by this pipeline even if
+    # the tag in the preview registry has been overwritten since.
+    - DIGEST="$(cat container-image-digest.txt)"
+    # Publish the image under its full version (e.g. 9.20.23) and under its
+    # release series (9.20), which always points at the latest release.
+    - SERIES="${VERSION%.*}"
+    - |
+      for TAG in "${VERSION}" "${SERIES}"; do
+        skopeo copy --all "docker://${SOURCE_REPO}@${DIGEST}" "docker://${IMAGE}:${TAG}"
+        echo "${IMAGE}:${TAG}@${DIGEST}"
+      done
+  needs:
+    - job: container-image:publish-preview
+      artifacts: true
+    - job: staging
+      artifacts: false
   rules:
     - *rule_tag
 
