@@ -292,15 +292,33 @@ dns_zone_loadandthaw(dns_zone_t *zone);
  *\li	Any result value from dns_db_load().
  */
 
+/*
+ * Options for dns_zone_asyncload().
+ */
+#define DNS_ZONELOAD_NEWONLY 0x00000001U /*%< Skip zones already loaded */
+#define DNS_ZONELOAD_ASYNC   0x00000002U /*%< Load a new zone asynchronously */
+
 isc_result_t
-dns_zone_asyncload(dns_zone_t *zone, bool newonly, dns_zt_callback_t done,
-		   void *arg);
+dns_zone_asyncload(dns_zone_t *zone, unsigned int options,
+		   dns_loaddonefunc_t done, void *arg);
 /*%<
  * Cause the database to be loaded from its backing store asynchronously.
  * Other zone maintenance functions are suspended until this is complete.
- * When finished, 'done' is called to inform the caller, with 'arg' as
- * its argument. (Normally, 'arg' is expected to point to the zone table
- * but is left undefined for testing purposes.)
+ * 'done' is called to inform the caller, with 'arg' as its first
+ * argument and a result as its second: with #DNS_ZONELOAD_ASYNC once
+ * the load has finished, with the load result; otherwise as soon as
+ * the load has been dispatched, with #DNS_R_CONTINUE while a reload
+ * is still in progress.
+ *
+ * With #DNS_ZONELOAD_NEWONLY, a zone that has already been loaded is
+ * left alone.
+ *
+ * A zone that already has a database is reloaded asynchronously and
+ * the reload can be canceled with dns_zone_cancelload().  By default
+ * a zone that has never been loaded is loaded synchronously on its
+ * loop, which keeps at most one master file open per loop when many
+ * zones are loaded at once; with #DNS_ZONELOAD_ASYNC it is loaded
+ * asynchronously too, so that the load can be canceled.
  *
  * Require:
  *\li	'zone' to be a valid zone.
@@ -309,6 +327,18 @@ dns_zone_asyncload(dns_zone_t *zone, bool newonly, dns_zt_callback_t done,
  *\li	#ISC_R_ALREADYRUNNING
  *\li	#ISC_R_SUCCESS
  *\li	#ISC_R_FAILURE
+ */
+
+void
+dns_zone_cancelload(dns_zone_t *zone);
+/*%<
+ * Cancel an asynchronous zone load that is in progress, or that
+ * dns_zone_asyncload() has scheduled but not started yet; its
+ * callback is then called with #ISC_R_CANCELED.  Does nothing if
+ * no load is in progress or scheduled.
+ *
+ * Require:
+ *\li	'zone' to be a valid zone.
  */
 
 bool
@@ -383,11 +413,18 @@ dns_zone_flush(dns_zone_t *zone);
  */
 
 isc_result_t
-dns_zone_dumptostream(dns_zone_t *zone, FILE *fd, dns_masterformat_t format,
-		      const dns_master_style_t *style,
-		      const uint32_t		rawversion);
+dns_zone_dumptostreamasync(dns_zone_t *zone, FILE *fd,
+			   dns_masterformat_t	     format,
+			   const dns_master_style_t *style,
+			   const uint32_t rawversion, dns_dumpdonefunc_t done,
+			   void *done_arg, dns_dumpctx_t **dctxp);
 /*%<
- *    Write the zone to stream 'fd' in the specified 'format'.
+ *    Start an asynchronous dump of the zone to stream 'fd' in the
+ *    specified 'format'.  The dump runs on the zone's loop and 'done'
+ *    is called with 'done_arg' and the dump result when it has
+ *    finished.  '*dctxp' is attached to the dump context, which can
+ *    be used to cancel the dump with dns_dumpctx_cancel(); the
+ *    caller must detach it with dns_dumpctx_detach() when done.
  *
  *    If 'format' is dns_masterformat_text (RFC1035), 'style'
  *    specifies the file style (e.g., &dns_master_style_default),
@@ -399,8 +436,10 @@ dns_zone_dumptostream(dns_zone_t *zone, FILE *fd, dns_masterformat_t format,
  *    version 1 was introduced in BIND 9.9.
  *
  * Require:
- *\li	'zone' to be a valid zone.
+ *\li	'zone' to be a valid zone managed by a zone manager.
  *\li	'fd' to be a stream open for writing.
+ *\li	'done' to be non NULL.
+ *\li	'dctxp' to be non NULL && '*dctxp' to be NULL.
  */
 
 void

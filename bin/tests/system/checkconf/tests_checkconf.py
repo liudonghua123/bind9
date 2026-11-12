@@ -76,3 +76,16 @@ def test_checkconf_dnstap_bad(conf):
 @pytest.mark.parametrize("conf", dnstap_confs("dnstap-good-*.conf"))
 def test_checkconf_dnstap_good(conf):
     isctest.run.cmd([os.environ["CHECKCONF"], conf])
+
+
+# A zone that fails to configure must not stop the remaining zones
+# from being loaded and checked with -z.
+def test_checkconf_z_loads_after_configure_failure():
+    cmd = isctest.run.cmd(
+        [os.environ["CHECKCONF"], "-z", "hint-nofile-primary.conf"],
+        raise_on_exception=False,
+    )
+
+    assert "could not configure root hints from 'nonexistent.db'" in cmd.out
+    assert "zone shared.example/IN: loaded serial 0" in cmd.out
+    assert cmd.proc.returncode != 0

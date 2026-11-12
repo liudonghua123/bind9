@@ -2045,6 +2045,15 @@ load_text(dns_loadctx_t *lctx) {
 	}
 
 	/*
+	 * Honor a cancellation requested while the loader was waiting
+	 * for the input that turned out to be its end.
+	 */
+	if (atomic_load_acquire(&lctx->canceled)) {
+		result = ISC_R_CANCELED;
+		goto log_and_cleanup;
+	}
+
+	/*
 	 * Commit what has not yet been committed.
 	 */
 	result = commit(callbacks, lctx, &current_list, ictx->current, source,
@@ -2328,6 +2337,11 @@ load_raw(dns_loadctx_t *lctx) {
 		size_t minlen, readlen;
 		bool sequential_read = false;
 
+		if (atomic_load_acquire(&lctx->canceled)) {
+			result = ISC_R_CANCELED;
+			goto cleanup;
+		}
+
 		/* Read the data length */
 		isc_buffer_clear(&target);
 		INSIST(isc_buffer_availablelength(&target) >= sizeof(totallen));
@@ -2518,6 +2532,15 @@ load_raw(dns_loadctx_t *lctx) {
 		}
 	}
 
+	/*
+	 * Honor a cancellation requested while the loader was waiting
+	 * for the input that turned out to be its end.
+	 */
+	if (atomic_load_acquire(&lctx->canceled)) {
+		result = ISC_R_CANCELED;
+		goto cleanup;
+	}
+
 	if (result == ISC_R_SUCCESS && lctx->result != ISC_R_SUCCESS) {
 		result = lctx->result;
 	}
@@ -2652,7 +2675,8 @@ dns_master_loadfileasync(const char *master_file, dns_name_t *top,
 isc_result_t
 dns_master_loadstream(FILE *stream, dns_name_t *top, dns_name_t *origin,
 		      dns_rdataclass_t zclass, unsigned int options,
-		      dns_rdatacallbacks_t *callbacks, isc_mem_t *mctx) {
+		      dns_rdatacallbacks_t *callbacks, isc_mem_t *mctx,
+		      uint32_t maxttl) {
 	isc_result_t result;
 	dns_loadctx_t *lctx = NULL;
 
@@ -2660,6 +2684,7 @@ dns_master_loadstream(FILE *stream, dns_name_t *top, dns_name_t *origin,
 
 	loadctx_create(dns_masterformat_text, mctx, options, 0, top, zclass,
 		       origin, callbacks, NULL, NULL, NULL, NULL, NULL, &lctx);
+	lctx->maxttl = maxttl;
 
 	isc_lex_openstream(lctx->lex, stream);
 
@@ -2668,6 +2693,37 @@ dns_master_loadstream(FILE *stream, dns_name_t *top, dns_name_t *origin,
 
 	dns_loadctx_detach(&lctx);
 	return result;
+}
+
+isc_result_t
+dns_master_loadstreamasync(FILE *stream, dns_name_t *top, dns_name_t *origin,
+			   dns_rdataclass_t zclass, unsigned int options,
+			   dns_rdatacallbacks_t *callbacks, isc_loop_t *loop,
+			   dns_loaddonefunc_t done, void *done_arg,
+			   dns_loadctx_t **lctxp, isc_mem_t *mctx,
+			   uint32_t maxttl) {
+	dns_loadctx_t *lctx = NULL;
+
+	REQUIRE(stream != NULL);
+	REQUIRE(loop != NULL);
+	REQUIRE(done != NULL);
+
+	loadctx_create(dns_masterformat_text, mctx, options, 0, top, zclass,
+		       origin, callbacks, done, done_arg, NULL, NULL, NULL,
+		       &lctx);
+	lctx->maxttl = maxttl;
+
+	isc_lex_openstream(lctx->lex, stream);
+
+	dns_loadctx_ref(lctx);
+	isc_loop_attach(loop, &lctx->loop);
+
+	/* Publish *lctxp before the load can start (see master_load). */
+	*lctxp = lctx;
+
+	isc_async_run(loop, master_load_start, lctx);
+
+	return ISC_R_SUCCESS;
 }
 
 isc_result_t

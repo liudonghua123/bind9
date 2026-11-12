@@ -163,6 +163,7 @@ typedef enum {
 	DNS_ZONEFLG_THAW = 1U << 24,
 	DNS_ZONEFLG_LOADPENDING = 1U << 25, /*%< Loading scheduled */
 	DNS_ZONEFLG_NODELAY = 1U << 26,
+	DNS_ZONEFLG_LOADCANCELED = 1U << 27, /*%< Scheduled load canceled */
 	DNS_ZONEFLG_NEEDSTARTUPNOTIFY = 1U << 28, /*%< need to send out
 						   * notify due to the zone
 						   * just being loaded for
@@ -534,6 +535,7 @@ struct dns_zone {
 	ISC_LIST(dns_checkds_t) checkds_requests;
 	dns_request_t *request;
 	dns_loadctx_t *loadctx;
+	struct dns_asyncload *asyncload;
 	dns_dumpctx_t *dumpctx;
 	uint32_t minxfrratebytesin;
 	uint32_t minxfrratesecondsin;

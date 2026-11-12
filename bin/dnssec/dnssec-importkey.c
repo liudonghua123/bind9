@@ -83,7 +83,7 @@ db_load_from_stream(dns_db_t *db, FILE *fp) {
 	}
 
 	result = dns_master_loadstream(fp, name, name, rdclass, 0, &callbacks,
-				       isc_g_mctx);
+				       isc_g_mctx, 0);
 	if (result != ISC_R_SUCCESS) {
 		fatal("can't load from input: %s", isc_result_totext(result));
 	}

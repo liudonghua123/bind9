@@ -1673,6 +1673,18 @@ dumptostream(dns_dumpctx_t *dctx) {
 		dns_rdatasetiter_t *rdsiter = NULL;
 		dns_dbnode_t *node = NULL;
 
+		/*
+		 * Only a stream dump can be interrupted; a file dump
+		 * that has started always runs to completion, so that
+		 * the zone file is still written when the zone is shut
+		 * down or unloaded.
+		 */
+		if (dctx->file == NULL && atomic_load_acquire(&dctx->canceled))
+		{
+			result = ISC_R_CANCELED;
+			goto cleanup;
+		}
+
 		result = dns_dbiterator_current(dctx->dbiter, &node, name);
 		if (result != ISC_R_SUCCESS && result != DNS_R_NEWORIGIN) {
 			break;
@@ -1721,7 +1733,9 @@ cleanup:
 isc_result_t
 dns_master_dumptostreamasync(isc_mem_t *mctx, dns_db_t *db,
 			     dns_dbversion_t *version,
-			     const dns_master_style_t *style, FILE *f,
+			     const dns_master_style_t *style,
+			     dns_masterformat_t format,
+			     dns_masterrawheader_t *header, FILE *f,
 			     isc_loop_t *loop, dns_dumpdonefunc_t done,
 			     void *done_arg, dns_dumpctx_t **dctxp) {
 	dns_dumpctx_t *dctx = NULL;
@@ -1730,8 +1744,8 @@ dns_master_dumptostreamasync(isc_mem_t *mctx, dns_db_t *db,
 	REQUIRE(f != NULL);
 	REQUIRE(done != NULL);
 
-	RETERR(dumpctx_create(mctx, db, version, style, f, &dctx,
-			      dns_masterformat_text, NULL));
+	RETERR(dumpctx_create(mctx, db, version, style, f, &dctx, format,
+			      header));
 	dctx->done = done;
 	dctx->done_arg = done_arg;
 
