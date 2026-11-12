@@ -7,20 +7,12 @@ ENV LC_ALL=C.UTF-8
 ARG UID=53
 ARG GID=53
 
-ARG BIND9_VERSION=9.21.27
-ARG BIND9_CHECKSUM=a579fee35da9042b656edcc41580f822c08604d9a5710cec958e8490d7eba306
+# Version of the BIND 9 source tarball to build; the tarball itself,
+# bind-${BIND9_VERSION}.tar.xz, is expected in the build context.
+ARG BIND9_VERSION
 
 RUN apk --no-cache update
 RUN apk --no-cache upgrade
-
-# Fetch the source tarball.  BIND 9 CI overrides this stage with a directory
-# containing a tarball built from the current source tree ("docker build
-# --build-context tarball=<directory>"), so that this Dockerfile is tested
-# before a release is tagged.
-FROM base AS tarball
-
-ADD https://downloads.isc.org/isc/bind9/${BIND9_VERSION}/bind-${BIND9_VERSION}.tar.xz /
-RUN echo "${BIND9_CHECKSUM}  /bind-${BIND9_VERSION}.tar.xz" | sha256sum -c -
 
 # Build BIND 9
 FROM base AS builder
@@ -65,7 +57,7 @@ RUN apk --no-cache add \
         userspace-rcu \
         userspace-rcu-dev
 
-COPY --from=tarball /bind-${BIND9_VERSION}.tar.xz /usr/src/
+COPY bind-${BIND9_VERSION}.tar.xz /usr/src/
 RUN cd /usr/src && \
     tar -xJf bind-${BIND9_VERSION}.tar.xz && \
     cd /usr/src/bind-${BIND9_VERSION} && \
