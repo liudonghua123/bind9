@@ -1527,46 +1527,105 @@ unit:gcc:tarball:
     - job: gcc:tarball
       artifacts: true
 
-# Job checking that the Dockerfile used for the official BIND 9 container
-# images still works.
+# Jobs building the BIND 9 container image from containers/Containerfile and
+# the "tarball-create" artifact.  Images are kept in container registries
+# only, never as job artifacts:
+#
+#   - "trigger-container-build" is a gate which has to be started by hand; it
+#     only exists in pipelines where the image is not built automatically,
+#   - "container-image:<architecture>" jobs each build and smoke-test the
+#     image for one architecture and push it to the preview registry.
+#
+# The preview registry is set with CI variables: CONTAINER_PREVIEW_REPO_URL
+# is the image repository without a tag (e.g.
+# "registry.example.com/group/bind9"), CONTAINER_PREVIEW_REPO_USER and
+# CONTAINER_PREVIEW_REPO_API_KEY are the credentials for it.  Images of the
+# subscription edition (version containing "-S") are pushed to
+# CONTAINER_PREVIEW_SUB_REPO_URL instead and never to
+# CONTAINER_PREVIEW_REPO_URL.  Tag pipelines also run for security releases
+# that are still under embargo, so neither repository may be public.
+#
+# The image is tagged with the version of the source tree, the short commit
+# ID and the architecture, e.g. "9.21.29-dev-1a2b3c4d-amd64".
 
-docker-image:
+trigger-container-build:
+  <<: *linux_amd64
   stage: build
-  image: public.ecr.aws/docker/library/docker:latest
-  services:
-    - name: public.ecr.aws/docker/library/docker:dind
-      alias: docker
   variables:
-    # This job needs no BIND 9 source, only the tarball-create artifact.
     GIT_STRATEGY: none
-    # Talk to the dind service over plain TCP rather than TLS.
-    DOCKER_TLS_CERTDIR: ""
   script:
-    - VERSION="$(basename build/meson-dist/bind-*.tar.xz .tar.xz)"
-    - VERSION="${VERSION#bind-}"
-    # Build the image from the bind9-docker branch matching this source tree,
-    # replacing the release tarball it normally downloads with the one built
-    # from this source tree.
-    - docker build
-      --build-arg "BIND9_VERSION=${VERSION}"
-      --build-context "tarball=build/meson-dist"
-      --tag "bind9:${VERSION}"
-      "https://gitlab.isc.org/isc-projects/bind9-docker.git#v${VERSION%.*}"
-    - docker run --rm "bind9:${VERSION}" -V
-  needs:
-    - job: tarball-create
-      artifacts: true
-  tags:
-    - docker
-    - linux
-    - amd64
-    - runner-manager
+    - echo "Building the container image"
+  needs: []
   rules:
+    - if: '$CI_COMMIT_TAG != null'
+      when: never
     - *rule_mr_manual
-    - if: '$CI_PIPELINE_SOURCE == "schedule" && $REBASE_ONLY != "1"'
     - if: '$CI_PIPELINE_SOURCE =~ /^(api|pipeline|trigger|web)$/ && $REBASE_ONLY != "1"'
       when: manual
       allow_failure: true
+
+.container-image-buildah-job: &container_image_buildah_job
+  image: quay.io/buildah/stable:latest
+  variables:
+    # Build without a daemon and without a privileged runner: "chroot"
+    # isolation and the "vfs" storage driver need neither nested container
+    # runtimes nor /dev/fuse.
+    BUILDAH_ISOLATION: chroot
+    STORAGE_DRIVER: vfs
+
+# Set IMAGE to the name of the image in the preview registry, without the
+# architecture suffix and the transport prefix.  VERSION has to be set.
+# Also log in to the registry, so that no command needs the credentials on
+# its command line; they are stored for this repository only, as the same
+# registry may host other repositories with different credentials.
+.container-image-preview: &container_image_preview
+  - case "${VERSION}" in *-S*) REPO_VARIABLE=CONTAINER_PREVIEW_SUB_REPO_URL; REPO_URL="${CONTAINER_PREVIEW_SUB_REPO_URL}" ;; *) REPO_VARIABLE=CONTAINER_PREVIEW_REPO_URL; REPO_URL="${CONTAINER_PREVIEW_REPO_URL}" ;; esac
+  - if [ -z "${REPO_URL}" ] || [ -z "${CONTAINER_PREVIEW_REPO_USER}" ] || [ -z "${CONTAINER_PREVIEW_REPO_API_KEY}" ]; then echo "${REPO_VARIABLE}, CONTAINER_PREVIEW_REPO_USER and CONTAINER_PREVIEW_REPO_API_KEY CI variables are required"; exit 1; fi
+  - IMAGE="${REPO_URL}:${VERSION}-${CI_COMMIT_SHORT_SHA}"
+  - printf '%s' "${CONTAINER_PREVIEW_REPO_API_KEY}" | buildah login --username "${CONTAINER_PREVIEW_REPO_USER}" --password-stdin "${REPO_URL}"
+
+# The image is built for the architecture of the runner the job runs on,
+# which has to match the last component of the job name.  To add an
+# architecture, add a job using this template with the runner tags for it.
+.container-image-build-job: &container_image_build_job
+  <<: *container_image_buildah_job
+  stage: build
+  script:
+    - VERSION="$(basename build/meson-dist/bind-*.tar.xz .tar.xz)"
+    - VERSION="${VERSION#bind-}"
+    - ARCH="${CI_JOB_NAME##*:}"
+    - mv build/meson-dist/bind-*.tar.xz containers/
+    - buildah build
+      --build-arg "BIND9_VERSION=${VERSION}"
+      --file containers/Containerfile
+      --tag "bind9:${VERSION}-${ARCH}"
+      containers/
+    - CONTAINER="$(buildah from "bind9:${VERSION}-${ARCH}")"
+    - buildah run "${CONTAINER}" -- named -V
+    # Scheduled pipelines only check that the image can be built.
+    - if [ "${CI_PIPELINE_SOURCE}" = "schedule" ]; then exit 0; fi
+    - *container_image_preview
+    # The digest identifies the pushed image regardless of what happens to
+    # its tag later, so export it for the jobs using the image.
+    - buildah push --digestfile "container-image-digest-${ARCH}.txt" "bind9:${VERSION}-${ARCH}" "docker://${IMAGE}-${ARCH}"
+    - echo "${REPO_URL}@$(cat "container-image-digest-${ARCH}.txt")"
+  needs:
+    - job: trigger-container-build
+      artifacts: false
+      optional: true
+    - job: tarball-create
+      artifacts: true
+  rules:
+    - *rule_tag
+    - *rule_source_all
+  artifacts:
+    paths:
+      - container-image-digest-*.txt
+    expire_in: 1 week
+
+container-image:amd64:
+  <<: *linux_amd64
+  <<: *container_image_build_job
 
 # Jobs for debug GCC builds on openSUSE Tumbleweed (amd64)
 
