@@ -1534,7 +1534,9 @@ unit:gcc:tarball:
 #   - "trigger-container-build" is a gate which has to be started by hand; it
 #     only exists in pipelines where the image is not built automatically,
 #   - "container-image:<architecture>" jobs each build and smoke-test the
-#     image for one architecture and push it to the preview registry.
+#     image for one architecture and push it to the preview registry,
+#   - "container-image:publish-preview" combines these images into an image
+#     index in the preview registry.
 #
 # The preview registry is set with CI variables: CONTAINER_PREVIEW_REPO_URL
 # is the image repository without a tag (e.g.
@@ -1545,8 +1547,10 @@ unit:gcc:tarball:
 # CONTAINER_PREVIEW_REPO_URL.  Tag pipelines also run for security releases
 # that are still under embargo, so neither repository may be public.
 #
-# The image is tagged with the version of the source tree, the short commit
-# ID and the architecture, e.g. "9.21.29-dev-1a2b3c4d-amd64".
+# The image index is tagged with the version of the source tree and the
+# short commit ID, e.g. "9.21.29-dev-1a2b3c4d"; the image for a single
+# architecture has the architecture appended, e.g.
+# "9.21.29-dev-1a2b3c4d-amd64".
 
 trigger-container-build:
   <<: *linux_amd64
@@ -1573,8 +1577,8 @@ trigger-container-build:
     BUILDAH_ISOLATION: chroot
     STORAGE_DRIVER: vfs
 
-# Set IMAGE to the name of the image in the preview registry, without the
-# architecture suffix and the transport prefix.  VERSION has to be set.
+# Set IMAGE to the name of the image index in the preview registry, without
+# the transport prefix.  VERSION has to be set.
 # Also log in to the registry, so that no command needs the credentials on
 # its command line; they are stored for this repository only, as the same
 # registry may host other repositories with different credentials.
@@ -1586,7 +1590,8 @@ trigger-container-build:
 
 # The image is built for the architecture of the runner the job runs on,
 # which has to match the last component of the job name.  To add an
-# architecture, add a job using this template with the runner tags for it.
+# architecture, add a job using this template with the runner tags for it
+# and add it to the "needs" of the "container-image:publish-preview" job.
 .container-image-build-job: &container_image_build_job
   <<: *container_image_buildah_job
   stage: build
@@ -1626,6 +1631,42 @@ trigger-container-build:
 container-image:amd64:
   <<: *linux_amd64
   <<: *container_image_build_job
+
+# Job combining the images pushed by the "container-image:<architecture>"
+# jobs into an image index in the preview registry, referring to them by
+# the digests these jobs export.  Outside of releases this is how a test
+# image or a preview of an upcoming version is made available; for a
+# release, the index is what the release jobs copy to the release and public
+# registries; they find it by the digest this job exports.
+
+container-image:publish-preview:
+  <<: *linux_amd64
+  <<: *container_image_buildah_job
+  stage: packages
+  script:
+    - VERSION="$(basename build/meson-dist/bind-*.tar.xz .tar.xz)"
+    - VERSION="${VERSION#bind-}"
+    - *container_image_preview
+    - buildah manifest create "bind9:${VERSION}"
+    - |
+      for DIGEST_FILE in container-image-digest-*.txt; do
+        buildah manifest add "bind9:${VERSION}" "docker://${REPO_URL}@$(cat "${DIGEST_FILE}")"
+      done
+    - buildah manifest inspect "bind9:${VERSION}"
+    - buildah manifest push --all --digestfile container-image-digest.txt "bind9:${VERSION}" "docker://${IMAGE}"
+    - echo "${IMAGE}@$(cat container-image-digest.txt)"
+  needs:
+    - job: tarball-create
+      artifacts: true
+    - job: container-image:amd64
+      artifacts: true
+  rules:
+    - *rule_tag
+    - if: '$CI_PIPELINE_SOURCE =~ /^(api|merge_request_event|pipeline|trigger|web)$/ && $REBASE_ONLY != "1"'
+  artifacts:
+    paths:
+      - container-image-digest.txt
+    expire_in: "1 month"
 
 # Jobs for debug GCC builds on openSUSE Tumbleweed (amd64)
 
