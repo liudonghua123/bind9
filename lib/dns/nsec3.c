@@ -1740,7 +1740,7 @@ dns__nsec3_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 	int scope;
 	bool atparent;
 	bool first;
-	bool ns;
+	bool zonecut;
 	bool soa;
 	isc_buffer_t buffer;
 	isc_result_t answer = ISC_R_IGNORE;
@@ -1766,6 +1766,9 @@ dns__nsec3_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 	dns_rdataset_current(nsec3set, &rdata);
 
 	RETERR(dns_rdata_tostruct(&rdata, &nsec3));
+
+	zonecut = dns_nsec3_typepresent(&rdata, dns_rdatatype_ns) ||
+		  dns_nsec3_typepresent(&rdata, dns_rdatatype_deleg);
 
 	(*logit)(arg, ISC_LOG_DEBUG(3), "looking for relevant NSEC3");
 
@@ -1875,9 +1878,8 @@ dns__nsec3_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 			 * The hashes are the same.
 			 */
 			atparent = dns_rdatatype_atparent(type);
-			ns = dns_nsec3_typepresent(&rdata, dns_rdatatype_ns);
 			soa = dns_nsec3_typepresent(&rdata, dns_rdatatype_soa);
-			if (ns && !soa) {
+			if (zonecut && !soa) {
 				if (!atparent) {
 					/*
 					 * This NSEC3 record is from somewhere
@@ -1889,7 +1891,7 @@ dns__nsec3_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 						 "ignoring parent NSEC3");
 					return ISC_R_IGNORE;
 				}
-			} else if (atparent && ns && soa) {
+			} else if (atparent && zonecut && soa) {
 				/*
 				 * This NSEC3 record is from the child.
 				 * It can not be legitimately used here.
@@ -1915,8 +1917,7 @@ dns__nsec3_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 			return ISC_R_IGNORE;
 		}
 
-		if (order == 0 &&
-		    dns_nsec3_typepresent(&rdata, dns_rdatatype_ns) &&
+		if (order == 0 && zonecut &&
 		    !dns_nsec3_typepresent(&rdata, dns_rdatatype_soa))
 		{
 			/*
@@ -1942,7 +1943,7 @@ dns__nsec3_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 			    !dns_nsec3_typepresent(&rdata,
 						   dns_rdatatype_dname) &&
 			    (dns_nsec3_typepresent(&rdata, dns_rdatatype_soa) ||
-			     !dns_nsec3_typepresent(&rdata, dns_rdatatype_ns)))
+			     !zonecut))
 			{
 				dns_name_format(qname, namebuf,
 						sizeof(namebuf));
