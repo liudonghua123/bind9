@@ -90,7 +90,7 @@ struct controllistener {
 	named_controls_t *controls;
 	isc_mem_t *mctx;
 	isc_sockaddr_t address;
-	isc_nmsocket_t *sock;
+	isc_nm_stream_socket_t *sock;
 	dns_acl_t *acl;
 	bool shuttingdown;
 	isc_refcount_t references;
@@ -114,9 +114,10 @@ struct named_controls {
 };
 
 static isc_result_t
-control_newconn(isc_nmhandle_t *handle, isc_result_t result, void *arg);
+control_newconn(isc_nm_stream_handle_t *handle, isc_result_t result, void *arg);
 static void
-control_recvmessage(isc_nmhandle_t *handle, isc_result_t result, void *arg);
+control_recvmessage(isc_nm_stream_handle_t *handle, isc_result_t result,
+		    void *arg);
 static void
 conn_cleanup(controlconnection_t *conn);
 static void
@@ -218,8 +219,8 @@ shutdown_listener(controllistener_t *listener) {
 		      ISC_LOG_NOTICE, "stopping command channel on %s",
 		      socktext);
 
-	isc_nm_stoplistening(listener->sock);
-	isc_nmsocket_close(&listener->sock);
+	isc_nm_stream_stoplistening(listener->sock);
+	isc_nm_stream_socket_close(&listener->sock);
 	controllistener_detach(&listener);
 }
 
@@ -239,7 +240,8 @@ address_ok(isc_sockaddr_t *sockaddr, controllistener_t *listener) {
 }
 
 static void
-control_senddone(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
+control_senddone(isc_nm_stream_handle_t *handle, isc_result_t result,
+		 void *arg) {
 	controlconnection_t *conn = (controlconnection_t *)arg;
 
 	if (conn->shuttingdown) {
@@ -258,7 +260,7 @@ control_senddone(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
 
 	if (result != ISC_R_SHUTTINGDOWN) {
 		char socktext[ISC_SOCKADDR_FORMATSIZE];
-		isc_sockaddr_t peeraddr = isc_nmhandle_peeraddr(handle);
+		isc_sockaddr_t peeraddr = isc_nm_stream_handle_peeraddr(handle);
 
 		isc_sockaddr_format(&peeraddr, socktext, sizeof(socktext));
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL,
@@ -277,7 +279,7 @@ control_senddone(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
 static void
 log_invalid(isccc_ccmsg_t *ccmsg, isc_result_t result) {
 	char socktext[ISC_SOCKADDR_FORMATSIZE];
-	isc_sockaddr_t peeraddr = isc_nmhandle_peeraddr(ccmsg->handle);
+	isc_sockaddr_t peeraddr = isc_nm_stream_handle_peeraddr(ccmsg->handle);
 
 	isc_sockaddr_format(&peeraddr, socktext, sizeof(socktext));
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_CONTROL,
@@ -416,8 +418,8 @@ conn_shutdown(controlconnection_t *conn) {
 }
 
 static void
-control_recvmessage(isc_nmhandle_t *handle ISC_ATTR_UNUSED, isc_result_t result,
-		    void *arg) {
+control_recvmessage(isc_nm_stream_handle_t *handle ISC_ATTR_UNUSED,
+		    isc_result_t result, void *arg) {
 	controlconnection_t *conn = (controlconnection_t *)arg;
 	controllistener_t *listener = conn->listener;
 	bool match = false;
@@ -578,7 +580,7 @@ conn_free(controlconnection_t *conn) {
 }
 
 static void
-newconnection(controllistener_t *listener, isc_nmhandle_t *handle) {
+newconnection(controllistener_t *listener, isc_nm_stream_handle_t *handle) {
 	/* Don't create new connection if we are shutting down */
 	if (listener->shuttingdown) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL,
@@ -612,7 +614,8 @@ newconnection(controllistener_t *listener, isc_nmhandle_t *handle) {
 }
 
 static isc_result_t
-control_newconn(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
+control_newconn(isc_nm_stream_handle_t *handle, isc_result_t result,
+		void *arg) {
 	controllistener_t *listener = arg;
 	isc_sockaddr_t peeraddr;
 
@@ -623,7 +626,7 @@ control_newconn(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
 		return result;
 	}
 
-	peeraddr = isc_nmhandle_peeraddr(handle);
+	peeraddr = isc_nm_stream_handle_peeraddr(handle);
 	if (!address_ok(&peeraddr, listener)) {
 		char socktext[ISC_SOCKADDR_FORMATSIZE];
 		isc_sockaddr_format(&peeraddr, socktext, sizeof(socktext));

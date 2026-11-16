@@ -30,7 +30,7 @@
  ***/
 
 void
-ns_notify_start(ns_client_t *client, isc_nmhandle_t *handle);
+ns_notify_start(ns_client_t *client, isc_nm_handle_t *handle);
 
 /*%<
  *	Examines the incoming message to determine appropriate zone.

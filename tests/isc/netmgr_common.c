@@ -46,6 +46,69 @@
 
 #include <tests/isc.h>
 
+static void
+nm_adapter_datagram_udp_noresponse_recv_cb(isc_nm_datagram_handle_t *handle,
+					   isc_result_t result,
+					   isc_region_t *region, void *arg);
+static void
+nm_adapter_datagram_udp_timeout_recovery_recv_cb(
+	isc_nm_datagram_handle_t *handle, isc_result_t result,
+	isc_region_t *region, void *arg);
+static void
+nm_adapter_datagram_udp_shutdown_read_recv_cb(isc_nm_datagram_handle_t *handle,
+					      isc_result_t result,
+					      isc_region_t *region, void *arg);
+static void
+nm_adapter_datagram_udp_cancel_read_recv_cb(isc_nm_datagram_handle_t *handle,
+					    isc_result_t result,
+					    isc_region_t *region, void *arg);
+static void
+nm_adapter_datagram_udp_listen_read_cb(isc_nm_datagram_handle_t *handle,
+				       isc_result_t result,
+				       isc_region_t *region, void *arg);
+static void
+nm_adapter_datagram_udp_double_read_listen_cb(isc_nm_datagram_handle_t *handle,
+					      isc_result_t result,
+					      isc_region_t *region, void *arg);
+
+static void
+nm_adapter_stream_connect_connect_cb(isc_nm_stream_handle_t *handle,
+				     isc_result_t result, void *arg);
+static void
+nm_adapter_stream_connect_success_cb(isc_nm_stream_handle_t *handle,
+				     isc_result_t result, void *arg);
+static void
+nm_adapter_stream_noresponse_connectcb(isc_nm_stream_handle_t *handle,
+				       isc_result_t result, void *arg);
+static void
+nm_adapter_datagram_udp__connect_cb(isc_nm_datagram_handle_t *handle,
+				    isc_result_t result, void *arg);
+static void
+nm_adapter_datagram_connect_success_cb(isc_nm_datagram_handle_t *handle,
+				       isc_result_t result, void *arg);
+static void
+nm_adapter_datagram_udp_noresponse_connect_cb(isc_nm_datagram_handle_t *handle,
+					      isc_result_t result, void *arg);
+static void
+nm_adapter_datagram_udp_timeout_recovery_connect_cb(
+	isc_nm_datagram_handle_t *handle, isc_result_t result, void *arg);
+static void
+nm_adapter_datagram_udp_shutdown_connect_connect_cb(
+	isc_nm_datagram_handle_t *handle, isc_result_t result, void *arg);
+static void
+nm_adapter_datagram_udp_shutdown_read_connect_cb(
+	isc_nm_datagram_handle_t *handle, isc_result_t result, void *arg);
+static void
+nm_adapter_datagram_udp_cancel_read_connect_cb(isc_nm_datagram_handle_t *handle,
+					       isc_result_t result, void *arg);
+
+static isc_result_t
+nm_adapter_stream_noop_accept_cb(isc_nm_stream_handle_t *handle,
+				 isc_result_t result, void *arg);
+static isc_result_t
+nm_adapter_stream_stream_accept_cb(isc_nm_stream_handle_t *handle,
+				   isc_result_t result, void *arg);
+
 isc_sockaddr_t tcp_listen_addr;
 isc_sockaddr_t tcp_connect_addr;
 isc_tlsctx_t *tcp_listen_tlsctx = NULL;
@@ -96,7 +159,7 @@ isc_refcount_t active_creads = 0;
 isc_refcount_t active_ssends = 0;
 isc_refcount_t active_sreads = 0;
 
-isc_nmsocket_t *listen_sock = NULL;
+isc_nm_stream_socket_t *listen_sock = NULL;
 isc_nm_udplistener_t *udp_listen_sock = NULL;
 isc_nm_proxyudplistener_t *proxyudp_listen_sock = NULL;
 
@@ -235,8 +298,8 @@ teardown_netmgr_test(void **state ISC_ATTR_UNUSED) {
 
 void
 stop_listening(void *arg ISC_ATTR_UNUSED) {
-	isc_nm_stoplistening(listen_sock);
-	isc_nmsocket_close(&listen_sock);
+	isc_nm_stream_stoplistening(listen_sock);
+	isc_nm_stream_socket_close(&listen_sock);
 	assert_null(listen_sock);
 }
 
@@ -257,7 +320,7 @@ stop_proxyudp_listening(void *arg ISC_ATTR_UNUSED) {
 /* Callbacks */
 
 void
-noop_recv_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
+noop_recv_cb(isc_nm_handle_t *handle ISC_ATTR_UNUSED,
 	     isc_result_t eresult ISC_ATTR_UNUSED,
 	     isc_region_t *region ISC_ATTR_UNUSED,
 	     void *cbarg ISC_ATTR_UNUSED) {
@@ -265,7 +328,7 @@ noop_recv_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
 }
 
 isc_result_t
-noop_accept_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED, isc_result_t eresult,
+noop_accept_cb(isc_nm_handle_t *handle ISC_ATTR_UNUSED, isc_result_t eresult,
 	       void *cbarg ISC_ATTR_UNUSED) {
 	F();
 
@@ -277,14 +340,14 @@ noop_accept_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED, isc_result_t eresult,
 }
 
 void
-connect_send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg);
+connect_send_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg);
 
 void
-connect_send(isc_nmhandle_t *handle);
+connect_send(isc_nm_handle_t *handle);
 
 void
-connect_send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
-	isc_nmhandle_t *sendhandle = handle;
+connect_send_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg) {
+	isc_nm_handle_t *sendhandle = handle;
 
 	assert_non_null(sendhandle);
 
@@ -314,20 +377,20 @@ connect_send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 	}
 
 	isc_refcount_decrement(&active_csends);
-	isc_nmhandle_detach(&sendhandle);
+	isc_nm_handle_detach(&sendhandle);
 }
 
 void
-connect_send(isc_nmhandle_t *handle) {
-	isc_nmhandle_t *sendhandle = NULL;
+connect_send(isc_nm_handle_t *handle) {
+	isc_nm_handle_t *sendhandle = NULL;
 	isc_refcount_increment0(&active_csends);
-	isc_nmhandle_attach(handle, &sendhandle);
-	isc_nmhandle_setwritetimeout(handle, T_IDLE);
+	isc_nm_handle_attach(handle, &sendhandle);
+	isc_nm_handle_setwritetimeout(handle, T_IDLE);
 	isc_nm_send(sendhandle, &send_msg, connect_send_cb, NULL);
 }
 
 void
-connect_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+connect_read_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 		isc_region_t *region, void *cbarg) {
 	uint64_t magic = 0;
 
@@ -356,7 +419,7 @@ connect_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 		/* This will initiate one more read callback */
 		if (stream) {
-			isc_nmhandle_close(handle);
+			isc_nm_handle_close(handle);
 		}
 		break;
 	case ISC_R_TIMEDOUT:
@@ -373,12 +436,12 @@ connect_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 	}
 
 	isc_refcount_decrement(&active_creads);
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 }
 
 void
-connect_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
-	isc_nmhandle_t *readhandle = NULL;
+connect_connect_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg) {
+	isc_nm_handle_t *readhandle = NULL;
 
 	F();
 
@@ -403,19 +466,19 @@ connect_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 	}
 
 	isc_refcount_increment0(&active_creads);
-	isc_nmhandle_attach(handle, &readhandle);
+	isc_nm_handle_attach(handle, &readhandle);
 	/*
 	 * Shorten all the client timeouts to 0.05 seconds.
 	 */
-	isc_nmhandle_settimeout(handle, T_SOFT);
+	isc_nm_handle_settimeout(handle, T_SOFT);
 	isc_nm_read(handle, connect_readcb, NULL);
 
 	connect_send(handle);
 }
 
 void
-listen_send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
-	isc_nmhandle_t *sendhandle = handle;
+listen_send_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg) {
+	isc_nm_handle_t *sendhandle = handle;
 
 	UNUSED(cbarg);
 	UNUSED(eresult);
@@ -442,11 +505,11 @@ listen_send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 	}
 
 	isc_refcount_decrement(&active_ssends);
-	isc_nmhandle_detach(&sendhandle);
+	isc_nm_handle_detach(&sendhandle);
 }
 
 void
-listen_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+listen_read_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 	       isc_region_t *region, void *cbarg) {
 	uint64_t magic = 0;
 
@@ -475,10 +538,10 @@ listen_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 		if (!noanswer) {
 			/* Answer and continue to listen */
-			isc_nmhandle_t *sendhandle = NULL;
-			isc_nmhandle_attach(handle, &sendhandle);
+			isc_nm_handle_t *sendhandle = NULL;
+			isc_nm_handle_attach(handle, &sendhandle);
 			isc_refcount_increment0(&active_ssends);
-			isc_nmhandle_setwritetimeout(sendhandle, T_IDLE);
+			isc_nm_handle_setwritetimeout(sendhandle, T_IDLE);
 			isc_nm_send(sendhandle, &send_msg, listen_send_cb,
 				    cbarg);
 		}
@@ -496,11 +559,11 @@ listen_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 	}
 
 	isc_refcount_decrement(&active_sreads);
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 }
 
 isc_result_t
-listen_accept_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
+listen_accept_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg) {
 	UNUSED(handle);
 	UNUSED(cbarg);
 
@@ -514,15 +577,15 @@ listen_accept_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 		do_saccepts_shutdown();
 	}
 
-	isc_nmhandle_attach(handle, &(isc_nmhandle_t *){ NULL });
+	isc_nm_handle_attach(handle, &(isc_nm_handle_t *){ NULL });
 	isc_refcount_increment0(&active_sreads);
 
 	return eresult;
 }
 
 isc_result_t
-stream_accept_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
-	isc_nmhandle_t *readhandle = NULL;
+stream_accept_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg) {
+	isc_nm_handle_t *readhandle = NULL;
 
 	UNUSED(cbarg);
 
@@ -543,7 +606,7 @@ stream_accept_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 
 	isc_refcount_increment0(&active_sreads);
 
-	isc_nmhandle_attach(handle, &readhandle);
+	isc_nm_handle_attach(handle, &readhandle);
 	isc_nm_read(handle, listen_read_cb, readhandle);
 
 	return ISC_R_SUCCESS;
@@ -564,7 +627,7 @@ stream_recv_send_connect(void *arg) {
 /* Common stream protocols code */
 
 void
-timeout_retry_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+timeout_retry_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 		 isc_region_t *region, void *cbarg) {
 	UNUSED(region);
 	UNUSED(cbarg);
@@ -576,13 +639,13 @@ timeout_retry_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 	if (eresult == ISC_R_TIMEDOUT &&
 	    atomic_fetch_add(&ctimeouts, 1) + 1 < expected_ctimeouts)
 	{
-		isc_nmhandle_settimeout(handle, T_SOFT);
+		isc_nm_handle_settimeout(handle, T_SOFT);
 		connect_send(handle);
 		return;
 	}
 
 	isc_refcount_decrement(&active_creads);
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 
 	isc_loopmgr_shutdown();
 }
@@ -601,13 +664,15 @@ tcp_listener_init_quota(size_t nthreads) {
 static void
 tcp_connect(void) {
 	isc_nm_tcpconnect(&tcp_connect_addr, &tcp_listen_addr,
-			  connect_connect_cb, NULL, T_CONNECT);
+			  nm_adapter_stream_connect_connect_cb, NULL,
+			  T_CONNECT);
 }
 
 static void
 tls_connect(void) {
 	isc_nm_tlsconnect(&tcp_connect_addr, &tcp_listen_addr,
-			  connect_connect_cb, NULL, tcp_connect_tlsctx, NULL,
+			  nm_adapter_stream_connect_connect_cb, NULL,
+			  tcp_connect_tlsctx, NULL,
 			  tcp_tlsctx_client_sess_cache, T_CONNECT,
 			  stream_use_PROXY, NULL);
 }
@@ -642,8 +707,9 @@ proxystream_connect(void) {
 		stream_PROXY_over_TLS ? tcp_tlsctx_client_sess_cache : NULL;
 
 	isc_nm_proxystreamconnect(&tcp_connect_addr, &tcp_listen_addr,
-				  connect_connect_cb, NULL, T_CONNECT, tlsctx,
-				  NULL, sess_cache, get_proxyheader_info());
+				  nm_adapter_stream_connect_connect_cb, NULL,
+				  T_CONNECT, tlsctx, NULL, sess_cache,
+				  get_proxyheader_info());
 }
 
 stream_connect_function
@@ -660,8 +726,8 @@ get_stream_connect_function(void) {
 }
 
 isc_result_t
-stream_listen(isc_nm_accept_cb_t accept_cb, void *accept_cbarg, int backlog,
-	      isc_quota_t *quota, isc_nmsocket_t **sockp) {
+stream_listen(isc_nm_stream_accept_cb_t accept_cb, void *accept_cbarg,
+	      int backlog, isc_quota_t *quota, isc_nm_stream_socket_t **sockp) {
 	isc_result_t result = ISC_R_SUCCESS;
 
 	if (stream_use_TLS && !stream_PROXY_over_TLS) {
@@ -688,7 +754,7 @@ stream_listen(isc_nm_accept_cb_t accept_cb, void *accept_cbarg, int backlog,
 }
 
 void
-stream_connect(isc_nm_cb_t cb, void *cbarg, unsigned int timeout) {
+stream_connect(isc_nm_stream_cb_t cb, void *cbarg, unsigned int timeout) {
 	isc_refcount_increment0(&active_cconnects);
 
 	if (stream_use_TLS && !stream_PROXY_over_TLS) {
@@ -728,14 +794,42 @@ get_proxy_type(void) {
 }
 
 void
-connect_success_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
-	UNUSED(handle);
+connect_success_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg) {
 	UNUSED(cbarg);
 
 	F();
 
 	isc_refcount_decrement(&active_cconnects);
 	assert_int_equal(eresult, ISC_R_SUCCESS);
+
+	isc_nm_handle_t *retained = NULL;
+	isc_nm_handle_attach(handle, &retained);
+	if (isc_nm_handle_is_stream(handle)) {
+		isc_nm_stream_handle_t *concrete =
+			isc_nm_handle_as_stream(handle);
+		uint_fast32_t refs =
+			isc_refcount_current(&concrete->references);
+		assert_ptr_equal(isc_nm_handle_from_stream(concrete), handle);
+		assert_ptr_equal(concrete, &handle->stream);
+		isc_nm_stream_handle_ref(concrete);
+		isc_nm_handle_detach(&retained);
+		assert_int_equal(isc_refcount_current(&concrete->references),
+				 refs);
+		isc_nm_stream_handle_unref(concrete);
+	} else {
+		isc_nm_datagram_handle_t *concrete =
+			isc_nm_handle_as_datagram(handle);
+		uint_fast32_t refs =
+			isc_refcount_current(&concrete->references);
+		assert_ptr_equal(isc_nm_handle_from_datagram(concrete), handle);
+		assert_ptr_equal(concrete, &handle->datagram);
+		isc_nm_datagram_handle_ref(concrete);
+		isc_nm_handle_detach(&retained);
+		assert_int_equal(isc_refcount_current(&concrete->references),
+				 refs);
+		isc_nm_datagram_handle_unref(concrete);
+	}
+	assert_null(retained);
 
 	if (have_expected_cconnects(atomic_fetch_add(&cconnects, 1) + 1)) {
 		do_cconnects_shutdown();
@@ -766,12 +860,13 @@ void
 stream_noop(void **state ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
 
-	result = stream_listen(noop_accept_cb, NULL, 128, NULL, &listen_sock);
+	result = stream_listen(nm_adapter_stream_noop_accept_cb, NULL, 128,
+			       NULL, &listen_sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
 	connect_readcb = NULL;
-	stream_connect(connect_success_cb, NULL, T_CONNECT);
+	stream_connect(nm_adapter_stream_connect_success_cb, NULL, T_CONNECT);
 }
 
 int
@@ -801,7 +896,7 @@ proxystreamtls_noop_teardown(void **state) {
 }
 
 static void
-noresponse_readcb(isc_nmhandle_t *handle, isc_result_t eresult,
+noresponse_readcb(isc_nm_handle_t *handle, isc_result_t eresult,
 		  isc_region_t *region, void *cbarg) {
 	UNUSED(handle);
 	UNUSED(region);
@@ -813,13 +908,13 @@ noresponse_readcb(isc_nmhandle_t *handle, isc_result_t eresult,
 		    eresult == ISC_R_CONNECTIONRESET || eresult == ISC_R_EOF);
 
 	isc_refcount_decrement(&active_creads);
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 
 	isc_loopmgr_shutdown();
 }
 
 static void
-noresponse_sendcb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
+noresponse_sendcb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg) {
 	UNUSED(cbarg);
 	UNUSED(eresult);
 
@@ -827,15 +922,15 @@ noresponse_sendcb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 
 	assert_non_null(handle);
 	atomic_fetch_add(&csends, 1);
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 	isc_refcount_decrement(&active_csends);
 }
 
 static void
-noresponse_connectcb(isc_nmhandle_t *handle, isc_result_t eresult,
+noresponse_connectcb(isc_nm_handle_t *handle, isc_result_t eresult,
 		     void *cbarg) {
-	isc_nmhandle_t *readhandle = NULL;
-	isc_nmhandle_t *sendhandle = NULL;
+	isc_nm_handle_t *readhandle = NULL;
+	isc_nm_handle_t *sendhandle = NULL;
 
 	F();
 
@@ -846,12 +941,12 @@ noresponse_connectcb(isc_nmhandle_t *handle, isc_result_t eresult,
 	atomic_fetch_add(&cconnects, 1);
 
 	isc_refcount_increment0(&active_creads);
-	isc_nmhandle_attach(handle, &readhandle);
+	isc_nm_handle_attach(handle, &readhandle);
 	isc_nm_read(handle, noresponse_readcb, NULL);
 
 	isc_refcount_increment0(&active_csends);
-	isc_nmhandle_attach(handle, &sendhandle);
-	isc_nmhandle_setwritetimeout(handle, T_IDLE);
+	isc_nm_handle_attach(handle, &sendhandle);
+	isc_nm_handle_setwritetimeout(handle, T_IDLE);
 
 	isc_nm_send(handle, (isc_region_t *)&send_msg, noresponse_sendcb,
 		    cbarg);
@@ -895,11 +990,12 @@ void
 stream_noresponse(void **state ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
 
-	result = stream_listen(noop_accept_cb, NULL, 128, NULL, &listen_sock);
+	result = stream_listen(nm_adapter_stream_noop_accept_cb, NULL, 128,
+			       NULL, &listen_sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
-	stream_connect(noresponse_connectcb, NULL, T_CONNECT);
+	stream_connect(nm_adapter_stream_noresponse_connectcb, NULL, T_CONNECT);
 }
 
 int
@@ -962,15 +1058,15 @@ proxy2_handler_save_addrs_cb(const isc_result_t result,
 }
 
 void
-proxy_verify_endpoints(isc_nmhandle_t *handle) {
+proxy_verify_endpoints(isc_nm_handle_t *handle) {
 	isc_sockaddr_t local, peer;
-	peer = isc_nmhandle_peeraddr(handle);
-	local = isc_nmhandle_localaddr(handle);
+	peer = isc_nm_handle_peeraddr(handle);
+	local = isc_nm_handle_localaddr(handle);
 
 	if (isc_nm_is_proxy_unspec(handle)) {
 		isc_sockaddr_t real_local, real_peer;
-		real_peer = isc_nmhandle_real_peeraddr(handle);
-		real_local = isc_nmhandle_real_localaddr(handle);
+		real_peer = isc_nm_handle_real_peeraddr(handle);
+		real_local = isc_nm_handle_real_localaddr(handle);
 
 		assert_true(isc_sockaddr_equal(&peer, &real_peer));
 		assert_true(isc_sockaddr_equal(&local, &real_local));
@@ -1029,13 +1125,14 @@ stream_timeout_recovery(void **state ISC_ATTR_UNUSED) {
 	 * reads to time out.
 	 */
 	noanswer = true;
-	result = stream_listen(stream_accept_cb, NULL, 128, NULL, &listen_sock);
+	result = stream_listen(nm_adapter_stream_stream_accept_cb, NULL, 128,
+			       NULL, &listen_sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
 	//	isc_nm_setinitialtimeout(T_SOFT);
 	connect_readcb = timeout_retry_cb;
-	stream_connect(connect_connect_cb, NULL, T_CONNECT);
+	stream_connect(nm_adapter_stream_connect_connect_cb, NULL, T_CONNECT);
 }
 
 int
@@ -1102,12 +1199,12 @@ stream_recv_one(void **state ISC_ATTR_UNUSED) {
 
 	atomic_store(&nsends, 1);
 
-	result = stream_listen(stream_accept_cb, NULL, 128, quotap,
-			       &listen_sock);
+	result = stream_listen(nm_adapter_stream_stream_accept_cb, NULL, 128,
+			       quotap, &listen_sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
-	stream_connect(connect_connect_cb, NULL, T_CONNECT);
+	stream_connect(nm_adapter_stream_connect_connect_cb, NULL, T_CONNECT);
 }
 
 int
@@ -1180,14 +1277,14 @@ stream_recv_two(void **state ISC_ATTR_UNUSED) {
 
 	atomic_store(&nsends, 2);
 
-	result = stream_listen(stream_accept_cb, NULL, 128, quotap,
-			       &listen_sock);
+	result = stream_listen(nm_adapter_stream_stream_accept_cb, NULL, 128,
+			       quotap, &listen_sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
-	stream_connect(connect_connect_cb, NULL, T_CONNECT);
+	stream_connect(nm_adapter_stream_connect_connect_cb, NULL, T_CONNECT);
 
-	stream_connect(connect_connect_cb, NULL, T_CONNECT);
+	stream_connect(nm_adapter_stream_connect_connect_cb, NULL, T_CONNECT);
 }
 
 int
@@ -1244,8 +1341,8 @@ stream_recv_send(void **state ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
 	isc_quota_t *quotap = tcp_listener_init_quota(workers);
 
-	result = stream_listen(stream_accept_cb, NULL, 128, quotap,
-			       &listen_sock);
+	result = stream_listen(nm_adapter_stream_stream_accept_cb, NULL, 128,
+			       quotap, &listen_sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
@@ -1335,7 +1432,7 @@ teardown_udp_test(void **state) {
 }
 
 static void
-udp_connect(isc_nm_cb_t cb, void *cbarg, unsigned int timeout) {
+udp_connect(isc_nm_datagram_cb_t cb, void *cbarg, unsigned int timeout) {
 	if (udp_use_PROXY) {
 		isc_nm_proxyudpconnect(&udp_connect_addr, &udp_listen_addr, cb,
 				       cbarg, timeout, NULL);
@@ -1346,7 +1443,7 @@ udp_connect(isc_nm_cb_t cb, void *cbarg, unsigned int timeout) {
 }
 
 static void
-udp_listen_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_listen_read_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 		   isc_region_t *region, void *cbarg) {
 	if (eresult != ISC_R_SUCCESS) {
 		isc_refcount_increment0(&active_sreads);
@@ -1355,7 +1452,7 @@ udp_listen_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 }
 
 static void
-udp_start_listening(uint32_t nworkers, isc_nm_recv_cb_t cb) {
+udp_start_listening(uint32_t nworkers, isc_nm_datagram_recv_cb_t cb) {
 	isc_result_t result;
 
 	if (udp_use_PROXY) {
@@ -1378,8 +1475,8 @@ udp_start_listening(uint32_t nworkers, isc_nm_recv_cb_t cb) {
 }
 
 static void
-udp__send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
-	isc_nmhandle_t *sendhandle = handle;
+udp__send_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg) {
+	isc_nm_handle_t *sendhandle = handle;
 
 	assert_non_null(sendhandle);
 
@@ -1403,12 +1500,12 @@ udp__send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 		assert_int_equal(eresult, ISC_R_SUCCESS);
 	}
 
-	isc_nmhandle_detach(&sendhandle);
+	isc_nm_handle_detach(&sendhandle);
 	isc_refcount_decrement(&active_csends);
 }
 
 static void
-udp__connect_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg);
+udp__connect_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg);
 
 static void
 udp_enqueue_connect(void *arg ISC_ATTR_UNUSED) {
@@ -1419,11 +1516,11 @@ udp_enqueue_connect(void *arg ISC_ATTR_UNUSED) {
 
 	isc_refcount_increment0(&active_cconnects);
 
-	udp_connect(udp__connect_cb, NULL, T_CONNECT);
+	udp_connect(nm_adapter_datagram_udp__connect_cb, NULL, T_CONNECT);
 }
 
 static void
-udp__connect_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp__connect_read_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 		     isc_region_t *region, void *cbarg) {
 	uint64_t magic = 0;
 
@@ -1465,13 +1562,13 @@ udp__connect_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 	isc_refcount_decrement(&active_creads);
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 }
 
 static void
-udp__connect_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
-	isc_nmhandle_t *readhandle = NULL;
-	isc_nmhandle_t *sendhandle = NULL;
+udp__connect_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg) {
+	isc_nm_handle_t *readhandle = NULL;
+	isc_nm_handle_t *sendhandle = NULL;
 
 	F();
 
@@ -1492,12 +1589,12 @@ udp__connect_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 		}
 
 		isc_refcount_increment0(&active_creads);
-		isc_nmhandle_attach(handle, &readhandle);
+		isc_nm_handle_attach(handle, &readhandle);
 		isc_nm_read(handle, connect_readcb, cbarg);
 
 		isc_refcount_increment0(&active_csends);
-		isc_nmhandle_attach(handle, &sendhandle);
-		isc_nmhandle_setwritetimeout(handle, T_IDLE);
+		isc_nm_handle_attach(handle, &sendhandle);
+		isc_nm_handle_setwritetimeout(handle, T_IDLE);
 
 		isc_nm_send(sendhandle, (isc_region_t *)&send_msg, udp__send_cb,
 			    cbarg);
@@ -1541,12 +1638,13 @@ udp_noop(void **arg ISC_ATTR_UNUSED) {
 	/* 			  mock_recv_cb, NULL, &listen_sock); */
 	/* assert_int_equal(result, ISC_R_SUCCESS); */
 
-	/* isc_nm_stoplistening(listen_sock); */
-	/* isc_nmsocket_close(&listen_sock); */
+	/* isc_nm_stream_stoplistening(listen_sock); */
+	/* isc_nm_stream_socket_close(&listen_sock); */
 	/* assert_null(listen_sock); */
 
 	isc_refcount_increment0(&active_cconnects);
-	udp_connect(connect_success_cb, NULL, UDP_T_CONNECT);
+	udp_connect(nm_adapter_datagram_connect_success_cb, NULL,
+		    UDP_T_CONNECT);
 }
 
 int
@@ -1563,7 +1661,7 @@ proxyudp_noop_teardown(void **state) {
 }
 
 static void
-udp_noresponse_recv_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_noresponse_recv_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 		       isc_region_t *region, void *cbarg) {
 	UNUSED(handle);
 	UNUSED(eresult);
@@ -1572,7 +1670,7 @@ udp_noresponse_recv_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 }
 
 static void
-udp_noresponse_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_noresponse_read_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 		       isc_region_t *region, void *cbarg) {
 	UNUSED(region);
 	UNUSED(cbarg);
@@ -1583,28 +1681,28 @@ udp_noresponse_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 	atomic_fetch_add(&creads, 1);
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 
 	isc_loopmgr_shutdown();
 }
 
 static void
-udp_noresponse_send_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_noresponse_send_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 		       void *cbarg) {
 	UNUSED(cbarg);
 
 	assert_non_null(handle);
 	assert_int_equal(eresult, ISC_R_SUCCESS);
 	atomic_fetch_add(&csends, 1);
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 	isc_refcount_decrement(&active_csends);
 }
 
 static void
-udp_noresponse_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_noresponse_connect_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			  void *cbarg) {
-	isc_nmhandle_t *readhandle = NULL;
-	isc_nmhandle_t *sendhandle = NULL;
+	isc_nm_handle_t *readhandle = NULL;
+	isc_nm_handle_t *sendhandle = NULL;
 
 	isc_refcount_decrement(&active_cconnects);
 
@@ -1612,13 +1710,13 @@ udp_noresponse_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 	/* Read */
 	isc_refcount_increment0(&active_creads);
-	isc_nmhandle_attach(handle, &readhandle);
+	isc_nm_handle_attach(handle, &readhandle);
 	isc_nm_read(handle, udp_noresponse_read_cb, cbarg);
 
 	/* Send */
 	isc_refcount_increment0(&active_csends);
-	isc_nmhandle_attach(handle, &sendhandle);
-	isc_nmhandle_setwritetimeout(handle, T_IDLE);
+	isc_nm_handle_attach(handle, &sendhandle);
+	isc_nm_handle_setwritetimeout(handle, T_IDLE);
 
 	isc_nm_send(sendhandle, (isc_region_t *)&send_msg,
 		    udp_noresponse_send_cb, cbarg);
@@ -1642,10 +1740,12 @@ udp_noresponse_teardown(void **state) {
 
 void
 udp_noresponse(void **arg ISC_ATTR_UNUSED) {
-	udp_start_listening(ISC_NM_LISTEN_ONE, udp_noresponse_recv_cb);
+	udp_start_listening(ISC_NM_LISTEN_ONE,
+			    nm_adapter_datagram_udp_noresponse_recv_cb);
 
 	isc_refcount_increment0(&active_cconnects);
-	udp_connect(udp_noresponse_connect_cb, listen_sock, UDP_T_SOFT);
+	udp_connect(nm_adapter_datagram_udp_noresponse_connect_cb, listen_sock,
+		    UDP_T_SOFT);
 }
 
 int
@@ -1662,7 +1762,7 @@ proxyudp_noresponse_teardown(void **state) {
 }
 
 static void
-udp_timeout_recovery_ssend_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_timeout_recovery_ssend_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			      void *cbarg) {
 	UNUSED(cbarg);
 
@@ -1670,14 +1770,14 @@ udp_timeout_recovery_ssend_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 	assert_non_null(handle);
 	assert_int_equal(eresult, ISC_R_SUCCESS);
 	atomic_fetch_add(&ssends, 1);
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 }
 
 static void
-udp_timeout_recovery_recv_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_timeout_recovery_recv_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			     isc_region_t *region, void *cbarg) {
 	uint64_t magic = 0;
-	isc_nmhandle_t *sendhandle = NULL;
+	isc_nm_handle_t *sendhandle = NULL;
 	int _creads = atomic_fetch_add(&creads, 1) + 1;
 
 	assert_non_null(handle);
@@ -1691,16 +1791,16 @@ udp_timeout_recovery_recv_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 	assert_true(_creads < 6);
 
 	if (_creads == 5) {
-		isc_nmhandle_attach(handle, &sendhandle);
+		isc_nm_handle_attach(handle, &sendhandle);
 		isc_refcount_increment0(&active_ssends);
-		isc_nmhandle_setwritetimeout(sendhandle, T_IDLE);
+		isc_nm_handle_setwritetimeout(sendhandle, T_IDLE);
 		isc_nm_send(sendhandle, (isc_region_t *)&send_msg,
 			    udp_timeout_recovery_ssend_cb, cbarg);
 	}
 }
 
 static void
-udp_timeout_recovery_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_timeout_recovery_read_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			     isc_region_t *region, void *cbarg) {
 	UNUSED(region);
 	UNUSED(cbarg);
@@ -1712,19 +1812,19 @@ udp_timeout_recovery_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 	if (eresult == ISC_R_TIMEDOUT &&
 	    atomic_fetch_add(&ctimeouts, 1) + 1 < expected_ctimeouts)
 	{
-		isc_nmhandle_settimeout(handle, T_SOFT);
+		isc_nm_handle_settimeout(handle, T_SOFT);
 		return;
 	}
 
 	isc_refcount_decrement(&active_creads);
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 
 	atomic_fetch_add(&creads, 1);
 	isc_loopmgr_shutdown();
 }
 
 static void
-udp_timeout_recovery_send_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_timeout_recovery_send_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			     void *cbarg) {
 	UNUSED(cbarg);
 
@@ -1732,15 +1832,15 @@ udp_timeout_recovery_send_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 	assert_int_equal(eresult, ISC_R_SUCCESS);
 	atomic_fetch_add(&csends, 1);
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 	isc_refcount_decrement(&active_csends);
 }
 
 static void
-udp_timeout_recovery_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_timeout_recovery_connect_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 				void *cbarg) {
-	isc_nmhandle_t *readhandle = NULL;
-	isc_nmhandle_t *sendhandle = NULL;
+	isc_nm_handle_t *readhandle = NULL;
+	isc_nm_handle_t *sendhandle = NULL;
 
 	F();
 
@@ -1750,13 +1850,13 @@ udp_timeout_recovery_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 	/* Read */
 	isc_refcount_increment0(&active_creads);
-	isc_nmhandle_attach(handle, &readhandle);
+	isc_nm_handle_attach(handle, &readhandle);
 	isc_nm_read(handle, udp_timeout_recovery_read_cb, cbarg);
 
 	/* Send */
 	isc_refcount_increment0(&active_csends);
-	isc_nmhandle_attach(handle, &sendhandle);
-	isc_nmhandle_setwritetimeout(handle, T_IDLE);
+	isc_nm_handle_attach(handle, &sendhandle);
+	isc_nm_handle_setwritetimeout(handle, T_IDLE);
 	isc_nm_send(sendhandle, (isc_region_t *)&send_msg,
 		    udp_timeout_recovery_send_cb, cbarg);
 
@@ -1788,7 +1888,8 @@ udp_timeout_recovery(void **arg ISC_ATTR_UNUSED) {
 	/*
 	 * Listen using the noop callback so that client reads will time out.
 	 */
-	udp_start_listening(ISC_NM_LISTEN_ONE, udp_timeout_recovery_recv_cb);
+	udp_start_listening(ISC_NM_LISTEN_ONE,
+			    nm_adapter_datagram_udp_timeout_recovery_recv_cb);
 
 	/*
 	 * Connect with client timeout set to 0.05 seconds, then sleep for at
@@ -1796,7 +1897,8 @@ udp_timeout_recovery(void **arg ISC_ATTR_UNUSED) {
 	 * after five timeouts.
 	 */
 	isc_refcount_increment0(&active_cconnects);
-	udp_connect(udp_timeout_recovery_connect_cb, listen_sock, UDP_T_SOFT);
+	udp_connect(nm_adapter_datagram_udp_timeout_recovery_connect_cb,
+		    listen_sock, UDP_T_SOFT);
 }
 
 int
@@ -1816,7 +1918,7 @@ static void
 udp_shutdown_connect_async_cb(void *arg ISC_ATTR_UNUSED);
 
 static void
-udp_shutdown_connect_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_shutdown_connect_connect_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 				void *cbarg) {
 	UNUSED(handle);
 	UNUSED(cbarg);
@@ -1839,7 +1941,8 @@ udp_shutdown_connect_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 static void
 udp_shutdown_connect_async_cb(void *arg ISC_ATTR_UNUSED) {
 	isc_refcount_increment0(&active_cconnects);
-	udp_connect(udp_shutdown_connect_connect_cb, NULL, T_SOFT);
+	udp_connect(nm_adapter_datagram_udp_shutdown_connect_connect_cb, NULL,
+		    T_SOFT);
 }
 
 int
@@ -1880,7 +1983,7 @@ proxyudp_shutdown_connect_teardown(void **state) {
 }
 
 static void
-udp_shutdown_read_recv_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_shutdown_read_recv_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			  isc_region_t *region, void *cbarg) {
 	uint64_t magic = 0;
 
@@ -1899,7 +2002,7 @@ udp_shutdown_read_recv_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 }
 
 static void
-udp_shutdown_read_send_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_shutdown_read_send_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			  void *cbarg) {
 	UNUSED(cbarg);
 
@@ -1912,12 +2015,12 @@ udp_shutdown_read_send_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 	isc_loopmgr_shutdown();
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 	isc_refcount_decrement(&active_csends);
 }
 
 static void
-udp_shutdown_read_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_shutdown_read_read_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			  isc_region_t *region, void *cbarg) {
 	UNUSED(region);
 	UNUSED(cbarg);
@@ -1928,14 +2031,14 @@ udp_shutdown_read_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 	atomic_fetch_add(&creads, 1);
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 }
 
 static void
-udp_shutdown_read_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_shutdown_read_connect_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			     void *cbarg) {
-	isc_nmhandle_t *readhandle = NULL;
-	isc_nmhandle_t *sendhandle = NULL;
+	isc_nm_handle_t *readhandle = NULL;
+	isc_nm_handle_t *sendhandle = NULL;
 
 	isc_refcount_decrement(&active_cconnects);
 
@@ -1943,14 +2046,14 @@ udp_shutdown_read_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 	/* Read */
 	isc_refcount_increment0(&active_creads);
-	isc_nmhandle_attach(handle, &readhandle);
+	isc_nm_handle_attach(handle, &readhandle);
 	isc_nm_read(handle, udp_shutdown_read_read_cb, cbarg);
-	assert_true(handle->sock->reading);
+	assert_true(isc_nm_handle_as_datagram(handle)->sock->reading);
 
 	/* Send */
 	isc_refcount_increment0(&active_csends);
-	isc_nmhandle_attach(handle, &sendhandle);
-	isc_nmhandle_setwritetimeout(handle, T_IDLE);
+	isc_nm_handle_attach(handle, &sendhandle);
+	isc_nm_handle_setwritetimeout(handle, T_IDLE);
 	isc_nm_send(sendhandle, (isc_region_t *)&send_msg,
 		    udp_shutdown_read_send_cb, cbarg);
 
@@ -1975,10 +2078,12 @@ udp_shutdown_read_teardown(void **state) {
 
 void
 udp_shutdown_read(void **arg ISC_ATTR_UNUSED) {
-	udp_start_listening(ISC_NM_LISTEN_ONE, udp_shutdown_read_recv_cb);
+	udp_start_listening(ISC_NM_LISTEN_ONE,
+			    nm_adapter_datagram_udp_shutdown_read_recv_cb);
 
 	isc_refcount_increment0(&active_cconnects);
-	udp_connect(udp_shutdown_read_connect_cb, NULL, UDP_T_SOFT);
+	udp_connect(nm_adapter_datagram_udp_shutdown_read_connect_cb, NULL,
+		    UDP_T_SOFT);
 }
 
 int
@@ -1995,7 +2100,7 @@ proxyudp_shutdown_read_teardown(void **state) {
 }
 
 static void
-udp_cancel_read_recv_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_cancel_read_recv_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			isc_region_t *region, void *cbarg) {
 	uint64_t magic = 0;
 
@@ -2014,7 +2119,7 @@ udp_cancel_read_recv_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 }
 
 static void
-udp_cancel_read_send_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_cancel_read_send_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			void *cbarg) {
 	UNUSED(cbarg);
 
@@ -2027,15 +2132,15 @@ udp_cancel_read_send_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 	isc_nm_cancelread(handle);
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 	isc_refcount_decrement(&active_csends);
 }
 
 static void
-udp_cancel_read_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_cancel_read_read_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			isc_region_t *region, void *cbarg) {
-	isc_nmhandle_t *sendhandle = NULL;
-	isc_nmhandle_t *readhandle = NULL;
+	isc_nm_handle_t *sendhandle = NULL;
+	isc_nm_handle_t *readhandle = NULL;
 
 	UNUSED(region);
 
@@ -2046,13 +2151,13 @@ udp_cancel_read_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 		/* Read again */
 		isc_refcount_increment0(&active_creads);
-		isc_nmhandle_attach(handle, &readhandle);
+		isc_nm_handle_attach(handle, &readhandle);
 		isc_nm_read(handle, udp_cancel_read_read_cb, cbarg);
 
 		/* Send only once */
 		if (isc_refcount_increment0(&active_csends) == 0) {
-			isc_nmhandle_attach(handle, &sendhandle);
-			isc_nmhandle_setwritetimeout(handle, T_IDLE);
+			isc_nm_handle_attach(handle, &sendhandle);
+			isc_nm_handle_setwritetimeout(handle, T_IDLE);
 			isc_nm_send(sendhandle, (isc_region_t *)&send_msg,
 				    udp_cancel_read_send_cb, cbarg);
 		}
@@ -2068,20 +2173,20 @@ udp_cancel_read_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 	isc_refcount_decrement(&active_creads);
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 }
 
 static void
-udp_cancel_read_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_cancel_read_connect_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			   void *cbarg) {
-	isc_nmhandle_t *readhandle = NULL;
+	isc_nm_handle_t *readhandle = NULL;
 
 	isc_refcount_decrement(&active_cconnects);
 
 	assert_int_equal(eresult, ISC_R_SUCCESS);
 
 	isc_refcount_increment0(&active_creads);
-	isc_nmhandle_attach(handle, &readhandle);
+	isc_nm_handle_attach(handle, &readhandle);
 	isc_nm_read(handle, udp_cancel_read_read_cb, cbarg);
 
 	atomic_fetch_add(&cconnects, 1);
@@ -2105,10 +2210,12 @@ udp_cancel_read_teardown(void **state) {
 
 void
 udp_cancel_read(void **arg ISC_ATTR_UNUSED) {
-	udp_start_listening(ISC_NM_LISTEN_ONE, udp_cancel_read_recv_cb);
+	udp_start_listening(ISC_NM_LISTEN_ONE,
+			    nm_adapter_datagram_udp_cancel_read_recv_cb);
 
 	isc_refcount_increment0(&active_cconnects);
-	udp_connect(udp_cancel_read_connect_cb, NULL, UDP_T_SOFT);
+	udp_connect(nm_adapter_datagram_udp_cancel_read_connect_cb, NULL,
+		    UDP_T_SOFT);
 }
 
 int
@@ -2163,7 +2270,8 @@ udp_recv_one_teardown(void **state) {
 
 void
 udp_recv_one(void **arg ISC_ATTR_UNUSED) {
-	udp_start_listening(ISC_NM_LISTEN_ONE, udp_listen_read_cb);
+	udp_start_listening(ISC_NM_LISTEN_ONE,
+			    nm_adapter_datagram_udp_listen_read_cb);
 
 	udp_enqueue_connect(NULL);
 }
@@ -2219,7 +2327,8 @@ udp_recv_two_teardown(void **state) {
 
 void
 udp_recv_two(void **arg ISC_ATTR_UNUSED) {
-	udp_start_listening(ISC_NM_LISTEN_ONE, udp_listen_read_cb);
+	udp_start_listening(ISC_NM_LISTEN_ONE,
+			    nm_adapter_datagram_udp_listen_read_cb);
 
 	udp_enqueue_connect(NULL);
 	udp_enqueue_connect(NULL);
@@ -2266,7 +2375,8 @@ udp_recv_send_teardown(void **state) {
 
 void
 udp_recv_send(void **arg ISC_ATTR_UNUSED) {
-	udp_start_listening(ISC_NM_LISTEN_ALL, udp_listen_read_cb);
+	udp_start_listening(ISC_NM_LISTEN_ALL,
+			    nm_adapter_datagram_udp_listen_read_cb);
 
 	for (size_t i = 0; i < workers; i++) {
 		isc_async_run(isc_loop_get(i), udp_enqueue_connect, NULL);
@@ -2287,7 +2397,7 @@ proxyudp_recv_send_teardown(void **state) {
 }
 
 static void
-udp_double_read_send_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_double_read_send_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			void *cbarg) {
 	assert_non_null(handle);
 
@@ -2300,9 +2410,9 @@ udp_double_read_send_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 		if (have_expected_ssends(atomic_fetch_add(&ssends, 1) + 1)) {
 			do_ssends_shutdown();
 		} else {
-			isc_nmhandle_t *sendhandle = NULL;
-			isc_nmhandle_attach(handle, &sendhandle);
-			isc_nmhandle_setwritetimeout(sendhandle, T_IDLE);
+			isc_nm_handle_t *sendhandle = NULL;
+			isc_nm_handle_attach(handle, &sendhandle);
+			isc_nm_handle_setwritetimeout(sendhandle, T_IDLE);
 			isc_refcount_increment0(&active_ssends);
 			isc_nm_send(sendhandle, &send_msg,
 				    udp_double_read_send_cb, cbarg);
@@ -2317,11 +2427,11 @@ udp_double_read_send_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 		assert_int_equal(eresult, ISC_R_SUCCESS);
 	}
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 }
 
 static void
-udp_double_read_listen_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_double_read_listen_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 			  isc_region_t *region, void *cbarg) {
 	uint64_t magic = 0;
 
@@ -2343,9 +2453,9 @@ udp_double_read_listen_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 		memmove(&magic, region->base, sizeof(magic));
 		assert_true(magic == send_magic);
 
-		isc_nmhandle_t *sendhandle = NULL;
-		isc_nmhandle_attach(handle, &sendhandle);
-		isc_nmhandle_setwritetimeout(sendhandle, T_IDLE);
+		isc_nm_handle_t *sendhandle = NULL;
+		isc_nm_handle_attach(handle, &sendhandle);
+		isc_nm_handle_setwritetimeout(sendhandle, T_IDLE);
 		isc_refcount_increment0(&active_ssends);
 		isc_nm_send(sendhandle, &send_msg, udp_double_read_send_cb,
 			    cbarg);
@@ -2358,11 +2468,11 @@ udp_double_read_listen_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 	isc_refcount_decrement(&active_sreads);
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 }
 
 static void
-udp_double_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_double_read_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 		   isc_region_t *region, void *cbarg) {
 	uint64_t magic = 0;
 	bool detach = false;
@@ -2412,7 +2522,7 @@ udp_double_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 	if (detach) {
 		isc_refcount_decrement(&active_creads);
-		isc_nmhandle_detach(&handle);
+		isc_nm_handle_detach(&handle);
 	} else {
 		isc_nm_read(handle, connect_readcb, cbarg);
 	}
@@ -2452,7 +2562,8 @@ udp_double_read_teardown(void **state) {
 
 void
 udp_double_read(void **arg ISC_ATTR_UNUSED) {
-	udp_start_listening(ISC_NM_LISTEN_ALL, udp_double_read_listen_cb);
+	udp_start_listening(ISC_NM_LISTEN_ALL,
+			    nm_adapter_datagram_udp_double_read_listen_cb);
 
 	udp_enqueue_connect(NULL);
 }
@@ -2468,4 +2579,114 @@ proxyudp_double_read_teardown(void **state) {
 	int ret = udp_double_read_teardown(state);
 	udp_use_PROXY = false;
 	return ret;
+}
+
+static isc_result_t
+nm_adapter_stream_noop_accept_cb(isc_nm_stream_handle_t *handle,
+				 isc_result_t result, void *arg) {
+	return noop_accept_cb(isc_nm_handle_from_stream(handle), result, arg);
+}
+static isc_result_t
+nm_adapter_stream_stream_accept_cb(isc_nm_stream_handle_t *handle,
+				   isc_result_t result, void *arg) {
+	return stream_accept_cb(isc_nm_handle_from_stream(handle), result, arg);
+}
+
+static void
+nm_adapter_stream_connect_connect_cb(isc_nm_stream_handle_t *handle,
+				     isc_result_t result, void *arg) {
+	connect_connect_cb(isc_nm_handle_from_stream(handle), result, arg);
+}
+static void
+nm_adapter_stream_connect_success_cb(isc_nm_stream_handle_t *handle,
+				     isc_result_t result, void *arg) {
+	connect_success_cb(isc_nm_handle_from_stream(handle), result, arg);
+}
+static void
+nm_adapter_stream_noresponse_connectcb(isc_nm_stream_handle_t *handle,
+				       isc_result_t result, void *arg) {
+	noresponse_connectcb(isc_nm_handle_from_stream(handle), result, arg);
+}
+static void
+nm_adapter_datagram_udp__connect_cb(isc_nm_datagram_handle_t *handle,
+				    isc_result_t result, void *arg) {
+	udp__connect_cb(isc_nm_handle_from_datagram(handle), result, arg);
+}
+static void
+nm_adapter_datagram_connect_success_cb(isc_nm_datagram_handle_t *handle,
+				       isc_result_t result, void *arg) {
+	connect_success_cb(isc_nm_handle_from_datagram(handle), result, arg);
+}
+static void
+nm_adapter_datagram_udp_noresponse_connect_cb(isc_nm_datagram_handle_t *handle,
+					      isc_result_t result, void *arg) {
+	udp_noresponse_connect_cb(isc_nm_handle_from_datagram(handle), result,
+				  arg);
+}
+static void
+nm_adapter_datagram_udp_timeout_recovery_connect_cb(
+	isc_nm_datagram_handle_t *handle, isc_result_t result, void *arg) {
+	udp_timeout_recovery_connect_cb(isc_nm_handle_from_datagram(handle),
+					result, arg);
+}
+static void
+nm_adapter_datagram_udp_shutdown_connect_connect_cb(
+	isc_nm_datagram_handle_t *handle, isc_result_t result, void *arg) {
+	udp_shutdown_connect_connect_cb(isc_nm_handle_from_datagram(handle),
+					result, arg);
+}
+static void
+nm_adapter_datagram_udp_shutdown_read_connect_cb(
+	isc_nm_datagram_handle_t *handle, isc_result_t result, void *arg) {
+	udp_shutdown_read_connect_cb(isc_nm_handle_from_datagram(handle),
+				     result, arg);
+}
+static void
+nm_adapter_datagram_udp_cancel_read_connect_cb(isc_nm_datagram_handle_t *handle,
+					       isc_result_t result, void *arg) {
+	udp_cancel_read_connect_cb(isc_nm_handle_from_datagram(handle), result,
+				   arg);
+}
+
+static void
+nm_adapter_datagram_udp_noresponse_recv_cb(isc_nm_datagram_handle_t *handle,
+					   isc_result_t result,
+					   isc_region_t *region, void *arg) {
+	udp_noresponse_recv_cb(isc_nm_handle_from_datagram(handle), result,
+			       region, arg);
+}
+static void
+nm_adapter_datagram_udp_timeout_recovery_recv_cb(
+	isc_nm_datagram_handle_t *handle, isc_result_t result,
+	isc_region_t *region, void *arg) {
+	udp_timeout_recovery_recv_cb(isc_nm_handle_from_datagram(handle),
+				     result, region, arg);
+}
+static void
+nm_adapter_datagram_udp_shutdown_read_recv_cb(isc_nm_datagram_handle_t *handle,
+					      isc_result_t result,
+					      isc_region_t *region, void *arg) {
+	udp_shutdown_read_recv_cb(isc_nm_handle_from_datagram(handle), result,
+				  region, arg);
+}
+static void
+nm_adapter_datagram_udp_cancel_read_recv_cb(isc_nm_datagram_handle_t *handle,
+					    isc_result_t result,
+					    isc_region_t *region, void *arg) {
+	udp_cancel_read_recv_cb(isc_nm_handle_from_datagram(handle), result,
+				region, arg);
+}
+static void
+nm_adapter_datagram_udp_listen_read_cb(isc_nm_datagram_handle_t *handle,
+				       isc_result_t result,
+				       isc_region_t *region, void *arg) {
+	udp_listen_read_cb(isc_nm_handle_from_datagram(handle), result, region,
+			   arg);
+}
+static void
+nm_adapter_datagram_udp_double_read_listen_cb(isc_nm_datagram_handle_t *handle,
+					      isc_result_t result,
+					      isc_region_t *region, void *arg) {
+	udp_double_read_listen_cb(isc_nm_handle_from_datagram(handle), result,
+				  region, arg);
 }

@@ -77,10 +77,10 @@ struct ns_interface {
 	char			   name[32];   /*%< Null terminated. */
 	isc_nm_udplistener_t	  *udplistener;
 	isc_nm_proxyudplistener_t *proxyudplistener;
-	isc_nmsocket_t		  *tcplistensocket;
-	isc_nmsocket_t		  *tlslistensocket;
-	isc_nmsocket_t		  *http_listensocket;
-	isc_nmsocket_t		  *http_secure_listensocket;
+	isc_nm_stream_socket_t	  *tcplistensocket;
+	isc_nm_stream_socket_t	  *tlslistensocket;
+	isc_nm_stream_socket_t	  *http_listensocket;
+	isc_nm_stream_socket_t	  *http_secure_listensocket;
 	isc_quota_t		  *http_quota;
 	isc_refcount_t		   ntcpaccepting; /*%< Number of clients
 						   *   ready to accept new

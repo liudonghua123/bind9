@@ -33,6 +33,17 @@
 
 #include <tests/isc.h>
 
+static void
+nm_adapter_stream_shutdownconnect_connectcb(isc_nm_stream_handle_t *handle,
+					    isc_result_t result, void *arg);
+static void
+nm_adapter_stream_shutdownread_connectcb(isc_nm_stream_handle_t *handle,
+					 isc_result_t result, void *arg);
+
+static isc_result_t
+nm_adapter_stream_stream_accept_cb(isc_nm_stream_handle_t *handle,
+				   isc_result_t result, void *arg);
+
 /*
  * FIXME: This really needs two network managers, so there's predictable result
  * when shuttingdown the netmgr - right now there's a race whether the listening
@@ -40,7 +51,7 @@
  */
 
 static void
-shutdownconnect_connectcb(isc_nmhandle_t *handle, isc_result_t eresult,
+shutdownconnect_connectcb(isc_nm_handle_t *handle, isc_result_t eresult,
 			  void *cbarg) {
 	F();
 
@@ -87,15 +98,16 @@ proxystreamtls_shutdownconnect_teardown(void **state) {
 
 void
 stream_shutdownconnect(void **state ISC_ATTR_UNUSED) {
-	isc_result_t result = stream_listen(stream_accept_cb, NULL, 128, NULL,
-					    &listen_sock);
+	isc_result_t result = stream_listen(nm_adapter_stream_stream_accept_cb,
+					    NULL, 128, NULL, &listen_sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
 	/* Schedule the shutdown before the connect */
 	isc_loopmgr_shutdown();
 
-	stream_connect(shutdownconnect_connectcb, NULL, T_CONNECT);
+	stream_connect(nm_adapter_stream_shutdownconnect_connectcb, NULL,
+		       T_CONNECT);
 }
 
 int
@@ -114,7 +126,7 @@ stream_shutdownconnect_teardown(void **state ISC_ATTR_UNUSED) {
 /* Issue the shutdown before reading */
 
 static void
-shutdownread_readcb(isc_nmhandle_t *handle, isc_result_t eresult,
+shutdownread_readcb(isc_nm_handle_t *handle, isc_result_t eresult,
 		    isc_region_t *region, void *cbarg) {
 	F();
 	assert_non_null(handle);
@@ -124,12 +136,13 @@ shutdownread_readcb(isc_nmhandle_t *handle, isc_result_t eresult,
 	assert_null(cbarg);
 
 	atomic_fetch_add(&creads, 1);
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 	isc_refcount_decrement(&active_creads);
 }
 
 static void
-shutdownread_sendcb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
+shutdownread_sendcb(isc_nm_handle_t *handle, isc_result_t eresult,
+		    void *cbarg) {
 	F();
 	assert_non_null(handle);
 	assert_true(eresult == ISC_R_SUCCESS || eresult == ISC_R_SHUTTINGDOWN ||
@@ -138,12 +151,12 @@ shutdownread_sendcb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 
 	atomic_fetch_add(&csends, 1);
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 	isc_refcount_decrement(&active_csends);
 }
 
 static void
-shutdownread_connectcb(isc_nmhandle_t *handle, isc_result_t eresult,
+shutdownread_connectcb(isc_nm_handle_t *handle, isc_result_t eresult,
 		       void *cbarg) {
 	F();
 
@@ -159,11 +172,11 @@ shutdownread_connectcb(isc_nmhandle_t *handle, isc_result_t eresult,
 	isc_loopmgr_shutdown();
 
 	isc_refcount_increment0(&active_creads);
-	isc_nmhandle_ref(handle);
+	isc_nm_handle_ref(handle);
 	isc_nm_read(handle, shutdownread_readcb, cbarg);
 
 	isc_refcount_increment0(&active_csends);
-	isc_nmhandle_ref(handle);
+	isc_nm_handle_ref(handle);
 	isc_nm_send(handle, (isc_region_t *)&send_msg, shutdownread_sendcb,
 		    cbarg);
 }
@@ -202,12 +215,13 @@ proxystreamtls_shutdownread_teardown(void **state) {
 
 void
 stream_shutdownread(void **state ISC_ATTR_UNUSED) {
-	isc_result_t result = stream_listen(stream_accept_cb, NULL, 128, NULL,
-					    &listen_sock);
+	isc_result_t result = stream_listen(nm_adapter_stream_stream_accept_cb,
+					    NULL, 128, NULL, &listen_sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
-	stream_connect(shutdownread_connectcb, NULL, T_CONNECT);
+	stream_connect(nm_adapter_stream_shutdownread_connectcb, NULL,
+		       T_CONNECT);
 }
 
 int
@@ -221,4 +235,22 @@ stream_shutdownread_teardown(void **state ISC_ATTR_UNUSED) {
 	atomic_assert_int_eq(creads, 1);
 
 	return teardown_netmgr_test(state);
+}
+
+static isc_result_t
+nm_adapter_stream_stream_accept_cb(isc_nm_stream_handle_t *handle,
+				   isc_result_t result, void *arg) {
+	return stream_accept_cb(isc_nm_handle_from_stream(handle), result, arg);
+}
+
+static void
+nm_adapter_stream_shutdownconnect_connectcb(isc_nm_stream_handle_t *handle,
+					    isc_result_t result, void *arg) {
+	shutdownconnect_connectcb(isc_nm_handle_from_stream(handle), result,
+				  arg);
+}
+static void
+nm_adapter_stream_shutdownread_connectcb(isc_nm_stream_handle_t *handle,
+					 isc_result_t result, void *arg) {
+	shutdownread_connectcb(isc_nm_handle_from_stream(handle), result, arg);
 }

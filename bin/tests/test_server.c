@@ -30,6 +30,14 @@
 #include <isc/string.h>
 #include <isc/util.h>
 
+static void
+nm_adapter_datagram_read_cb(isc_nm_datagram_handle_t *handle,
+			    isc_result_t result, isc_region_t *region,
+			    void *arg);
+static void
+nm_adapter_stream_read_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
+			  isc_region_t *region, void *arg);
+
 typedef enum { UDP, TCP, DOT, HTTPS, HTTP } protocol_t;
 
 static const char *protocols[] = { "udp", "tcp", "dot", "https", "http-plain" };
@@ -41,14 +49,14 @@ static isc_sockaddr_t sockaddr ISC_ATTR_UNUSED;
 static int workers;
 
 static isc_tlsctx_t *tls_ctx = NULL;
-static isc_nmsocket_t *sock = NULL;
+static isc_nm_stream_socket_t *sock = NULL;
 static isc_nm_udplistener_t *udp_listener = NULL;
 
 static void
-read_cb(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
+read_cb(isc_nm_handle_t *handle, isc_result_t eresult, isc_region_t *region,
 	void *cbarg);
 static void
-send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg);
+send_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg);
 
 static isc_result_t
 parse_port(const char *input) {
@@ -181,7 +189,7 @@ teardown(void) {
 }
 
 static void
-read_cb(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
+read_cb(isc_nm_handle_t *handle, isc_result_t eresult, isc_region_t *region,
 	void *cbarg ISC_ATTR_UNUSED) {
 	isc_region_t *reply = NULL;
 
@@ -211,7 +219,7 @@ read_cb(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 }
 
 static void
-send_cb(isc_nmhandle_t *handle, isc_result_t eresult ISC_ATTR_UNUSED,
+send_cb(isc_nm_handle_t *handle, isc_result_t eresult ISC_ATTR_UNUSED,
 	void *cbarg) {
 	isc_region_t *reply = cbarg;
 
@@ -221,7 +229,7 @@ send_cb(isc_nmhandle_t *handle, isc_result_t eresult ISC_ATTR_UNUSED,
 }
 
 static isc_result_t
-accept_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
+accept_cb(isc_nm_stream_handle_t *handle, isc_result_t eresult, void *cbarg) {
 	REQUIRE(handle != NULL);
 	REQUIRE(eresult == ISC_R_SUCCESS);
 	UNUSED(cbarg);
@@ -235,20 +243,23 @@ run_cb(void *arg ISC_ATTR_UNUSED) {
 
 	switch (protocol) {
 	case UDP:
-		result = isc_nm_listenudp(ISC_NM_LISTEN_ALL, &sockaddr, read_cb,
-					  NULL, &udp_listener);
+		result = isc_nm_listenudp(ISC_NM_LISTEN_ALL, &sockaddr,
+					  nm_adapter_datagram_read_cb, NULL,
+					  &udp_listener);
 		break;
 	case TCP:
-		result = isc_nm_listenstreamdns(
-			ISC_NM_LISTEN_ALL, &sockaddr, read_cb, NULL, accept_cb,
-			NULL, 0, NULL, NULL, ISC_NM_PROXY_NONE, &sock);
+		result = isc_nm_listenstreamdns(ISC_NM_LISTEN_ALL, &sockaddr,
+						nm_adapter_stream_read_cb, NULL,
+						accept_cb, NULL, 0, NULL, NULL,
+						ISC_NM_PROXY_NONE, &sock);
 		break;
 	case DOT: {
 		isc_tlsctx_createserver(NULL, NULL, &tls_ctx);
 
 		result = isc_nm_listenstreamdns(
-			ISC_NM_LISTEN_ALL, &sockaddr, read_cb, NULL, accept_cb,
-			NULL, 0, NULL, tls_ctx, ISC_NM_PROXY_NONE, &sock);
+			ISC_NM_LISTEN_ALL, &sockaddr, nm_adapter_stream_read_cb,
+			NULL, accept_cb, NULL, 0, NULL, tls_ctx,
+			ISC_NM_PROXY_NONE, &sock);
 		break;
 	}
 #if HAVE_LIBNGHTTP2
@@ -261,7 +272,8 @@ run_cb(void *arg ISC_ATTR_UNUSED) {
 		}
 		eps = isc_nm_http_endpoints_new(isc_g_mctx);
 		result = isc_nm_http_endpoints_add(
-			eps, ISC_NM_HTTP_DEFAULT_PATH, read_cb, NULL);
+			eps, ISC_NM_HTTP_DEFAULT_PATH,
+			nm_adapter_stream_read_cb, NULL);
 
 		if (result == ISC_R_SUCCESS) {
 			result = isc_nm_listenhttp(ISC_NM_LISTEN_ALL, &sockaddr,
@@ -283,8 +295,8 @@ stop_cb(void *arg ISC_ATTR_UNUSED) {
 		isc_nm_udplistener_stop(udp_listener);
 		isc_nm_udplistener_detach(&udp_listener);
 	} else {
-		isc_nm_stoplistening(sock);
-		isc_nmsocket_close(&sock);
+		isc_nm_stream_stoplistening(sock);
+		isc_nm_stream_socket_close(&sock);
 	}
 }
 
@@ -306,4 +318,16 @@ main(int argc, char **argv) {
 	teardown();
 
 	return EXIT_SUCCESS;
+}
+
+static void
+nm_adapter_datagram_read_cb(isc_nm_datagram_handle_t *handle,
+			    isc_result_t result, isc_region_t *region,
+			    void *arg) {
+	read_cb(isc_nm_handle_from_datagram(handle), result, region, arg);
+}
+static void
+nm_adapter_stream_read_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
+			  isc_region_t *region, void *arg) {
+	read_cb(isc_nm_handle_from_stream(handle), result, region, arg);
 }

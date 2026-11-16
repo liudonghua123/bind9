@@ -1837,7 +1837,7 @@ send_update(ns_client_t *client, dns_zone_t *zone) {
 		.result = ISC_R_SUCCESS,
 	};
 
-	isc_nmhandle_attach(client->inner.handle, &client->inner.updatehandle);
+	isc_nm_handle_attach(client->inner.handle, &client->inner.updatehandle);
 	isc_async_run(dns_zone_getloop(zone), update_action, uev);
 
 cleanup:
@@ -1868,17 +1868,17 @@ respond(ns_client_t *client, isc_result_t result) {
 			      "could not create update response message: %s",
 			      isc_result_totext(msg_result));
 		ns_client_drop(client, msg_result);
-		isc_nmhandle_detach(&client->inner.reqhandle);
+		isc_nm_handle_detach(&client->inner.reqhandle);
 		return;
 	}
 
 	client->message->rcode = dns_result_torcode(result);
 	ns_client_send(client);
-	isc_nmhandle_detach(&client->inner.reqhandle);
+	isc_nm_handle_detach(&client->inner.reqhandle);
 }
 
 void
-ns_update_start(ns_client_t *client, isc_nmhandle_t *handle,
+ns_update_start(ns_client_t *client, isc_nm_handle_t *handle,
 		isc_result_t sigresult) {
 	dns_message_t *request = client->message;
 	isc_result_t result;
@@ -1890,7 +1890,7 @@ ns_update_start(ns_client_t *client, isc_nmhandle_t *handle,
 	 * Attach to the request handle. This will be held until
 	 * we respond, or drop the request.
 	 */
-	isc_nmhandle_attach(handle, &client->inner.reqhandle);
+	isc_nm_handle_attach(handle, &client->inner.reqhandle);
 
 	/*
 	 * Interpret the zone section.
@@ -1971,7 +1971,7 @@ cleanup:
 	 */
 	if (result == DNS_R_DROP) {
 		ns_client_drop(client, result);
-		isc_nmhandle_detach(&client->inner.reqhandle);
+		isc_nm_handle_detach(&client->inner.reqhandle);
 	} else {
 		respond(client, result);
 	}
@@ -3375,7 +3375,7 @@ updatedone_action(void *arg) {
 		dns_zone_detach(&uev->zone);
 	}
 	isc_mem_put(client->manager->mctx, uev, sizeof(*uev));
-	isc_nmhandle_detach(&client->inner.updatehandle);
+	isc_nm_handle_detach(&client->inner.updatehandle);
 }
 
 /*%
@@ -3390,7 +3390,7 @@ forward_fail(void *arg) {
 
 	isc_quota_release(&client->manager->sctx->updquota);
 	isc_mem_put(client->manager->mctx, uev, sizeof(*uev));
-	isc_nmhandle_detach(&client->inner.updatehandle);
+	isc_nm_handle_detach(&client->inner.updatehandle);
 }
 
 static void
@@ -3422,8 +3422,8 @@ forward_done(void *arg) {
 
 	isc_quota_release(&client->manager->sctx->updquota);
 	isc_mem_put(client->manager->mctx, uev, sizeof(*uev));
-	isc_nmhandle_detach(&client->inner.reqhandle);
-	isc_nmhandle_detach(&client->inner.updatehandle);
+	isc_nm_handle_detach(&client->inner.reqhandle);
+	isc_nm_handle_detach(&client->inner.updatehandle);
 }
 
 static void
@@ -3483,7 +3483,7 @@ send_forward(ns_client_t *client, dns_zone_t *zone) {
 		      LOGLEVEL_PROTOCOL, "forwarding update for zone '%s/%s'",
 		      namebuf, classbuf);
 
-	isc_nmhandle_attach(client->inner.handle, &client->inner.updatehandle);
+	isc_nm_handle_attach(client->inner.handle, &client->inner.updatehandle);
 	isc_async_run(dns_zone_getloop(zone), forward_action, uev);
 
 	return result;

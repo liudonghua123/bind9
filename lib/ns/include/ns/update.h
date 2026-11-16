@@ -39,5 +39,5 @@
  ***/
 
 void
-ns_update_start(ns_client_t *client, isc_nmhandle_t *handle,
+ns_update_start(ns_client_t *client, isc_nm_handle_t *handle,
 		isc_result_t sigresult);

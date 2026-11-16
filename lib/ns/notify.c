@@ -94,7 +94,7 @@ respond(ns_client_t *client, isc_result_t result) {
 	}
 	if (msg_result != ISC_R_SUCCESS) {
 		ns_client_drop(client, msg_result);
-		isc_nmhandle_detach(&client->inner.reqhandle);
+		isc_nm_handle_detach(&client->inner.reqhandle);
 		return;
 	}
 	message->rcode = rcode;
@@ -105,11 +105,11 @@ respond(ns_client_t *client, isc_result_t result) {
 	}
 
 	ns_client_send(client);
-	isc_nmhandle_detach(&client->inner.reqhandle);
+	isc_nm_handle_detach(&client->inner.reqhandle);
 }
 
 void
-ns_notify_start(ns_client_t *client, isc_nmhandle_t *handle) {
+ns_notify_start(ns_client_t *client, isc_nm_handle_t *handle) {
 	dns_message_t *request = client->message;
 	isc_result_t result;
 	dns_linkedname_t *zonename;
@@ -119,7 +119,7 @@ ns_notify_start(ns_client_t *client, isc_nmhandle_t *handle) {
 	/*
 	 * Attach to the request handle
 	 */
-	isc_nmhandle_attach(handle, &client->inner.reqhandle);
+	isc_nm_handle_attach(handle, &client->inner.reqhandle);
 
 	/*
 	 * Interpret the question section.

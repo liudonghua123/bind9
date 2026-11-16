@@ -239,7 +239,7 @@ ns_test_getclient(ns_interface_t *ifp0, bool tcp, ns_client_t **clientp) {
 
 	atomic_store(&client_refs[i], 2);
 	atomic_store(&client_addrs[i], (uintptr_t)client);
-	client->inner.handle = (isc_nmhandle_t *)client; /* Hack */
+	client->inner.handle = (isc_nm_handle_t *)client; /* Hack */
 	*clientp = client;
 }
 
@@ -404,7 +404,7 @@ create_qctx_for_client(ns_client_t *client, query_ctx_t **qctxp) {
 	ns__hook_table = saved_hook_table;
 	ns_hooktable_free(isc_g_mctx, (void **)&query_hooks);
 
-	isc_nmhandle_detach(&client->inner.reqhandle);
+	isc_nm_handle_detach(&client->inner.reqhandle);
 
 	return ISC_R_SUCCESS;
 }
@@ -414,7 +414,7 @@ ns_test_qctx_create(const ns_test_qctx_create_params_t *params,
 		    query_ctx_t **qctxp) {
 	ns_client_t *client = NULL;
 	isc_result_t result;
-	isc_nmhandle_t *handle = NULL;
+	isc_nm_handle_t *handle = NULL;
 
 	REQUIRE(params != NULL);
 	REQUIRE(params->qname != NULL);
@@ -468,7 +468,7 @@ ns_test_qctx_create(const ns_test_qctx_create_params_t *params,
 	 * destroyed.
 	 */
 	handle = client->inner.handle;
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 
 	return ISC_R_SUCCESS;
 
@@ -477,7 +477,7 @@ detach_query:
 detach_view:
 	dns_view_detach(&client->inner.view);
 detach_client:
-	isc_nmhandle_detach(&client->inner.handle);
+	isc_nm_handle_detach(&client->inner.handle);
 
 	return result;
 }
@@ -499,7 +499,7 @@ ns_test_qctx_destroy(query_ctx_t **qctxp) {
 		dns_db_detach(&qctx->db);
 	}
 	if (qctx->client != NULL) {
-		isc_nmhandle_detach(&qctx->client->inner.handle);
+		isc_nm_handle_detach(&qctx->client->inner.handle);
 	}
 
 	isc_mem_put(isc_g_mctx, qctx, sizeof(*qctx));

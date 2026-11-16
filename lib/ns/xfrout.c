@@ -682,7 +682,7 @@ static void
 sendstream(xfrout_ctx_t *xfr);
 
 static void
-xfrout_senddone(isc_nmhandle_t *handle, isc_result_t result, void *arg);
+xfrout_senddone(isc_nm_stream_handle_t *handle, isc_result_t result, void *arg);
 
 static void
 xfrout_fail(xfrout_ctx_t *xfr, isc_result_t result, const char *msg);
@@ -1193,7 +1193,7 @@ cleanup:
 			      NS_LOGMODULE_XFER_OUT, ISC_LOG_DEBUG(3),
 			      "zone transfer setup failed");
 		ns_client_error(client, result);
-		isc_nmhandle_detach(&client->inner.reqhandle);
+		isc_nm_handle_detach(&client->inner.reqhandle);
 	}
 }
 
@@ -1285,20 +1285,23 @@ xfrout_send(xfrout_ctx_t *xfr) {
 
 		isc_buffer_usedregion(&xfr->txbuf, &used);
 
-		isc_nmhandle_attach(xfr->client->inner.handle,
-				    &xfr->client->inner.sendhandle);
+		isc_nm_handle_attach(xfr->client->inner.handle,
+				     &xfr->client->inner.sendhandle);
 		if (xfr->idletime > 0) {
-			isc_nmhandle_setwritetimeout(
-				xfr->client->inner.sendhandle, xfr->idletime);
+			isc_nm_stream_handle_setwritetimeout(
+				isc_nm_handle_as_stream(
+					xfr->client->inner.sendhandle),
+				xfr->idletime);
 		}
-		isc_nm_send(xfr->client->inner.sendhandle, &used,
-			    xfrout_senddone, xfr);
+		isc_nm_stream_send(
+			isc_nm_handle_as_stream(xfr->client->inner.sendhandle),
+			&used, xfrout_senddone, xfr);
 		xfr->sends++;
 		xfr->cbytes = used.length;
 	} else {
 		ns_client_send(xfr->client);
 		xfr->stream->methods->pause(xfr->stream);
-		isc_nmhandle_detach(&xfr->client->inner.reqhandle);
+		isc_nm_handle_detach(&xfr->client->inner.reqhandle);
 		xfrout_ctx_destroy(&xfr);
 	}
 }
@@ -1662,17 +1665,18 @@ xfrout_ctx_destroy(xfrout_ctx_t **xfrp) {
 }
 
 static void
-xfrout_senddone(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
+xfrout_senddone(isc_nm_stream_handle_t *handle, isc_result_t result,
+		void *arg) {
 	xfrout_ctx_t *xfr = (xfrout_ctx_t *)arg;
 
 	REQUIRE(xfr->client->inner.tcp);
 
-	INSIST(handle == xfr->client->inner.handle);
+	INSIST(handle == isc_nm_handle_as_stream(xfr->client->inner.handle));
 
 	xfr->sends--;
 	INSIST(xfr->sends == 0);
 
-	isc_nmhandle_detach(&xfr->client->inner.sendhandle);
+	isc_nm_handle_detach(&xfr->client->inner.sendhandle);
 
 	/*
 	 * Update transfer statistics if sending succeeded, accounting for the
@@ -1715,7 +1719,7 @@ xfrout_senddone(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
 		 * We're done, unreference the handle and destroy the xfr
 		 * context.
 		 */
-		isc_nmhandle_detach(&xfr->client->inner.reqhandle);
+		isc_nm_handle_detach(&xfr->client->inner.reqhandle);
 		xfrout_ctx_destroy(&xfr);
 	}
 }
@@ -1733,7 +1737,7 @@ xfrout_maybe_destroy(xfrout_ctx_t *xfr) {
 	REQUIRE(xfr->shuttingdown);
 
 	ns_client_drop(xfr->client, ISC_R_CANCELED);
-	isc_nmhandle_detach(&xfr->client->inner.reqhandle);
+	isc_nm_handle_detach(&xfr->client->inner.reqhandle);
 	xfrout_ctx_destroy(&xfr);
 }
 

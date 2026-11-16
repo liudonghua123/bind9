@@ -42,20 +42,21 @@
 /*% ISCCC Message Structure */
 typedef struct isccc_ccmsg {
 	/* private (don't touch!) */
-	unsigned int	magic;
-	uint32_t	size;
-	isc_buffer_t   *buffer;
-	unsigned int	maxsize;
-	isc_mem_t      *mctx;
-	isc_nmhandle_t *handle;
-	isc_nm_cb_t	recv_cb;
-	void	       *recv_cbarg;
-	isc_nm_cb_t	send_cb;
-	void	       *send_cbarg;
+	unsigned int		magic;
+	uint32_t		size;
+	isc_buffer_t	       *buffer;
+	unsigned int		maxsize;
+	isc_mem_t	       *mctx;
+	isc_nm_stream_handle_t *handle;
+	isc_nm_stream_cb_t	recv_cb;
+	void		       *recv_cbarg;
+	isc_nm_stream_cb_t	send_cb;
+	void		       *send_cbarg;
 } isccc_ccmsg_t;
 
 void
-isccc_ccmsg_init(isc_mem_t *mctx, isc_nmhandle_t *handle, isccc_ccmsg_t *ccmsg);
+isccc_ccmsg_init(isc_mem_t *mctx, isc_nm_stream_handle_t *handle,
+		 isccc_ccmsg_t *ccmsg);
 /*%
  * Associate a cc message state with a given memory context and
  * netmgr handle. (Note that the caller must hold a reference to
@@ -88,7 +89,8 @@ isccc_ccmsg_setmaxsize(isccc_ccmsg_t *ccmsg, unsigned int maxsize);
  */
 
 void
-isccc_ccmsg_readmessage(isccc_ccmsg_t *ccmsg, isc_nm_cb_t cb, void *cbarg);
+isccc_ccmsg_readmessage(isccc_ccmsg_t *ccmsg, isc_nm_stream_cb_t cb,
+			void *cbarg);
 /*%
  * Schedule an event to be delivered when a command channel message is
  * readable, or when an error occurs on the socket.
@@ -107,7 +109,7 @@ isccc_ccmsg_readmessage(isccc_ccmsg_t *ccmsg, isc_nm_cb_t cb, void *cbarg);
 
 void
 isccc_ccmsg_sendmessage(isccc_ccmsg_t *ccmsg, isc_region_t *region,
-			isc_nm_cb_t cb, void *cbarg);
+			isc_nm_stream_cb_t cb, void *cbarg);
 /*%
  * Sends region over the command channel message.
  *

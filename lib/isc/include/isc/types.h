@@ -54,10 +54,13 @@ typedef struct isc_mem		 isc_mem_t;	      /*%< Memory */
 typedef struct isc_mempool	 isc_mempool_t;	      /*%< Memory Pool */
 typedef struct isc_netaddr	 isc_netaddr_t;	      /*%< Net Address */
 typedef struct isc_netaddrlink	 isc_netaddrlink_t; /*%< Linkable Net Address */
-typedef ISC_LIST(isc_netaddrlink_t) isc_netaddrlist_t; /*%< Net Address List */
-typedef struct isc_netprefix isc_netprefix_t;	       /*%< Net Prefix */
-typedef struct isc_nmsocket  isc_nmsocket_t; /*%< Network manager socket */
-typedef struct isc_nmhandle  isc_nmhandle_t; /*%< Network manager handle */
+typedef ISC_LIST(isc_netaddrlink_t) isc_netaddrlist_t;	/*%< Net Address List */
+typedef struct isc_netprefix	       isc_netprefix_t; /*%< Net Prefix */
+typedef struct isc_nm_stream_socket    isc_nm_stream_socket_t;
+typedef struct isc_nm_datagram_socket  isc_nm_datagram_socket_t;
+typedef struct isc_nm_stream_handle    isc_nm_stream_handle_t;
+typedef struct isc_nm_datagram_handle  isc_nm_datagram_handle_t;
+typedef struct isc_nm_handle	       isc_nm_handle_t;
 typedef struct isc_nm_proxyudplistener isc_nm_proxyudplistener_t;
 typedef struct isc_nm_udplistener      isc_nm_udplistener_t;
 typedef struct isc_portset	       isc_portset_t;	  /*%< Port Set */

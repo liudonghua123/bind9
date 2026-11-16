@@ -36,6 +36,13 @@
 #include <isc/string.h>
 #include <isc/util.h>
 
+static void
+nm_adapter_datagram_connect_cb(isc_nm_datagram_handle_t *handle,
+			       isc_result_t result, void *arg);
+static void
+nm_adapter_stream_connect_cb(isc_nm_stream_handle_t *handle,
+			     isc_result_t result, void *arg);
+
 typedef enum {
 	UDP,
 	TCP,
@@ -304,9 +311,9 @@ teardown(void) {
 }
 
 static void
-read_cb(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
+read_cb(isc_nm_handle_t *handle, isc_result_t eresult, isc_region_t *region,
 	void *cbarg) {
-	isc_nmhandle_t *readhandle = cbarg;
+	isc_nm_handle_t *readhandle = cbarg;
 
 	REQUIRE(handle != NULL);
 	REQUIRE(eresult == ISC_R_SUCCESS || eresult == ISC_R_CANCELED ||
@@ -324,12 +331,12 @@ read_cb(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 		}
 	}
 
-	isc_nmhandle_detach(&readhandle);
+	isc_nm_handle_detach(&readhandle);
 	isc_loopmgr_shutdown();
 }
 
 static void
-send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
+send_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg) {
 	REQUIRE(handle != NULL);
 	REQUIRE(eresult == ISC_R_SUCCESS || eresult == ISC_R_CANCELED ||
 		eresult == ISC_R_EOF);
@@ -337,8 +344,8 @@ send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 }
 
 static void
-connect_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
-	isc_nmhandle_t *readhandle = NULL;
+connect_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg) {
+	isc_nm_handle_t *readhandle = NULL;
 
 	REQUIRE(handle != NULL);
 	UNUSED(cbarg);
@@ -351,7 +358,7 @@ connect_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 		return;
 	}
 
-	isc_nmhandle_attach(handle, &readhandle);
+	isc_nm_handle_attach(handle, &readhandle);
 	isc_nm_read(handle, read_cb, readhandle);
 	isc_nm_send(handle, &message, send_cb, NULL);
 }
@@ -362,20 +369,23 @@ run_cb(void *arg) {
 
 	switch (protocol) {
 	case UDP:
-		isc_nm_udpconnect(&sockaddr_local, &sockaddr_remote, connect_cb,
-				  NULL, timeout);
+		isc_nm_udpconnect(&sockaddr_local, &sockaddr_remote,
+				  nm_adapter_datagram_connect_cb, NULL,
+				  timeout);
 		break;
 	case TCP:
 		isc_nm_streamdnsconnect(&sockaddr_local, &sockaddr_remote,
-					connect_cb, NULL, timeout, NULL, NULL,
-					NULL, ISC_NM_PROXY_NONE, NULL);
+					nm_adapter_stream_connect_cb, NULL,
+					timeout, NULL, NULL, NULL,
+					ISC_NM_PROXY_NONE, NULL);
 		break;
 	case DOT: {
 		isc_tlsctx_createclient(&tls_ctx);
 
 		isc_nm_streamdnsconnect(&sockaddr_local, &sockaddr_remote,
-					connect_cb, NULL, timeout, tls_ctx,
-					NULL, NULL, ISC_NM_PROXY_NONE, NULL);
+					nm_adapter_stream_connect_cb, NULL,
+					timeout, tls_ctx, NULL, NULL,
+					ISC_NM_PROXY_NONE, NULL);
 		break;
 	}
 #if HAVE_LIBNGHTTP2
@@ -395,8 +405,9 @@ run_cb(void *arg) {
 			isc_tlsctx_createclient(&tls_ctx);
 		}
 		isc_nm_httpconnect(&sockaddr_local, &sockaddr_remote, req_url,
-				   is_post, connect_cb, NULL, tls_ctx, NULL,
-				   NULL, timeout, ISC_NM_PROXY_NONE, NULL);
+				   is_post, nm_adapter_stream_connect_cb, NULL,
+				   tls_ctx, NULL, NULL, timeout,
+				   ISC_NM_PROXY_NONE, NULL);
 	} break;
 #endif
 	default:
@@ -421,4 +432,15 @@ main(int argc, char **argv) {
 	teardown();
 
 	return EXIT_SUCCESS;
+}
+
+static void
+nm_adapter_datagram_connect_cb(isc_nm_datagram_handle_t *handle,
+			       isc_result_t result, void *arg) {
+	connect_cb(isc_nm_handle_from_datagram(handle), result, arg);
+}
+static void
+nm_adapter_stream_connect_cb(isc_nm_stream_handle_t *handle,
+			     isc_result_t result, void *arg) {
+	connect_cb(isc_nm_handle_from_stream(handle), result, arg);
 }

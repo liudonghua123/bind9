@@ -115,7 +115,7 @@ static void
 idn_input(const char *src, char *dst, size_t dstlen);
 #endif /* HAVE_LIBIDN2 */
 
-isc_nmhandle_t *keep = NULL;
+isc_nm_stream_handle_t *keep = NULL;
 isc_sockaddr_t keepaddr;
 
 /*%
@@ -199,7 +199,7 @@ static void
 _cancel_lookup(dig_lookup_t *lookup, const char *file, unsigned int line);
 
 static void
-recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
+recv_done(isc_nm_handle_t *handle, isc_result_t eresult, isc_region_t *region,
 	  void *arg);
 
 static void
@@ -1479,7 +1479,7 @@ check_if_done(void) {
 		dighost_shutdown();
 
 		if (current_lookup == NULL && keep != NULL) {
-			isc_nmhandle_detach(&keep);
+			isc_nm_stream_handle_detach(&keep);
 		}
 	}
 }
@@ -2656,7 +2656,7 @@ nssearch_next(dig_lookup_t *l, dig_query_t *q) {
  * the query if the send was canceled.
  */
 static void
-send_done(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
+send_done(isc_nm_handle_t *handle, isc_result_t eresult, void *arg) {
 	dig_query_t *query = (dig_query_t *)arg;
 	dig_lookup_t *l = NULL;
 
@@ -2671,7 +2671,7 @@ send_done(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 
 	INSIST(!free_now);
 
-	isc_nmhandle_detach(&query->sendhandle);
+	isc_nm_handle_detach(&query->sendhandle);
 
 	lookup_attach(query->lookup, &l);
 
@@ -2842,7 +2842,7 @@ cleanup:
 }
 
 static void
-tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg);
+tcp_connected(isc_nm_stream_handle_t *handle, isc_result_t eresult, void *arg);
 
 /*%
  * Unlike start_udp, this can't be called multiple times with the same
@@ -2929,11 +2929,11 @@ start_tcp(dig_query_t *query) {
 	INSIST(query->handle == NULL);
 
 	if (keep != NULL && isc_sockaddr_equal(&keepaddr, &query->sockaddr)) {
-		query->handle = keep;
+		query->handle = isc_nm_handle_from_stream(keep);
 		launch_next_query(query);
 		return;
 	} else if (keep != NULL) {
-		isc_nmhandle_detach(&keep);
+		isc_nm_stream_handle_detach(&keep);
 	}
 
 	if (timeout != 0) {
@@ -3046,6 +3046,30 @@ print_query_size(dig_query_t *query) {
 }
 
 static void
+stream_send_done(isc_nm_stream_handle_t *handle, isc_result_t result,
+		 void *arg) {
+	send_done(isc_nm_handle_from_stream(handle), result, arg);
+}
+
+static void
+stream_recv_done(isc_nm_stream_handle_t *handle, isc_result_t result,
+		 isc_region_t *region, void *arg) {
+	recv_done(isc_nm_handle_from_stream(handle), result, region, arg);
+}
+
+static void
+datagram_send_done(isc_nm_datagram_handle_t *handle, isc_result_t result,
+		   void *arg) {
+	send_done(isc_nm_handle_from_datagram(handle), result, arg);
+}
+
+static void
+datagram_recv_done(isc_nm_datagram_handle_t *handle, isc_result_t result,
+		   isc_region_t *region, void *arg) {
+	recv_done(isc_nm_handle_from_datagram(handle), result, region, arg);
+}
+
+static void
 send_udp(dig_query_t *query) {
 	dig_query_t *sendquery = NULL;
 	isc_region_t r;
@@ -3060,9 +3084,10 @@ send_udp(dig_query_t *query) {
 		query->time_sent = isc_time_now();
 	}
 
-	isc_nmhandle_attach(query->handle, &query->sendhandle);
+	isc_nm_handle_attach(query->handle, &query->sendhandle);
 
-	isc_nm_send(query->handle, &r, send_done, sendquery);
+	isc_nm_datagram_send(isc_nm_handle_as_datagram(query->handle), &r,
+			     datagram_send_done, sendquery);
 	isc_refcount_increment0(&sendcount);
 	debug("sendcount=%" PRIuFAST32, isc_refcount_current(&sendcount));
 
@@ -3078,7 +3103,7 @@ send_udp(dig_query_t *query) {
 }
 
 static void
-udp_ready(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
+udp_ready(isc_nm_datagram_handle_t *handle, isc_result_t eresult, void *arg) {
 	dig_query_t *query = (dig_query_t *)arg;
 	dig_query_t *next = NULL;
 	char sockstr[ISC_SOCKADDR_FORMATSIZE];
@@ -3178,8 +3203,8 @@ udp_ready(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 	debug("recving with lookup=%p, query=%p, handle=%p", query->lookup,
 	      query, handle);
 
-	query->handle = handle;
-	isc_nmhandle_attach(handle, &query->readhandle);
+	query->handle = isc_nm_handle_from_datagram(handle);
+	isc_nm_handle_attach(query->handle, &query->readhandle);
 	isc_refcount_increment0(&recvcount);
 	debug("recvcount=%" PRIuFAST32, isc_refcount_current(&recvcount));
 
@@ -3188,9 +3213,9 @@ udp_ready(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 	}
 
 	debug("have local timeout of %d", local_timeout);
-	isc_nmhandle_settimeout(handle, local_timeout);
+	isc_nm_datagram_handle_settimeout(handle, local_timeout);
 
-	isc_nm_read(handle, recv_done, readquery);
+	isc_nm_datagram_read(handle, datagram_recv_done, readquery);
 	send_udp(readquery);
 
 	query_detach(&query);
@@ -3413,7 +3438,7 @@ launch_next_query(dig_query_t *query) {
 		return;
 	}
 
-	isc_nmhandle_attach(query->handle, &query->readhandle);
+	isc_nm_handle_attach(query->handle, &query->readhandle);
 	isc_refcount_increment0(&recvcount);
 	debug("recvcount=%" PRIuFAST32, isc_refcount_current(&recvcount));
 
@@ -3422,21 +3447,24 @@ launch_next_query(dig_query_t *query) {
 	}
 
 	debug("have local timeout of %d", local_timeout);
-	isc_nmhandle_settimeout(query->handle, local_timeout);
+	isc_nm_stream_handle_settimeout(isc_nm_handle_as_stream(query->handle),
+					local_timeout);
 
 	xfr = query->lookup->rdtype == dns_rdatatype_ixfr ||
 	      query->lookup->rdtype == dns_rdatatype_axfr;
 	if (xfr &&
-	    isc_nm_socket_type(query->handle) == isc_nm_streamdnssocket &&
+	    isc_nm_stream_socket_type(isc_nm_handle_as_stream(query->handle)) ==
+		    isc_nm_streamdnssocket &&
 	    query->lookup->tls_mode)
 	{
-		isc_result_t result = isc_nm_xfr_checkperm(query->handle);
+		isc_result_t result = isc_nm_stream_xfr_checkperm(
+			isc_nm_handle_as_stream(query->handle));
 		if (result != ISC_R_SUCCESS) {
 			dighost_error("zone transfers over the established TLS "
 				      "connection are not allowed: %s",
 				      isc_result_totext(result));
 			isc_refcount_decrement0(&recvcount);
-			isc_nmhandle_detach(&query->readhandle);
+			isc_nm_handle_detach(&query->readhandle);
 			cancel_lookup(l);
 			lookup_detach(&l);
 			clear_current_lookup();
@@ -3446,7 +3474,8 @@ launch_next_query(dig_query_t *query) {
 
 	query_attach(query, &readquery);
 
-	isc_nm_read(query->handle, recv_done, readquery);
+	isc_nm_stream_read(isc_nm_handle_as_stream(query->handle),
+			   stream_recv_done, readquery);
 
 	if (!query->first_soa_rcvd) {
 		dig_query_t *sendquery = NULL;
@@ -3460,11 +3489,12 @@ launch_next_query(dig_query_t *query) {
 		query_attach(query, &sendquery);
 		isc_buffer_usedregion(&query->sendbuf, &r);
 		if (keep != NULL) {
-			query->handle = keep;
+			query->handle = isc_nm_handle_from_stream(keep);
 		}
 
-		isc_nmhandle_attach(query->handle, &query->sendhandle);
-		isc_nm_send(query->handle, &r, send_done, sendquery);
+		isc_nm_handle_attach(query->handle, &query->sendhandle);
+		isc_nm_stream_send(isc_nm_handle_as_stream(query->handle), &r,
+				   stream_send_done, sendquery);
 		isc_refcount_increment0(&sendcount);
 		debug("sendcount=%" PRIuFAST32,
 		      isc_refcount_current(&sendcount));
@@ -3490,7 +3520,7 @@ launch_next_query(dig_query_t *query) {
  * question.
  */
 static void
-tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
+tcp_connected(isc_nm_stream_handle_t *handle, isc_result_t eresult, void *arg) {
 	dig_query_t *query = (dig_query_t *)arg;
 	dig_query_t *next = NULL;
 	char sockstr[ISC_SOCKADDR_FORMATSIZE];
@@ -3531,7 +3561,8 @@ tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 				"TLS peer certificate verification for "
 				"%s failed: %s",
 				sockstr,
-				isc_nm_verify_tls_peer_result_string(handle));
+				isc_nm_stream_verify_tls_peer_result_string(
+					handle));
 		} else if (query->lookup->rdtype == dns_rdatatype_ixfr ||
 			   query->lookup->rdtype == dns_rdatatype_axfr)
 		{
@@ -3606,14 +3637,14 @@ tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 
 	exitcode = 0;
 
-	query->handle = handle;
+	query->handle = isc_nm_handle_from_stream(handle);
 	if (keep_open) {
 		keepaddr = query->sockaddr;
 		if (keep != NULL) {
-			isc_nmhandle_detach(&keep);
+			isc_nm_stream_handle_detach(&keep);
 		}
 
-		isc_nmhandle_attach(handle, &keep);
+		isc_nm_stream_handle_attach(handle, &keep);
 	}
 
 	launch_next_query(query);
@@ -3748,7 +3779,7 @@ check_for_more_data(dig_lookup_t *lookup, dig_query_t *query,
 		}
 	}
 
-	isc_nmhandle_detach(&query->readhandle);
+	isc_nm_handle_detach(&query->readhandle);
 	launch_next_query(query);
 	query_detach(&query);
 	return false;
@@ -3859,7 +3890,7 @@ ednsvers(dns_rdataset_t *opt) {
  * based on the specifics of the user's request.
  */
 static void
-recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
+recv_done(isc_nm_handle_t *handle, isc_result_t eresult, isc_region_t *region,
 	  void *arg) {
 	dig_query_t *query = (dig_query_t *)arg;
 	isc_buffer_t b;
@@ -3893,7 +3924,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 	    query->canceled)
 	{
 		debug("recv_done: cancel");
-		isc_nmhandle_detach(&query->readhandle);
+		isc_nm_handle_detach(&query->readhandle);
 		if (eresult == ISC_R_SHUTTINGDOWN) {
 			cancel_all();
 		} else if (!query->canceled) {
@@ -4005,7 +4036,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 			requeue_lookup(l, true);
 
 			if (keep != NULL) {
-				isc_nmhandle_detach(&keep);
+				isc_nm_stream_handle_detach(&keep);
 			}
 
 			goto cancel_lookup;
@@ -4047,7 +4078,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 			}
 
 			if (keep != NULL) {
-				isc_nmhandle_detach(&keep);
+				isc_nm_stream_handle_detach(&keep);
 			}
 
 			goto cancel_lookup;
@@ -4057,7 +4088,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 	isc_buffer_init(&b, region->base, region->length);
 	isc_buffer_add(&b, region->length);
 
-	peer = isc_nmhandle_peeraddr(handle);
+	peer = isc_nm_handle_peeraddr(handle);
 
 	result = dns_message_peekheader(&b, &id, &msgflags);
 	if (result != ISC_R_SUCCESS || l->sendmsg->id != id) {
@@ -4380,7 +4411,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 			}
 
 			debug("have local timeout of %d", local_timeout);
-			isc_nmhandle_settimeout(query->handle, local_timeout);
+			isc_nm_handle_settimeout(query->handle, local_timeout);
 		}
 	}
 
@@ -4500,7 +4531,7 @@ cancel_lookup:
 next_lookup:
 	donext = true;
 detach_query:
-	isc_nmhandle_detach(&query->readhandle);
+	isc_nm_handle_detach(&query->readhandle);
 	query_detach(&query);
 	if (docancel) {
 		cancel_lookup(l);

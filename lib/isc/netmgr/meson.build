@@ -14,6 +14,9 @@ isc_srcset.add(when: nghttp2_dep, if_true: files('http.c'))
 isc_srcset.add(
     files(
         'netmgr.c',
+        'stream.c',
+        'datagram.c',
+        'handle.c',
         'proxystream.c',
         'proxyudp.c',
         'socket.c',

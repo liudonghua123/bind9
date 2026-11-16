@@ -64,7 +64,7 @@ typedef enum {
 } ns_query_rectype_t;
 
 /*%
- * Helper macros for accessing isc_nmhandle_t pointers for a specific recursion
+ * Helper macros for accessing isc_nm_handle_t pointers for a specific recursion
  * a given client is associated with.
  */
 #define HANDLE_RECTYPE_NORMAL(client) \
@@ -159,8 +159,8 @@ struct ns_query {
 	} redirect;
 
 	struct {
-		isc_nmhandle_t *handle;
-		dns_fetch_t    *fetch;
+		isc_nm_handle_t *handle;
+		dns_fetch_t	*fetch;
 	} recursions[RECTYPE_COUNT];
 
 	dns_keytag_t root_key_sentinel_keyid;
@@ -299,7 +299,7 @@ void
 ns_query_free(ns_client_t *client);
 
 void
-ns_query_start(ns_client_t *client, isc_nmhandle_t *handle);
+ns_query_start(ns_client_t *client, isc_nm_handle_t *handle);
 
 void
 ns_query_cancel(ns_client_t *client);

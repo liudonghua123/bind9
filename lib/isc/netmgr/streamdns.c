@@ -65,32 +65,32 @@
  */
 
 typedef struct streamdns_send_req {
-	isc_nm_cb_t cb;		   /* send callback */
-	void *cbarg;		   /* send callback argument */
-	isc_nmhandle_t *dnshandle; /* Stream DNS socket handle */
+	isc_nm_stream_cb_t cb;		   /* send callback */
+	void *cbarg;			   /* send callback argument */
+	isc_nm_stream_handle_t *dnshandle; /* Stream DNS socket handle */
 } streamdns_send_req_t;
 
 static streamdns_send_req_t *
-streamdns_get_send_req(isc_nmsocket_t *sock, isc_mem_t *mctx,
-		       isc__nm_uvreq_t *req);
+streamdns_get_send_req(isc_nm_stream_socket_t *sock, isc_mem_t *mctx,
+		       isc__nm_stream_uvreq_t *req);
 
 static void
 streamdns_put_send_req(isc_mem_t *mctx, streamdns_send_req_t *send_req,
 		       const bool force_destroy);
 
 static void
-streamdns_readcb(isc_nmhandle_t *handle, isc_result_t result,
+streamdns_readcb(isc_nm_stream_handle_t *handle, isc_result_t result,
 		 isc_region_t *region, void *cbarg);
 
 static void
-streamdns_failed_read_cb(isc_nmsocket_t *sock, const isc_result_t result,
-			 const bool async);
+streamdns_failed_read_cb(isc_nm_stream_socket_t *sock,
+			 const isc_result_t result, const bool async);
 
 static void
-streamdns_try_close_unused(isc_nmsocket_t *sock);
+streamdns_try_close_unused(isc_nm_stream_socket_t *sock);
 
 static bool
-streamdns_closing(isc_nmsocket_t *sock);
+streamdns_closing(isc_nm_stream_socket_t *sock);
 
 static void
 streamdns_resume_processing(void *arg);
@@ -98,38 +98,42 @@ static void
 async_streamdns_resume_processing(void *arg);
 
 static void
-streamdns_resumeread(isc_nmsocket_t *sock, isc_nmhandle_t *transphandle) {
+streamdns_resumeread(isc_nm_stream_socket_t *sock,
+		     isc_nm_stream_handle_t *transphandle) {
 	if (!sock->streamdns.reading) {
 		sock->streamdns.reading = true;
-		isc_nm_read(transphandle, streamdns_readcb, (void *)sock);
+		isc_nm_stream_read(transphandle, streamdns_readcb,
+				   (void *)sock);
 	}
 }
 
 static void
-streamdns_readmore(isc_nmsocket_t *sock, isc_nmhandle_t *transphandle) {
+streamdns_readmore(isc_nm_stream_socket_t *sock,
+		   isc_nm_stream_handle_t *transphandle) {
 	streamdns_resumeread(sock, transphandle);
 
 	/* Restart the timer only if there's a last single active handle */
-	isc_nmhandle_t *handle = ISC_LIST_HEAD(sock->active_handles);
+	isc_nm_stream_handle_t *handle = ISC_LIST_HEAD(sock->active_handles);
 	INSIST(handle != NULL);
 	if (ISC_LIST_NEXT(handle, active_link) == NULL) {
-		isc__nmsocket_timer_start(sock);
+		isc__nm_stream_socket_timer_start(sock);
 	}
 }
 
 static void
-streamdns_pauseread(isc_nmsocket_t *sock, isc_nmhandle_t *transphandle) {
+streamdns_pauseread(isc_nm_stream_socket_t *sock,
+		    isc_nm_stream_handle_t *transphandle) {
 	if (sock->streamdns.reading) {
 		sock->streamdns.reading = false;
-		isc_nm_read_stop(transphandle);
+		isc_nm_stream_read_stop(transphandle);
 	}
 }
 
 static bool
 streamdns_on_complete_dnsmessage(isc_dnsstream_assembler_t *dnsasm,
 				 isc_region_t *restrict region,
-				 isc_nmsocket_t *sock,
-				 isc_nmhandle_t *transphandle) {
+				 isc_nm_stream_socket_t *sock,
+				 isc_nm_stream_handle_t *transphandle) {
 	const bool last_datum = isc_dnsstream_assembler_remaininglength(
 					dnsasm) == region->length;
 	/*
@@ -148,11 +152,12 @@ streamdns_on_complete_dnsmessage(isc_dnsstream_assembler_t *dnsasm,
 			 * (streamdns_resume_processing()) is invoked.
 			 * That is required for pipelining support.
 			 */
-			isc_nmhandle_t *handle = isc__nmhandle_get(
-				sock, &sock->peer, &sock->iface);
+			isc_nm_stream_handle_t *handle =
+				isc__nm_stream_handle_get(sock, &sock->peer,
+							  &sock->iface);
 			sock->recv_cb(handle, ISC_R_SUCCESS, region,
 				      sock->recv_cbarg);
-			isc_nmhandle_detach(&handle);
+			isc_nm_stream_handle_detach(&handle);
 		} else {
 			/*
 			 * As on the client side we are supposed to stop
@@ -161,11 +166,11 @@ streamdns_on_complete_dnsmessage(isc_dnsstream_assembler_t *dnsasm,
 			 * from which we would need to detach before
 			 * calling the read callback anyway.
 			 */
-			isc_nmhandle_t *recv_handle = sock->recv_handle;
+			isc_nm_stream_handle_t *recv_handle = sock->recv_handle;
 			sock->recv_handle = NULL;
 			sock->recv_cb(recv_handle, ISC_R_SUCCESS, region,
 				      sock->recv_cbarg);
-			isc_nmhandle_detach(&recv_handle);
+			isc_nm_stream_handle_detach(&recv_handle);
 		}
 
 		if (streamdns_closing(sock)) {
@@ -182,7 +187,7 @@ streamdns_on_complete_dnsmessage(isc_dnsstream_assembler_t *dnsasm,
 	}
 	INSIST(sock->active_handles_cur <= sock->active_handles_max);
 
-	isc__nmsocket_timer_stop(sock);
+	isc__nm_stream_socket_timer_stop(sock);
 	if (stop) {
 		streamdns_pauseread(sock, transphandle);
 	} else if (last_datum) {
@@ -196,7 +201,8 @@ streamdns_on_complete_dnsmessage(isc_dnsstream_assembler_t *dnsasm,
 		 * Process more DNS messages in the next loop tick.
 		 */
 		streamdns_pauseread(sock, transphandle);
-		isc__nmsocket_attach(sock, &(isc_nmsocket_t *){ NULL });
+		isc__nm_stream_socket_attach(
+			sock, &(isc_nm_stream_socket_t *){ NULL });
 		isc_async_run(sock->worker->loop,
 			      async_streamdns_resume_processing, sock);
 	}
@@ -215,8 +221,9 @@ streamdns_on_dnsmessage_data_cb(isc_dnsstream_assembler_t *dnsasm,
 				const isc_result_t result,
 				isc_region_t *restrict region, void *cbarg,
 				void *userarg) {
-	isc_nmsocket_t *sock = (isc_nmsocket_t *)cbarg;
-	isc_nmhandle_t *transphandle = (isc_nmhandle_t *)userarg;
+	isc_nm_stream_socket_t *sock = (isc_nm_stream_socket_t *)cbarg;
+	isc_nm_stream_handle_t *transphandle =
+		(isc_nm_stream_handle_t *)userarg;
 
 	switch (result) {
 	case ISC_R_SUCCESS:
@@ -250,8 +257,8 @@ streamdns_on_dnsmessage_data_cb(isc_dnsstream_assembler_t *dnsasm,
 }
 
 static void
-streamdns_handle_incoming_data(isc_nmsocket_t *sock,
-			       isc_nmhandle_t *transphandle,
+streamdns_handle_incoming_data(isc_nm_stream_socket_t *sock,
+			       isc_nm_stream_handle_t *transphandle,
 			       void *restrict data, size_t len) {
 	isc_dnsstream_assembler_t *dnsasm = sock->streamdns.input;
 
@@ -264,15 +271,15 @@ streamdns_handle_incoming_data(isc_nmsocket_t *sock,
 	streamdns_try_close_unused(sock);
 }
 
-static isc_nmsocket_t *
+static isc_nm_stream_socket_t *
 streamdns_sock_new(isc__networker_t *worker, const isc_nmsocket_type_t type,
 		   isc_sockaddr_t *addr, const bool is_server) {
-	isc_nmsocket_t *sock;
+	isc_nm_stream_socket_t *sock;
 	INSIST(type == isc_nm_streamdnssocket ||
 	       type == isc_nm_streamdnslistener);
 
-	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, type, addr, NULL);
+	sock = isc_mempool_get(worker->stream_socket_pool);
+	isc__nm_stream_socket_init(sock, worker, type, addr, NULL);
 	sock->result = ISC_R_UNSET;
 	if (type == isc_nm_streamdnssocket) {
 		sock->read_timeout = isc_nm_getinitialtimeout();
@@ -287,13 +294,14 @@ streamdns_sock_new(isc__networker_t *worker, const isc_nmsocket_type_t type,
 }
 
 static void
-streamdns_call_connect_cb(isc_nmsocket_t *sock, isc_nmhandle_t *handle,
+streamdns_call_connect_cb(isc_nm_stream_socket_t *sock,
+			  isc_nm_stream_handle_t *handle,
 			  const isc_result_t result) {
 	sock->connecting = false;
 	INSIST(sock->connect_cb != NULL);
 	sock->connect_cb(handle, result, sock->connect_cbarg);
 	if (result != ISC_R_SUCCESS) {
-		isc__nmsocket_clearcb(handle->sock);
+		isc__nm_stream_socket_clearcb(handle->sock);
 	} else {
 		sock->connected = true;
 	}
@@ -301,12 +309,12 @@ streamdns_call_connect_cb(isc_nmsocket_t *sock, isc_nmhandle_t *handle,
 }
 
 static void
-streamdns_save_alpn_status(isc_nmsocket_t *dnssock,
-			   isc_nmhandle_t *transp_handle) {
+streamdns_save_alpn_status(isc_nm_stream_socket_t *dnssock,
+			   isc_nm_stream_handle_t *transp_handle) {
 	const unsigned char *alpn = NULL;
 	unsigned int alpnlen = 0;
 
-	isc__nmhandle_get_selected_alpn(transp_handle, &alpn, &alpnlen);
+	isc__nm_stream_handle_get_selected_alpn(transp_handle, &alpn, &alpnlen);
 	if (alpn != NULL && alpnlen == ISC_TLS_DOT_PROTO_ALPN_ID_LEN &&
 	    memcmp(ISC_TLS_DOT_PROTO_ALPN_ID, alpn,
 		   ISC_TLS_DOT_PROTO_ALPN_ID_LEN) == 0)
@@ -316,10 +324,10 @@ streamdns_save_alpn_status(isc_nmsocket_t *dnssock,
 }
 
 static void
-streamdns_transport_connected(isc_nmhandle_t *handle, isc_result_t result,
-			      void *cbarg) {
-	isc_nmsocket_t *sock = (isc_nmsocket_t *)cbarg;
-	isc_nmhandle_t *streamhandle = NULL;
+streamdns_transport_connected(isc_nm_stream_handle_t *handle,
+			      isc_result_t result, void *cbarg) {
+	isc_nm_stream_socket_t *sock = (isc_nm_stream_socket_t *)cbarg;
+	isc_nm_stream_handle_t *streamhandle = NULL;
 
 	REQUIRE(VALID_NMSOCK(sock));
 
@@ -348,24 +356,25 @@ streamdns_transport_connected(isc_nmhandle_t *handle, isc_result_t result,
 
 	INSIST(VALID_NMHANDLE(handle));
 
-	sock->iface = isc_nmhandle_localaddr(handle);
-	sock->peer = isc_nmhandle_peeraddr(handle);
-	if (isc__nmsocket_closing(handle->sock)) {
+	sock->iface = isc_nm_stream_handle_localaddr(handle);
+	sock->peer = isc_nm_stream_handle_peeraddr(handle);
+	if (isc__nm_stream_socket_closing(handle->sock)) {
 		result = ISC_R_SHUTTINGDOWN;
 		goto error;
 	}
 
-	isc_nmhandle_attach(handle, &sock->outerhandle);
+	isc_nm_stream_handle_attach(handle, &sock->outerhandle);
 	sock->active = true;
 
 	handle->sock->streamdns.sock = sock;
 
 	streamdns_save_alpn_status(sock, handle);
-	isc__nmhandle_set_manual_timer(sock->outerhandle, true);
-	streamhandle = isc__nmhandle_get(sock, &sock->peer, &sock->iface);
-	(void)isc_nmhandle_set_tcp_nodelay(sock->outerhandle, true);
+	isc__nm_stream_handle_set_manual_timer(sock->outerhandle, true);
+	streamhandle = isc__nm_stream_handle_get(sock, &sock->peer,
+						 &sock->iface);
+	(void)isc_nm_stream_handle_set_tcp_nodelay(sock->outerhandle, true);
 	streamdns_call_connect_cb(sock, streamhandle, result);
-	isc_nmhandle_detach(&streamhandle);
+	isc_nm_stream_handle_detach(&streamhandle);
 
 	return;
 error:
@@ -376,23 +385,24 @@ error:
 		 */
 		INSIST(VALID_NMHANDLE(handle));
 		sock->streamdns.tls_verify_error =
-			isc_nm_verify_tls_peer_result_string(handle);
+			isc_nm_stream_verify_tls_peer_result_string(handle);
 	}
-	streamhandle = isc__nmhandle_get(sock, NULL, NULL);
+	streamhandle = isc__nm_stream_handle_get(sock, NULL, NULL);
 	sock->closed = true;
 	streamdns_call_connect_cb(sock, streamhandle, result);
-	isc_nmhandle_detach(&streamhandle);
-	isc__nmsocket_detach(&sock);
+	isc_nm_stream_handle_detach(&streamhandle);
+	isc__nm_stream_socket_detach(&sock);
 }
 
 void
 isc_nm_streamdnsconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
-			isc_nm_cb_t cb, void *cbarg, unsigned int timeout,
-			isc_tlsctx_t *tlsctx, const char *sni_hostname,
+			isc_nm_stream_cb_t cb, void *cbarg,
+			unsigned int timeout, isc_tlsctx_t *tlsctx,
+			const char *sni_hostname,
 			isc_tlsctx_client_session_cache_t *client_sess_cache,
 			isc_nm_proxy_type_t proxy_type,
 			isc_nm_proxyheader_info_t *proxy_info) {
-	isc_nmsocket_t *nsock = NULL;
+	isc_nm_stream_socket_t *nsock = NULL;
 	isc__networker_t *worker = isc__networker_current();
 
 	if (isc__nm_closing(worker)) {
@@ -446,8 +456,8 @@ isc_nm_streamdnsconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
 }
 
 bool
-isc__nmsocket_streamdns_timer_running(isc_nmsocket_t *sock) {
-	isc_nmsocket_t *transp_sock;
+isc__nmsocket_streamdns_timer_running(isc_nm_stream_socket_t *sock) {
+	isc_nm_stream_socket_t *transp_sock;
 
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_streamdnssocket);
@@ -460,12 +470,12 @@ isc__nmsocket_streamdns_timer_running(isc_nmsocket_t *sock) {
 	transp_sock = sock->outerhandle->sock;
 	INSIST(VALID_NMSOCK(transp_sock));
 
-	return isc__nmsocket_timer_running(transp_sock);
+	return isc__nm_stream_socket_timer_running(transp_sock);
 }
 
 void
-isc__nmsocket_streamdns_timer_stop(isc_nmsocket_t *sock) {
-	isc_nmsocket_t *transp_sock;
+isc__nmsocket_streamdns_timer_stop(isc_nm_stream_socket_t *sock) {
+	isc_nm_stream_socket_t *transp_sock;
 
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_streamdnssocket);
@@ -478,12 +488,12 @@ isc__nmsocket_streamdns_timer_stop(isc_nmsocket_t *sock) {
 	transp_sock = sock->outerhandle->sock;
 	INSIST(VALID_NMSOCK(transp_sock));
 
-	isc__nmsocket_timer_stop(transp_sock);
+	isc__nm_stream_socket_timer_stop(transp_sock);
 }
 
 void
-isc__nmsocket_streamdns_timer_restart(isc_nmsocket_t *sock) {
-	isc_nmsocket_t *transp_sock;
+isc__nmsocket_streamdns_timer_restart(isc_nm_stream_socket_t *sock) {
+	isc_nm_stream_socket_t *transp_sock;
 
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_streamdnssocket);
@@ -496,12 +506,12 @@ isc__nmsocket_streamdns_timer_restart(isc_nmsocket_t *sock) {
 	transp_sock = sock->outerhandle->sock;
 	INSIST(VALID_NMSOCK(transp_sock));
 
-	isc__nmsocket_timer_restart(transp_sock);
+	isc__nm_stream_socket_timer_restart(transp_sock);
 }
 
 static void
-streamdns_failed_read_cb(isc_nmsocket_t *sock, const isc_result_t result,
-			 const bool async) {
+streamdns_failed_read_cb(isc_nm_stream_socket_t *sock,
+			 const isc_result_t result, const bool async) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(result != ISC_R_SUCCESS);
 
@@ -512,40 +522,42 @@ streamdns_failed_read_cb(isc_nmsocket_t *sock, const isc_result_t result,
 
 	if (sock->client && result == ISC_R_TIMEDOUT) {
 		if (sock->recv_cb != NULL) {
-			isc__nm_uvreq_t *req = isc__nm_get_read_req(sock, NULL);
-			isc__nm_readcb(sock, req, ISC_R_TIMEDOUT, false);
+			isc__nm_stream_uvreq_t *req =
+				isc__nm_stream_get_read_req(sock, NULL);
+			isc__nm_stream_readcb(sock, req, ISC_R_TIMEDOUT, false);
 		}
 
-		if (isc__nmsocket_timer_running(sock)) {
+		if (isc__nm_stream_socket_timer_running(sock)) {
 			/* Timer was restarted, bail-out */
 			return;
 		}
 
-		isc__nmsocket_clearcb(sock);
+		isc__nm_stream_socket_clearcb(sock);
 
 		goto destroy;
 	}
 
 	isc_dnsstream_assembler_clear(sock->streamdns.input);
 
-	/* Nobody expects the callback if isc_nm_read() wasn't called */
+	/* Nobody expects the callback if isc_nm_stream_read() wasn't called */
 	if (!sock->client || sock->reading) {
 		sock->reading = false;
 
 		if (sock->recv_cb != NULL) {
-			isc__nm_uvreq_t *req = isc__nm_get_read_req(sock, NULL);
-			isc__nmsocket_clearcb(sock);
-			isc__nm_readcb(sock, req, result, async);
+			isc__nm_stream_uvreq_t *req =
+				isc__nm_stream_get_read_req(sock, NULL);
+			isc__nm_stream_socket_clearcb(sock);
+			isc__nm_stream_readcb(sock, req, result, async);
 		}
 	}
 
 destroy:
-	isc__nmsocket_prep_destroy(sock);
+	isc__nm_stream_socket_prep_destroy(sock);
 }
 
 void
-isc__nm_streamdns_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
-				 const bool async) {
+isc__nm_streamdns_failed_read_cb(isc_nm_stream_socket_t *sock,
+				 isc_result_t result, const bool async) {
 	REQUIRE(result != ISC_R_SUCCESS);
 	REQUIRE(sock->type == isc_nm_streamdnssocket);
 	sock->streamdns.reading = false;
@@ -553,9 +565,9 @@ isc__nm_streamdns_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
 }
 
 static void
-streamdns_readcb(isc_nmhandle_t *handle, isc_result_t result,
+streamdns_readcb(isc_nm_stream_handle_t *handle, isc_result_t result,
 		 isc_region_t *region, void *cbarg) {
-	isc_nmsocket_t *sock = (isc_nmsocket_t *)cbarg;
+	isc_nm_stream_socket_t *sock = (isc_nm_stream_socket_t *)cbarg;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(sock));
@@ -574,7 +586,7 @@ streamdns_readcb(isc_nmhandle_t *handle, isc_result_t result,
 }
 
 static void
-streamdns_try_close_unused(isc_nmsocket_t *sock) {
+streamdns_try_close_unused(isc_nm_stream_socket_t *sock) {
 	if (sock->recv_handle == NULL && sock->streamdns.nsending == 0) {
 		/*
 		 * The socket is unused after calling the callback. Let's close
@@ -582,15 +594,15 @@ streamdns_try_close_unused(isc_nmsocket_t *sock) {
 		 */
 		/* FIXME: call failed_read_cb(?) */
 		if (sock->outerhandle != NULL) {
-			isc_nmhandle_detach(&sock->outerhandle);
+			isc_nm_stream_handle_detach(&sock->outerhandle);
 		}
-		isc__nmsocket_prep_destroy(sock);
+		isc__nm_stream_socket_prep_destroy(sock);
 	}
 }
 
 static streamdns_send_req_t *
-streamdns_get_send_req(isc_nmsocket_t *sock, isc_mem_t *mctx,
-		       isc__nm_uvreq_t *req) {
+streamdns_get_send_req(isc_nm_stream_socket_t *sock, isc_mem_t *mctx,
+		       isc__nm_stream_uvreq_t *req) {
 	streamdns_send_req_t *send_req;
 
 	if (sock->streamdns.send_req != NULL) {
@@ -609,7 +621,7 @@ streamdns_get_send_req(isc_nmsocket_t *sock, isc_mem_t *mctx,
 	/* Initialise the send request object */
 	send_req->cb = req->cb.send;
 	send_req->cbarg = req->cbarg;
-	isc_nmhandle_attach(req->handle, &send_req->dnshandle);
+	isc_nm_stream_handle_attach(req->handle, &send_req->dnshandle);
 
 	sock->streamdns.nsending++;
 
@@ -624,9 +636,9 @@ streamdns_put_send_req(isc_mem_t *mctx, streamdns_send_req_t *send_req,
 	 * wrapping up.
 	 */
 	if (!force_destroy) {
-		isc_nmsocket_t *sock = send_req->dnshandle->sock;
+		isc_nm_stream_socket_t *sock = send_req->dnshandle->sock;
 		sock->streamdns.nsending--;
-		isc_nmhandle_detach(&send_req->dnshandle);
+		isc_nm_stream_handle_detach(&send_req->dnshandle);
 		if (sock->streamdns.send_req == NULL) {
 			sock->streamdns.send_req = send_req;
 			/*
@@ -641,12 +653,13 @@ streamdns_put_send_req(isc_mem_t *mctx, streamdns_send_req_t *send_req,
 }
 
 static void
-streamdns_writecb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
+streamdns_writecb(isc_nm_stream_handle_t *handle, isc_result_t result,
+		  void *cbarg) {
 	streamdns_send_req_t *send_req = (streamdns_send_req_t *)cbarg;
 	isc_mem_t *mctx;
-	isc_nm_cb_t cb;
+	isc_nm_stream_cb_t cb;
 	void *send_cbarg;
-	isc_nmhandle_t *dnshandle = NULL;
+	isc_nm_stream_handle_t *dnshandle = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMHANDLE(send_req->dnshandle));
@@ -657,25 +670,25 @@ streamdns_writecb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 	cb = send_req->cb;
 	send_cbarg = send_req->cbarg;
 
-	isc_nmhandle_attach(send_req->dnshandle, &dnshandle);
+	isc_nm_stream_handle_attach(send_req->dnshandle, &dnshandle);
 	/* try to keep the send request object for reuse */
 	streamdns_put_send_req(mctx, send_req, false);
 	cb(dnshandle, result, send_cbarg);
 	streamdns_try_close_unused(dnshandle->sock);
-	isc_nmhandle_detach(&dnshandle);
+	isc_nm_stream_handle_detach(&dnshandle);
 }
 
 static bool
-streamdns_closing(isc_nmsocket_t *sock) {
-	return isc__nmsocket_closing(sock) || isc__nm_closing(sock->worker) ||
-	       sock->outerhandle == NULL ||
+streamdns_closing(isc_nm_stream_socket_t *sock) {
+	return isc__nm_stream_socket_closing(sock) ||
+	       isc__nm_closing(sock->worker) || sock->outerhandle == NULL ||
 	       (sock->outerhandle != NULL &&
-		isc__nmsocket_closing(sock->outerhandle->sock));
+		isc__nm_stream_socket_closing(sock->outerhandle->sock));
 }
 
 static void
 streamdns_resume_processing(void *arg) {
-	isc_nmsocket_t *sock = (isc_nmsocket_t *)arg;
+	isc_nm_stream_socket_t *sock = (isc_nm_stream_socket_t *)arg;
 
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->tid == isc_tid());
@@ -696,17 +709,18 @@ streamdns_resume_processing(void *arg) {
 
 static void
 async_streamdns_resume_processing(void *arg) {
-	isc_nmsocket_t *sock = (isc_nmsocket_t *)arg;
+	isc_nm_stream_socket_t *sock = (isc_nm_stream_socket_t *)arg;
 
 	streamdns_resume_processing(sock);
 
-	isc__nmsocket_detach(&sock);
+	isc__nm_stream_socket_detach(&sock);
 }
 
 static isc_result_t
-streamdns_accept_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
-	isc_nmsocket_t *listensock = (isc_nmsocket_t *)cbarg;
-	isc_nmsocket_t *nsock;
+streamdns_accept_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
+		    void *cbarg) {
+	isc_nm_stream_socket_t *listensock = (isc_nm_stream_socket_t *)cbarg;
+	isc_nm_stream_socket_t *nsock;
 	isc_sockaddr_t iface;
 	isc_tid_t tid = isc_tid();
 
@@ -722,41 +736,42 @@ streamdns_accept_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 	REQUIRE(VALID_NMSOCK(listensock));
 	REQUIRE(listensock->type == isc_nm_streamdnslistener);
 
-	iface = isc_nmhandle_localaddr(handle);
+	iface = isc_nm_stream_handle_localaddr(handle);
 	nsock = streamdns_sock_new(handle->sock->worker, isc_nm_streamdnssocket,
 				   &iface, true);
 	nsock->recv_cb = listensock->recv_cb;
 	nsock->recv_cbarg = listensock->recv_cbarg;
 
-	nsock->peer = isc_nmhandle_peeraddr(handle);
+	nsock->peer = isc_nm_stream_handle_peeraddr(handle);
 	nsock->tid = tid;
 	nsock->read_timeout = isc_nm_getinitialtimeout();
 	nsock->accepting = true;
 	nsock->active = true;
 
-	isc__nmsocket_attach(handle->sock, &nsock->listener);
-	isc_nmhandle_attach(handle, &nsock->outerhandle);
+	isc__nm_stream_socket_attach(handle->sock, &nsock->listener);
+	isc_nm_stream_handle_attach(handle, &nsock->outerhandle);
 	handle->sock->streamdns.sock = nsock;
 
 	streamdns_save_alpn_status(nsock, handle);
 
-	nsock->recv_handle = isc__nmhandle_get(nsock, NULL, &iface);
+	nsock->recv_handle = isc__nm_stream_handle_get(nsock, NULL, &iface);
 	INSIST(listensock->accept_cb != NULL);
 	result = listensock->accept_cb(nsock->recv_handle, result,
 				       listensock->accept_cbarg);
 	if (result != ISC_R_SUCCESS) {
-		isc_nmhandle_detach(&nsock->recv_handle);
-		isc__nmsocket_detach(&nsock->listener);
-		isc_nmhandle_detach(&nsock->outerhandle);
+		isc_nm_stream_handle_detach(&nsock->recv_handle);
+		isc__nm_stream_socket_detach(&nsock->listener);
+		isc_nm_stream_handle_detach(&nsock->outerhandle);
 		nsock->closed = true;
 		goto exit;
 	}
 
 	nsock->closehandle_cb = streamdns_resume_processing;
-	isc__nmhandle_set_manual_timer(nsock->outerhandle, true);
+	isc__nm_stream_handle_set_manual_timer(nsock->outerhandle, true);
 	/* settimeout restarts the timer */
-	isc_nmhandle_settimeout(nsock->outerhandle, isc_nm_getinitialtimeout());
-	(void)isc_nmhandle_set_tcp_nodelay(nsock->outerhandle, true);
+	isc_nm_stream_handle_settimeout(nsock->outerhandle,
+					isc_nm_getinitialtimeout());
+	(void)isc_nm_stream_handle_set_tcp_nodelay(nsock->outerhandle, true);
 	streamdns_handle_incoming_data(nsock, nsock->outerhandle, NULL, 0);
 
 exit:
@@ -767,12 +782,13 @@ exit:
 
 isc_result_t
 isc_nm_listenstreamdns(uint32_t workers, isc_sockaddr_t *iface,
-		       isc_nm_recv_cb_t recv_cb, void *recv_cbarg,
-		       isc_nm_accept_cb_t accept_cb, void *accept_cbarg,
+		       isc_nm_stream_recv_cb_t recv_cb, void *recv_cbarg,
+		       isc_nm_stream_accept_cb_t accept_cb, void *accept_cbarg,
 		       int backlog, isc_quota_t *quota, isc_tlsctx_t *tlsctx,
-		       isc_nm_proxy_type_t proxy_type, isc_nmsocket_t **sockp) {
+		       isc_nm_proxy_type_t proxy_type,
+		       isc_nm_stream_socket_t **sockp) {
 	isc_result_t result = ISC_R_FAILURE;
-	isc_nmsocket_t *listener = NULL;
+	isc_nm_stream_socket_t *listener = NULL;
 	isc__networker_t *worker = isc__networker_current();
 
 	REQUIRE(isc_tid() == 0);
@@ -824,7 +840,7 @@ isc_nm_listenstreamdns(uint32_t workers, isc_sockaddr_t *iface,
 
 	if (result != ISC_R_SUCCESS) {
 		listener->closed = true;
-		isc__nmsocket_detach(&listener);
+		isc__nm_stream_socket_detach(&listener);
 		return result;
 	}
 
@@ -837,7 +853,8 @@ isc_nm_listenstreamdns(uint32_t workers, isc_sockaddr_t *iface,
 	listener->active = true;
 	INSIST(listener->outer->streamdns.listener == NULL);
 	listener->nchildren = listener->outer->nchildren;
-	isc__nmsocket_attach(listener, &listener->outer->streamdns.listener);
+	isc__nm_stream_socket_attach(listener,
+				     &listener->outer->streamdns.listener);
 
 	*sockp = listener;
 
@@ -845,7 +862,7 @@ isc_nm_listenstreamdns(uint32_t workers, isc_sockaddr_t *iface,
 }
 
 void
-isc__nm_streamdns_cleanup_data(isc_nmsocket_t *sock) {
+isc__nm_streamdns_cleanup_data(isc_nm_stream_socket_t *sock) {
 	switch (sock->type) {
 	case isc_nm_streamdnssocket:
 		isc_dnsstream_assembler_free(&sock->streamdns.input);
@@ -860,21 +877,21 @@ isc__nm_streamdns_cleanup_data(isc_nmsocket_t *sock) {
 		break;
 	case isc_nm_streamdnslistener:
 		if (sock->outer) {
-			isc__nmsocket_detach(&sock->outer);
+			isc__nm_stream_socket_detach(&sock->outer);
 		}
 		break;
 	case isc_nm_tlslistener:
 	case isc_nm_tcplistener:
 	case isc_nm_proxystreamlistener:
 		if (sock->streamdns.listener != NULL) {
-			isc__nmsocket_detach(&sock->streamdns.listener);
+			isc__nm_stream_socket_detach(&sock->streamdns.listener);
 		}
 		break;
 	case isc_nm_tlssocket:
 	case isc_nm_tcpsocket:
 	case isc_nm_proxystreamsocket:
 		if (sock->streamdns.sock != NULL) {
-			isc__nmsocket_detach(&sock->streamdns.sock);
+			isc__nm_stream_socket_detach(&sock->streamdns.sock);
 		}
 		break;
 	default:
@@ -884,7 +901,7 @@ isc__nm_streamdns_cleanup_data(isc_nmsocket_t *sock) {
 
 static void
 streamdns_read_cb(void *arg) {
-	isc_nmsocket_t *sock = arg;
+	isc_nm_stream_socket_t *sock = arg;
 
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->tid == isc_tid());
@@ -903,13 +920,13 @@ streamdns_read_cb(void *arg) {
 	INSIST(VALID_NMHANDLE(sock->outerhandle));
 	streamdns_handle_incoming_data(sock, sock->outerhandle, NULL, 0);
 detach:
-	isc__nmsocket_detach(&sock);
+	isc__nm_stream_socket_detach(&sock);
 }
 
 void
-isc__nm_streamdns_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb,
-		       void *cbarg) {
-	isc_nmsocket_t *sock = NULL;
+isc__nm_streamdns_read(isc_nm_stream_handle_t *handle,
+		       isc_nm_stream_recv_cb_t cb, void *cbarg) {
+	isc_nm_stream_socket_t *sock = NULL;
 	bool closing = false;
 
 	REQUIRE(VALID_NMHANDLE(handle));
@@ -925,7 +942,7 @@ isc__nm_streamdns_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb,
 	sock->recv_cbarg = cbarg;
 	sock->reading = true;
 	if (sock->recv_handle == NULL) {
-		isc_nmhandle_attach(handle, &sock->recv_handle);
+		isc_nm_stream_handle_attach(handle, &sock->recv_handle);
 	}
 
 	/*
@@ -944,7 +961,8 @@ isc__nm_streamdns_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb,
 	if (!closing && isc_dnsstream_assembler_result(sock->streamdns.input) ==
 				ISC_R_UNSET)
 	{
-		isc__nmsocket_attach(sock, &(isc_nmsocket_t *){ NULL });
+		isc__nm_stream_socket_attach(
+			sock, &(isc_nm_stream_socket_t *){ NULL });
 		streamdns_read_cb(sock);
 		return;
 	}
@@ -960,16 +978,17 @@ isc__nm_streamdns_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb,
 	 *    asynchronous to keep the socket state consistent.
 	 */
 
-	isc__nmsocket_attach(sock, &(isc_nmsocket_t *){ NULL });
+	isc__nm_stream_socket_attach(sock, &(isc_nm_stream_socket_t *){ NULL });
 	sock->processing = true;
 	isc_job_run(sock->worker->loop, &sock->job, streamdns_read_cb, sock);
 }
 
 void
-isc__nm_streamdns_send(isc_nmhandle_t *handle, const isc_region_t *region,
-		       isc_nm_cb_t cb, void *cbarg) {
-	isc__nm_uvreq_t *uvreq = NULL;
-	isc_nmsocket_t *sock = NULL;
+isc__nm_streamdns_send(isc_nm_stream_handle_t *handle,
+		       const isc_region_t *region, isc_nm_stream_cb_t cb,
+		       void *cbarg) {
+	isc__nm_stream_uvreq_t *uvreq = NULL;
+	isc_nm_stream_socket_t *sock = NULL;
 	streamdns_send_req_t *send_req;
 	isc_mem_t *mctx;
 	isc_region_t data = { 0 };
@@ -983,15 +1002,16 @@ isc__nm_streamdns_send(isc_nmhandle_t *handle, const isc_region_t *region,
 	REQUIRE(sock->type == isc_nm_streamdnssocket);
 	REQUIRE(sock->tid == isc_tid());
 
-	uvreq = isc__nm_uvreq_get(sock);
-	isc_nmhandle_attach(handle, &uvreq->handle);
+	uvreq = isc__nm_stream_uvreq_get(sock);
+	isc_nm_stream_handle_attach(handle, &uvreq->handle);
 	uvreq->cb.send = cb;
 	uvreq->cbarg = cbarg;
 	uvreq->uvbuf.base = (char *)region->base;
 	uvreq->uvbuf.len = region->length;
 
 	if (streamdns_closing(sock)) {
-		isc__nm_failed_send_cb(sock, uvreq, ISC_R_CANCELED, true);
+		isc__nm_stream_failed_send_cb(sock, uvreq, ISC_R_CANCELED,
+					      true);
 		return;
 	}
 
@@ -1004,31 +1024,31 @@ isc__nm_streamdns_send(isc_nmhandle_t *handle, const isc_region_t *region,
 	send_req = streamdns_get_send_req(sock, mctx, uvreq);
 	data.base = (unsigned char *)uvreq->uvbuf.base;
 	data.length = uvreq->uvbuf.len;
-	isc__nm_senddns(sock->outerhandle, &data, streamdns_writecb,
-			(void *)send_req);
+	isc__nm_stream_senddns(sock->outerhandle, &data, streamdns_writecb,
+			       (void *)send_req);
 
-	isc__nm_uvreq_put(&uvreq);
+	isc__nm_stream_uvreq_put(&uvreq);
 }
 
 static void
-streamdns_close_direct(isc_nmsocket_t *sock) {
+streamdns_close_direct(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->tid == isc_tid());
 
 	if (sock->outerhandle != NULL) {
 		sock->streamdns.reading = false;
-		isc__nmsocket_timer_stop(sock);
-		isc_nm_read_stop(sock->outerhandle);
-		isc_nmhandle_close(sock->outerhandle);
-		isc_nmhandle_detach(&sock->outerhandle);
+		isc__nm_stream_socket_timer_stop(sock);
+		isc_nm_stream_read_stop(sock->outerhandle);
+		isc_nm_stream_handle_close(sock->outerhandle);
+		isc_nm_stream_handle_detach(&sock->outerhandle);
 	}
 
 	if (sock->listener != NULL) {
-		isc__nmsocket_detach(&sock->listener);
+		isc__nm_stream_socket_detach(&sock->listener);
 	}
 
 	if (sock->recv_handle != NULL) {
-		isc_nmhandle_detach(&sock->recv_handle);
+		isc_nm_stream_handle_detach(&sock->recv_handle);
 	}
 
 	/* Further cleanup performed in isc__nm_streamdns_cleanup_data() */
@@ -1038,7 +1058,7 @@ streamdns_close_direct(isc_nmsocket_t *sock) {
 }
 
 void
-isc__nm_streamdns_close(isc_nmsocket_t *sock) {
+isc__nm_streamdns_close(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_streamdnssocket);
 	REQUIRE(sock->tid == isc_tid());
@@ -1050,16 +1070,16 @@ isc__nm_streamdns_close(isc_nmsocket_t *sock) {
 }
 
 void
-isc__nm_streamdns_stoplistening(isc_nmsocket_t *sock) {
+isc__nm_streamdns_stoplistening(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_streamdnslistener);
 
-	isc__nmsocket_stop(sock);
+	isc__nm_stream_socket_stop(sock);
 }
 
 void
-isc__nmhandle_streamdns_cleartimeout(isc_nmhandle_t *handle) {
-	isc_nmsocket_t *sock = NULL;
+isc__nmhandle_streamdns_cleartimeout(isc_nm_stream_handle_t *handle) {
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -1068,13 +1088,14 @@ isc__nmhandle_streamdns_cleartimeout(isc_nmhandle_t *handle) {
 	sock = handle->sock;
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
-		isc_nmhandle_cleartimeout(sock->outerhandle);
+		isc_nm_stream_handle_cleartimeout(sock->outerhandle);
 	}
 }
 
 void
-isc__nmhandle_streamdns_settimeout(isc_nmhandle_t *handle, uint32_t timeout) {
-	isc_nmsocket_t *sock = NULL;
+isc__nmhandle_streamdns_settimeout(isc_nm_stream_handle_t *handle,
+				   uint32_t timeout) {
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -1083,13 +1104,13 @@ isc__nmhandle_streamdns_settimeout(isc_nmhandle_t *handle, uint32_t timeout) {
 	sock = handle->sock;
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
-		isc_nmhandle_settimeout(sock->outerhandle, timeout);
+		isc_nm_stream_handle_settimeout(sock->outerhandle, timeout);
 	}
 }
 
 void
-isc__nmhandle_streamdns_keepalive(isc_nmhandle_t *handle, bool value) {
-	isc_nmsocket_t *sock = NULL;
+isc__nmhandle_streamdns_keepalive(isc_nm_stream_handle_t *handle, bool value) {
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -1098,14 +1119,14 @@ isc__nmhandle_streamdns_keepalive(isc_nmhandle_t *handle, bool value) {
 	sock = handle->sock;
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
-		isc_nmhandle_keepalive(sock->outerhandle, value);
+		isc_nm_stream_handle_keepalive(sock->outerhandle, value);
 	}
 }
 
 void
-isc__nmhandle_streamdns_setwritetimeout(isc_nmhandle_t *handle,
+isc__nmhandle_streamdns_setwritetimeout(isc_nm_stream_handle_t *handle,
 					uint32_t timeout) {
-	isc_nmsocket_t *sock = NULL;
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -1114,13 +1135,14 @@ isc__nmhandle_streamdns_setwritetimeout(isc_nmhandle_t *handle,
 	sock = handle->sock;
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
-		isc_nmhandle_setwritetimeout(sock->outerhandle, timeout);
+		isc_nm_stream_handle_setwritetimeout(sock->outerhandle,
+						     timeout);
 	}
 }
 
 bool
-isc__nm_streamdns_has_encryption(const isc_nmhandle_t *handle) {
-	isc_nmsocket_t *sock = NULL;
+isc__nm_streamdns_has_encryption(const isc_nm_stream_handle_t *handle) {
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -1129,15 +1151,16 @@ isc__nm_streamdns_has_encryption(const isc_nmhandle_t *handle) {
 	sock = handle->sock;
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
-		return isc_nm_has_encryption(sock->outerhandle);
+		return isc_nm_stream_has_encryption(sock->outerhandle);
 	}
 
 	return false;
 }
 
 const char *
-isc__nm_streamdns_verify_tls_peer_result_string(const isc_nmhandle_t *handle) {
-	isc_nmsocket_t *sock = NULL;
+isc__nm_streamdns_verify_tls_peer_result_string(
+	const isc_nm_stream_handle_t *handle) {
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -1146,7 +1169,8 @@ isc__nm_streamdns_verify_tls_peer_result_string(const isc_nmhandle_t *handle) {
 	sock = handle->sock;
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
-		return isc_nm_verify_tls_peer_result_string(sock->outerhandle);
+		return isc_nm_stream_verify_tls_peer_result_string(
+			sock->outerhandle);
 	} else if (sock->streamdns.tls_verify_error != NULL) {
 		return sock->streamdns.tls_verify_error;
 	}
@@ -1155,25 +1179,26 @@ isc__nm_streamdns_verify_tls_peer_result_string(const isc_nmhandle_t *handle) {
 }
 
 void
-isc__nm_streamdns_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx) {
+isc__nm_streamdns_set_tlsctx(isc_nm_stream_socket_t *listener,
+			     isc_tlsctx_t *tlsctx) {
 	REQUIRE(VALID_NMSOCK(listener));
 	REQUIRE(listener->type == isc_nm_streamdnslistener);
 
 	if (listener->outer != NULL) {
 		INSIST(VALID_NMSOCK(listener->outer));
-		isc_nmsocket_set_tlsctx(listener->outer, tlsctx);
+		isc_nm_stream_socket_set_tlsctx(listener->outer, tlsctx);
 	}
 }
 
 isc_result_t
-isc__nm_streamdns_xfr_checkperm(isc_nmsocket_t *sock) {
+isc__nm_streamdns_xfr_checkperm(isc_nm_stream_socket_t *sock) {
 	isc_result_t result = ISC_R_NOPERM;
 
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_streamdnssocket);
 
 	if (sock->outerhandle != NULL) {
-		if (isc_nm_has_encryption(sock->outerhandle) &&
+		if (isc_nm_stream_has_encryption(sock->outerhandle) &&
 		    !sock->streamdns.dot_alpn_negotiated)
 		{
 			result = ISC_R_DOTALPNERROR;
@@ -1186,7 +1211,7 @@ isc__nm_streamdns_xfr_checkperm(isc_nmsocket_t *sock) {
 }
 
 void
-isc__nmsocket_streamdns_reset(isc_nmsocket_t *sock) {
+isc__nmsocket_streamdns_reset(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_streamdnssocket);
 
@@ -1195,5 +1220,5 @@ isc__nmsocket_streamdns_reset(isc_nmsocket_t *sock) {
 	}
 
 	INSIST(VALID_NMHANDLE(sock->outerhandle));
-	isc__nmsocket_reset(sock->outerhandle->sock);
+	isc__nm_stream_socket_reset(sock->outerhandle->sock);
 }

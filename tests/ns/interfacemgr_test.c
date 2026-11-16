@@ -54,7 +54,7 @@
  * it likes and watches how the single-shot read gets re-armed.
  */
 static ns_client_t route_handle;
-static isc_nm_recv_cb_t route_recv_cb;
+static isc_nm_datagram_recv_cb_t route_recv_cb;
 static void *route_recv_cbarg;
 static unsigned int read_calls;
 static unsigned int close_calls;
@@ -90,14 +90,52 @@ timer_get(isc_timer_t *timer) {
 	return t;
 }
 
+#if ISC_NETMGR_TRACE
+void
+isc_nm_datagram_handle__attach(isc_nm_datagram_handle_t *source,
+			       isc_nm_datagram_handle_t **target,
+			       const char *func, const char *file,
+			       unsigned int line) {
+	isc_nm_handle_t *generic = NULL;
+	isc_nm_handle__attach((isc_nm_handle_t *)source, &generic, func, file,
+			      line);
+	*target = (isc_nm_datagram_handle_t *)generic;
+}
+
+void
+isc_nm_datagram_handle__detach(isc_nm_datagram_handle_t **handlep,
+			       const char *func, const char *file,
+			       unsigned int line) {
+	isc_nm_handle_t *generic = (isc_nm_handle_t *)*handlep;
+	*handlep = NULL;
+	isc_nm_handle__detach(&generic, func, file, line);
+}
+#else
+void
+isc_nm_datagram_handle_attach(isc_nm_datagram_handle_t *source,
+			      isc_nm_datagram_handle_t **target) {
+	isc_nm_handle_t *generic = NULL;
+	isc_nm_handle_attach((isc_nm_handle_t *)source, &generic);
+	*target = (isc_nm_datagram_handle_t *)generic;
+}
+
+void
+isc_nm_datagram_handle_detach(isc_nm_datagram_handle_t **handlep) {
+	isc_nm_handle_t *generic = (isc_nm_handle_t *)*handlep;
+	*handlep = NULL;
+	isc_nm_handle_detach(&generic);
+}
+#endif
+
 isc_result_t
-isc_nm_routeconnect(isc_nm_cb_t cb, void *cbarg) {
-	cb((isc_nmhandle_t *)&route_handle, ISC_R_SUCCESS, cbarg);
+isc_nm_routeconnect(isc_nm_datagram_cb_t cb, void *cbarg) {
+	cb((isc_nm_datagram_handle_t *)&route_handle, ISC_R_SUCCESS, cbarg);
 	return ISC_R_SUCCESS;
 }
 
 void
-isc_nm_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg) {
+isc_nm_datagram_read(isc_nm_datagram_handle_t *handle,
+		     isc_nm_datagram_recv_cb_t cb, void *cbarg) {
 	assert_ptr_equal(handle, &route_handle);
 	/* A client read is single-shot; arming it twice is a bug. */
 	assert_null(route_recv_cb);
@@ -113,16 +151,17 @@ isc_nm_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg) {
  */
 static void
 deliver(isc_result_t result, isc_region_t *region) {
-	isc_nm_recv_cb_t cb = route_recv_cb;
+	isc_nm_datagram_recv_cb_t cb = route_recv_cb;
 
 	assert_non_null(cb);
 	route_recv_cb = NULL;
 
-	cb((isc_nmhandle_t *)&route_handle, result, region, route_recv_cbarg);
+	cb((isc_nm_datagram_handle_t *)&route_handle, result, region,
+	   route_recv_cbarg);
 }
 
 void
-isc_nm_cancelread(isc_nmhandle_t *handle) {
+isc_nm_datagram_cancelread(isc_nm_datagram_handle_t *handle) {
 	isc_region_t region = { 0 };
 
 	assert_ptr_equal(handle, &route_handle);
@@ -131,7 +170,7 @@ isc_nm_cancelread(isc_nmhandle_t *handle) {
 }
 
 void
-isc_nmhandle_close(isc_nmhandle_t *handle) {
+isc_nm_datagram_handle_close(isc_nm_datagram_handle_t *handle) {
 	assert_ptr_equal(handle, &route_handle);
 	close_calls++;
 }

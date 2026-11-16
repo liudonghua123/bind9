@@ -292,8 +292,8 @@ get_addresses(const char *host, in_port_t port) {
 }
 
 static void
-rndc_senddone(isc_nmhandle_t *handle ISC_ATTR_UNUSED, isc_result_t result,
-	      void *arg ISC_ATTR_UNUSED) {
+rndc_senddone(isc_nm_stream_handle_t *handle ISC_ATTR_UNUSED,
+	      isc_result_t result, void *arg ISC_ATTR_UNUSED) {
 	if (result != ISC_R_SUCCESS) {
 		fatal("send failed: %s", isc_result_totext(result));
 	}
@@ -323,7 +323,7 @@ validate_response(isccc_sexpr_t *response) {
 }
 
 static void
-rndc_recvdone(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
+rndc_recvdone(isc_nm_stream_handle_t *handle, isc_result_t result, void *arg) {
 	isccc_ccmsg_t *ccmsg = (isccc_ccmsg_t *)arg;
 	isccc_sexpr_t *response = NULL;
 	isccc_sexpr_t *data = NULL;
@@ -409,8 +409,8 @@ rndc_recvdone(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
 }
 
 static void
-rndc_recvnonce(isc_nmhandle_t *handle ISC_ATTR_UNUSED, isc_result_t result,
-	       void *arg) {
+rndc_recvnonce(isc_nm_stream_handle_t *handle ISC_ATTR_UNUSED,
+	       isc_result_t result, void *arg) {
 	isccc_ccmsg_t *ccmsg = (isccc_ccmsg_t *)arg;
 	isccc_sexpr_t *response = NULL;
 	isccc_sexpr_t *_ctrl = NULL;
@@ -495,7 +495,7 @@ rndc_recvnonce(isc_nmhandle_t *handle ISC_ATTR_UNUSED, isc_result_t result,
 }
 
 static void
-rndc_connected(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
+rndc_connected(isc_nm_stream_handle_t *handle, isc_result_t result, void *arg) {
 	isccc_ccmsg_t *ccmsg = (isccc_ccmsg_t *)arg;
 	char socktext[ISC_SOCKADDR_FORMATSIZE];
 	isccc_sexpr_t *request = NULL;

@@ -37,10 +37,11 @@
 
 #if ISC_NETMGR_TRACE
 void
-isc_nmhandle__attach(isc_nmhandle_t *source, isc_nmhandle_t **targetp FLARG) {
+isc_nm_handle__attach(isc_nm_handle_t *source,
+		      isc_nm_handle_t **targetp FLARG) {
 #else
 void
-isc_nmhandle_attach(isc_nmhandle_t *source, isc_nmhandle_t **targetp) {
+isc_nm_handle_attach(isc_nm_handle_t *source, isc_nm_handle_t **targetp) {
 #endif
 	ns_client_t *client = (ns_client_t *)source;
 	int i;
@@ -65,12 +66,12 @@ isc_nmhandle_attach(isc_nmhandle_t *source, isc_nmhandle_t **targetp) {
 
 #if ISC_NETMGR_TRACE
 void
-isc_nmhandle__detach(isc_nmhandle_t **handlep FLARG) {
+isc_nm_handle__detach(isc_nm_handle_t **handlep FLARG) {
 #else
 void
-isc_nmhandle_detach(isc_nmhandle_t **handlep) {
+isc_nm_handle_detach(isc_nm_handle_t **handlep) {
 #endif
-	isc_nmhandle_t *handle = *handlep;
+	isc_nm_handle_t *handle = *handlep;
 	ns_client_t *client = (ns_client_t *)handle;
 	int i;
 
@@ -98,7 +99,7 @@ isc_nmhandle_detach(isc_nmhandle_t **handlep) {
 }
 
 isc_nmsocket_type
-isc_nm_socket_type(const isc_nmhandle_t *handle ISC_ATTR_UNUSED) {
+isc_nm_socket_type(const isc_nm_handle_t *handle ISC_ATTR_UNUSED) {
 	/*
 	 * By arbitrary choice, we treat mock handles as if
 	 * they were always for UDP sockets. If it's necessary

@@ -830,7 +830,7 @@ printmessage(dig_query_t *query, const isc_buffer_t *msgbuf, dns_message_t *msg,
 
 		if (query->handle != NULL) {
 			isc_sockaddr_t saddr =
-				isc_nmhandle_localaddr(query->handle);
+				isc_nm_handle_localaddr(query->handle);
 			sport = isc_sockaddr_getport(&saddr);
 			isc_sockaddr_format(&saddr, sockstr, sizeof(sockstr));
 			hash = strchr(sockstr, '#');

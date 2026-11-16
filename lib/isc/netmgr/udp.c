@@ -78,14 +78,14 @@ struct isc_nm_udplistener {
 	isc_refcount_t references;
 	isc_mem_t *mctx;
 	isc_sockaddr_t iface;
-	isc_nm_recv_cb_t recv_cb;
+	isc_nm_datagram_recv_cb_t recv_cb;
 	void *recv_cbarg;
 	isc_barrier_t listen_barrier;
 	isc_barrier_t stop_barrier;
 	unsigned int uv_flags;
 	bool closing;
 	uint32_t nchildren;
-	isc_nmsocket_t *children[] ISC_ATTR_COUNTED_BY(nchildren);
+	isc_nm_datagram_socket_t *children[] ISC_ATTR_COUNTED_BY(nchildren);
 };
 
 typedef struct udp_child_job {
@@ -95,20 +95,20 @@ typedef struct udp_child_job {
 } udp_child_job_t;
 
 static void
-udp_uv_handle_attach(uv_handle_t *handle, isc_nmsocket_t *sock) {
-	isc_nmsocket_t *attached = NULL;
+udp_uv_handle_attach(uv_handle_t *handle, isc_nm_datagram_socket_t *sock) {
+	isc_nm_datagram_socket_t *attached = NULL;
 	void *data = uv_handle_get_data(handle);
 
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(data == NULL || data == sock);
 
-	isc__nmsocket_attach(sock, &attached);
+	isc__nm_datagram_socket_attach(sock, &attached);
 	uv_handle_set_data(handle, attached);
 }
 
-static isc_nmsocket_t *
+static isc_nm_datagram_socket_t *
 udp_uv_handle_get(uv_handle_t *handle) {
-	isc_nmsocket_t *sock = uv_handle_get_data(handle);
+	isc_nm_datagram_socket_t *sock = uv_handle_get_data(handle);
 
 	REQUIRE(VALID_NMSOCK(sock));
 	return sock;
@@ -116,10 +116,10 @@ udp_uv_handle_get(uv_handle_t *handle) {
 
 static void
 udp_uv_handle_detach(uv_handle_t *handle) {
-	isc_nmsocket_t *sock = udp_uv_handle_get(handle);
+	isc_nm_datagram_socket_t *sock = udp_uv_handle_get(handle);
 
 	uv_handle_set_data(handle, NULL);
-	isc__nmsocket_detach(&sock);
+	isc__nm_datagram_socket_detach(&sock);
 }
 
 static void
@@ -173,15 +173,15 @@ start_udp_child_job(void *arg) {
 	udp_child_job_t *job = arg;
 	isc_nm_udplistener_t *listener = job->listener;
 	isc__networker_t *worker = isc__networker_current();
-	isc_nmsocket_t *sock = NULL;
+	isc_nm_datagram_socket_t *sock = NULL;
 	isc_mem_t *mctx = listener->mctx;
 
 	REQUIRE(VALID_UDP_LISTENER(listener));
 	REQUIRE(job->tid == isc_tid());
 
-	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_udpsocket, &listener->iface,
-			   NULL);
+	sock = isc_mempool_get(worker->datagram_socket_pool);
+	isc__nm_datagram_socket_init(sock, worker, isc_nm_udpsocket,
+				     &listener->iface);
 	listener->children[job->tid] = sock;
 	sock->recv_cb = listener->recv_cb;
 	sock->recv_cbarg = listener->recv_cbarg;
@@ -217,10 +217,10 @@ start_udp_child_job(void *arg) {
 	r = uv_udp_open(&sock->uv_handle.udp, sock->fd);
 	if (r < 0) {
 		isc__nm_closesocket(sock->fd);
-		isc__nm_incstats(sock, STATID_OPENFAIL);
+		isc__nm_datagram_incstats(sock, STATID_OPENFAIL);
 		goto done;
 	}
-	isc__nm_incstats(sock, STATID_OPEN);
+	isc__nm_datagram_incstats(sock, STATID_OPEN);
 
 	if (sa_family == AF_INET6) {
 		uv_bind_flags |= UV_UDP_IPV6ONLY;
@@ -231,7 +231,7 @@ start_udp_child_job(void *arg) {
 					 &listener->iface.type.sa,
 					 uv_bind_flags);
 		if (r < 0) {
-			isc__nm_incstats(sock, STATID_BINDFAIL);
+			isc__nm_datagram_incstats(sock, STATID_BINDFAIL);
 			goto done;
 		}
 	} else if (sock->tid == 0) {
@@ -240,7 +240,7 @@ start_udp_child_job(void *arg) {
 					 &listener->iface.type.sa,
 					 uv_bind_flags);
 		if (r < 0) {
-			isc__nm_incstats(sock, STATID_BINDFAIL);
+			isc__nm_datagram_incstats(sock, STATID_BINDFAIL);
 			goto done;
 		}
 		listener->uv_flags = sock->uv_handle.udp.flags;
@@ -251,10 +251,10 @@ start_udp_child_job(void *arg) {
 
 	isc__nm_set_network_buffers(&sock->uv_handle.handle);
 
-	r = uv_udp_recv_start(&sock->uv_handle.udp, isc__nm_alloc_cb,
+	r = uv_udp_recv_start(&sock->uv_handle.udp, isc__nm_datagram_alloc_cb,
 			      isc__nm_udp_read_cb);
 	if (r != 0) {
-		isc__nm_incstats(sock, STATID_BINDFAIL);
+		isc__nm_datagram_incstats(sock, STATID_BINDFAIL);
 		goto done;
 	}
 
@@ -290,8 +290,9 @@ start_udp_child(isc_nm_udplistener_t *listener, uv_os_sock_t fd,
 }
 
 isc_result_t
-isc_nm_listenudp(uint32_t workers, isc_sockaddr_t *iface, isc_nm_recv_cb_t cb,
-		 void *cbarg, isc_nm_udplistener_t **listenerp) {
+isc_nm_listenudp(uint32_t workers, isc_sockaddr_t *iface,
+		 isc_nm_datagram_recv_cb_t cb, void *cbarg,
+		 isc_nm_udplistener_t **listenerp) {
 	isc_result_t result = ISC_R_UNSET;
 	isc_nm_udplistener_t *listener = NULL;
 	uv_os_sock_t fd = -1;
@@ -412,7 +413,7 @@ route_socket(uv_os_sock_t *fdp) {
 }
 
 static isc_result_t
-route_connect_direct(isc_nmsocket_t *sock) {
+route_connect_direct(isc_nm_datagram_socket_t *sock) {
 	isc__networker_t *worker = NULL;
 	int r;
 
@@ -452,11 +453,11 @@ route_connect_direct(isc_nmsocket_t *sock) {
 #endif /* USE_ROUTE_SOCKET */
 
 isc_result_t
-isc_nm_routeconnect(isc_nm_cb_t cb, void *cbarg) {
+isc_nm_routeconnect(isc_nm_datagram_cb_t cb, void *cbarg) {
 #ifdef USE_ROUTE_SOCKET
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *sock = NULL;
-	isc__nm_uvreq_t *req = NULL;
+	isc_nm_datagram_socket_t *sock = NULL;
+	isc__nm_datagram_uvreq_t *req = NULL;
 	isc__networker_t *worker = isc__networker_current();
 	uv_os_sock_t fd = -1;
 
@@ -468,8 +469,8 @@ isc_nm_routeconnect(isc_nm_cb_t cb, void *cbarg) {
 
 	RETERR(route_socket(&fd));
 
-	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_udpsocket, NULL, NULL);
+	sock = isc_mempool_get(worker->datagram_socket_pool);
+	isc__nm_datagram_socket_init(sock, worker, isc_nm_udpsocket, NULL);
 
 	sock->connect_cb = cb;
 	sock->connect_cbarg = cbarg;
@@ -477,10 +478,10 @@ isc_nm_routeconnect(isc_nm_cb_t cb, void *cbarg) {
 	sock->route_sock = true;
 	sock->fd = fd;
 
-	req = isc__nm_uvreq_get(sock);
+	req = isc__nm_datagram_uvreq_get(sock);
 	req->cb.connect = cb;
 	req->cbarg = cbarg;
-	req->handle = isc__nmhandle_get(sock, NULL, NULL);
+	req->handle = isc__nm_datagram_handle_get(sock, NULL, NULL);
 
 	sock->active = true;
 
@@ -490,9 +491,9 @@ isc_nm_routeconnect(isc_nm_cb_t cb, void *cbarg) {
 		isc__nm_udp_close(sock);
 	}
 
-	isc__nm_connectcb(sock, req, result, true);
+	isc__nm_datagram_connectcb(sock, req, result, true);
 
-	isc__nmsocket_detach(&sock);
+	isc__nm_datagram_socket_detach(&sock);
 
 	return ISC_R_SUCCESS;
 #else  /* USE_ROUTE_SOCKET */
@@ -509,7 +510,7 @@ static void
 stop_udp_child_job(void *arg) {
 	udp_child_job_t *job = arg;
 	isc_nm_udplistener_t *listener = job->listener;
-	isc_nmsocket_t *sock = listener->children[job->tid];
+	isc_nm_datagram_socket_t *sock = listener->children[job->tid];
 	isc_mem_t *mctx = listener->mctx;
 
 	REQUIRE(VALID_UDP_LISTENER(listener));
@@ -531,7 +532,7 @@ stop_udp_child_job(void *arg) {
 
 static void
 stop_udp_child(isc_nm_udplistener_t *listener, isc_tid_t tid) {
-	isc_nmsocket_t *sock = listener->children[tid];
+	isc_nm_datagram_socket_t *sock = listener->children[tid];
 	udp_child_job_t *job = isc_mem_get(listener->mctx, sizeof(*job));
 
 	REQUIRE(VALID_NMSOCK(sock));
@@ -562,7 +563,7 @@ isc_nm_udplistener_stop(isc_nm_udplistener_t *listener) {
 	stop_udp_child(listener, 0);
 
 	for (size_t i = 0; i < listener->nchildren; i++) {
-		isc__nmsocket_detach(&listener->children[i]);
+		isc__nm_datagram_socket_detach(&listener->children[i]);
 	}
 }
 
@@ -574,8 +575,9 @@ isc_nm_udplistener_stop(isc_nm_udplistener_t *listener) {
 void
 isc__nm_udp_read_cb(uv_udp_t *handle, ssize_t nrecv, const uv_buf_t *buf,
 		    const struct sockaddr *addr, unsigned int flags) {
-	isc_nmsocket_t *sock = uv_handle_get_data((uv_handle_t *)handle);
-	isc__nm_uvreq_t *req = NULL;
+	isc_nm_datagram_socket_t *sock =
+		uv_handle_get_data((uv_handle_t *)handle);
+	isc__nm_datagram_uvreq_t *req = NULL;
 	uint32_t maxudp;
 	isc_result_t result = ISC_R_SUCCESS;
 	isc_sockaddr_t sockaddr, *sa = NULL;
@@ -621,7 +623,8 @@ isc__nm_udp_read_cb(uv_udp_t *handle, ssize_t nrecv, const uv_buf_t *buf,
 	if (sock->route_sock && nrecv == UV_ENOBUFS) {
 		result = ISC_R_NORESOURCES;
 	} else if (nrecv < 0) {
-		isc__nm_failed_read_cb(sock, isc_uverr2result(nrecv), false);
+		isc__nm_datagram_failed_read_cb(sock, isc_uverr2result(nrecv),
+						false);
 		goto free;
 	}
 
@@ -629,15 +632,16 @@ isc__nm_udp_read_cb(uv_udp_t *handle, ssize_t nrecv, const uv_buf_t *buf,
 	 * - If the network manager is shutting down
 	 */
 	if (isc__nm_closing(sock->worker)) {
-		isc__nm_failed_read_cb(sock, ISC_R_SHUTTINGDOWN, false);
+		isc__nm_datagram_failed_read_cb(sock, ISC_R_SHUTTINGDOWN,
+						false);
 		goto free;
 	}
 
 	/*
 	 * - If the socket is no longer active.
 	 */
-	if (!isc__nmsocket_active(sock)) {
-		isc__nm_failed_read_cb(sock, ISC_R_CANCELED, false);
+	if (!isc__nm_datagram_socket_active(sock)) {
+		isc__nm_datagram_failed_read_cb(sock, ISC_R_CANCELED, false);
 		goto free;
 	}
 
@@ -647,7 +651,7 @@ isc__nm_udp_read_cb(uv_udp_t *handle, ssize_t nrecv, const uv_buf_t *buf,
 		 * address, but are delivered using the normal read callback so
 		 * the caller can resume reading.
 		 */
-		req = isc__nm_get_read_req(sock, NULL);
+		req = isc__nm_datagram_get_read_req(sock, NULL);
 		req->uvbuf = (uv_buf_t){ 0 };
 		goto callback;
 	}
@@ -675,7 +679,7 @@ isc__nm_udp_read_cb(uv_udp_t *handle, ssize_t nrecv, const uv_buf_t *buf,
 		sa = &sockaddr;
 	}
 
-	req = isc__nm_get_read_req(sock, sa);
+	req = isc__nm_datagram_get_read_req(sock, sa);
 
 	/*
 	 * The callback will be called synchronously, so we are ok passing the
@@ -688,19 +692,19 @@ callback:
 	sock->reading = false;
 
 	/*
-	 * The client isc_nm_read() expects just a single message, so we need to
-	 * stop reading now.  The reading could be restarted in the read
-	 * callback with another isc_nm_read() call.
+	 * The client isc_nm_datagram_read() expects just a single message, so
+	 * we need to stop reading now.  The reading could be restarted in the
+	 * read callback with another isc_nm_datagram_read() call.
 	 */
 	if (sock->client) {
-		isc__nmsocket_timer_stop(sock);
-		isc__nm_stop_reading(sock);
-		isc__nmsocket_clearcb(sock);
+		isc__nm_datagram_socket_timer_stop(sock);
+		isc__nm_datagram_stop_reading(sock);
+		isc__nm_datagram_socket_clearcb(sock);
 	}
 
 	REQUIRE(!sock->processing);
 	sock->processing = true;
-	isc__nm_readcb(sock, req, result, false);
+	isc__nm_datagram_readcb(sock, req, result, false);
 	sock->processing = false;
 
 free:
@@ -728,14 +732,15 @@ free:
 		}
 	}
 
-	isc__nm_free_uvbuf(sock, buf);
+	isc__nm_datagram_free_uvbuf(sock, buf);
 }
 
 static void
 udp_send_cb(uv_udp_send_t *req, int status) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc__nm_uvreq_t *uvreq = uv_handle_get_data((uv_handle_t *)req);
-	isc_nmsocket_t *sock = NULL;
+	isc__nm_datagram_uvreq_t *uvreq =
+		uv_handle_get_data((uv_handle_t *)req);
+	isc_nm_datagram_socket_t *sock = NULL;
 
 	REQUIRE(VALID_UVREQ(uvreq));
 	REQUIRE(VALID_NMHANDLE(uvreq->handle));
@@ -746,13 +751,13 @@ udp_send_cb(uv_udp_send_t *req, int status) {
 	REQUIRE(sock->tid == isc_tid());
 
 	if (status < 0) {
-		isc__nm_incstats(sock, STATID_SENDFAIL);
-		isc__nm_failed_send_cb(sock, uvreq, isc_uverr2result(status),
-				       false);
+		isc__nm_datagram_incstats(sock, STATID_SENDFAIL);
+		isc__nm_datagram_failed_send_cb(
+			sock, uvreq, isc_uverr2result(status), false);
 		return;
 	}
 
-	isc__nm_sendcb(sock, uvreq, result, false);
+	isc__nm_datagram_sendcb(sock, uvreq, result, false);
 }
 
 static _Atomic(isc_stdtime_t) last_udpsends_log = 0;
@@ -774,12 +779,12 @@ can_log_udp_sends(void) {
  * another thread.
  */
 void
-isc__nm_udp_send(isc_nmhandle_t *handle, const isc_region_t *region,
-		 isc_nm_cb_t cb, void *cbarg) {
-	isc_nmsocket_t *sock = handle->sock;
+isc__nm_udp_send(isc_nm_datagram_handle_t *handle, const isc_region_t *region,
+		 isc_nm_datagram_cb_t cb, void *cbarg) {
+	isc_nm_datagram_socket_t *sock = handle->sock;
 	const isc_sockaddr_t *peer = &handle->peer;
 	const struct sockaddr *sa = NULL;
-	isc__nm_uvreq_t *uvreq = NULL;
+	isc__nm_datagram_uvreq_t *uvreq = NULL;
 	isc__networker_t *worker = NULL;
 	uint32_t maxudp;
 	int r;
@@ -802,15 +807,15 @@ isc__nm_udp_send(isc_nmhandle_t *handle, const isc_region_t *region,
 	 * we need to do so here.
 	 */
 	if (maxudp != 0 && region->length > maxudp) {
-		isc_nmhandle_detach(&handle);
+		isc_nm_datagram_handle_detach(&handle);
 		return;
 	}
 
-	uvreq = isc__nm_uvreq_get(sock);
+	uvreq = isc__nm_datagram_uvreq_get(sock);
 	uvreq->uvbuf.base = (char *)region->base;
 	uvreq->uvbuf.len = region->length;
 
-	isc_nmhandle_attach(handle, &uvreq->handle);
+	isc_nm_datagram_handle_attach(handle, &uvreq->handle);
 
 	uvreq->cb.send = cb;
 	uvreq->cbarg = cbarg;
@@ -820,7 +825,7 @@ isc__nm_udp_send(isc_nmhandle_t *handle, const isc_region_t *region,
 		goto fail;
 	}
 
-	if (isc__nmsocket_closing(sock)) {
+	if (isc__nm_datagram_socket_closing(sock)) {
 		result = ISC_R_CANCELED;
 		goto fail;
 	}
@@ -841,31 +846,32 @@ isc__nm_udp_send(isc_nmhandle_t *handle, const isc_region_t *region,
 					isc_result_totext(isc_uverr2result(r)));
 			}
 
-			isc__nm_incstats(sock, STATID_SENDFAIL);
+			isc__nm_datagram_incstats(sock, STATID_SENDFAIL);
 			result = isc_uverr2result(r);
 			goto fail;
 		}
 
 		RUNTIME_CHECK(r == (int)region->length);
-		isc__nm_sendcb(sock, uvreq, ISC_R_SUCCESS, true);
+		isc__nm_datagram_sendcb(sock, uvreq, ISC_R_SUCCESS, true);
 
 	} else {
 		/* Send the message asynchronously */
 		r = uv_udp_send(&uvreq->uv_req.udp_send, &sock->uv_handle.udp,
 				&uvreq->uvbuf, 1, sa, udp_send_cb);
 		if (r < 0) {
-			isc__nm_incstats(sock, STATID_SENDFAIL);
+			isc__nm_datagram_incstats(sock, STATID_SENDFAIL);
 			result = isc_uverr2result(r);
 			goto fail;
 		}
 	}
 	return;
 fail:
-	isc__nm_failed_send_cb(sock, uvreq, result, true);
+	isc__nm_datagram_failed_send_cb(sock, uvreq, result, true);
 }
 
 static isc_result_t
-udp_connect_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
+udp_connect_direct(isc_nm_datagram_socket_t *sock,
+		   isc__nm_datagram_uvreq_t *req) {
 	int uv_bind_flags = 0;
 	int r;
 	isc__networker_t *worker = sock->worker;
@@ -881,10 +887,10 @@ udp_connect_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 
 	r = uv_udp_open(&sock->uv_handle.udp, sock->fd);
 	if (r != 0) {
-		isc__nm_incstats(sock, STATID_OPENFAIL);
+		isc__nm_datagram_incstats(sock, STATID_OPENFAIL);
 		return isc_uverr2result(r);
 	}
-	isc__nm_incstats(sock, STATID_OPEN);
+	isc__nm_datagram_incstats(sock, STATID_OPEN);
 
 	/*
 	 * uv_udp_open() enables REUSE_ADDR, we need to disable it again.
@@ -903,7 +909,7 @@ udp_connect_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 	r = uv_udp_bind(&sock->uv_handle.udp, &sock->iface.type.sa,
 			uv_bind_flags);
 	if (r != 0) {
-		isc__nm_incstats(sock, STATID_BINDFAIL);
+		isc__nm_datagram_incstats(sock, STATID_BINDFAIL);
 		return isc_uverr2result(r);
 	}
 
@@ -918,20 +924,20 @@ udp_connect_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 		r = uv_udp_connect(&sock->uv_handle.udp, &req->peer.type.sa);
 	} while (r == UV_EADDRINUSE && --req->connect_tries > 0);
 	if (r != 0) {
-		isc__nm_incstats(sock, STATID_CONNECTFAIL);
+		isc__nm_datagram_incstats(sock, STATID_CONNECTFAIL);
 		return isc_uverr2result(r);
 	}
-	isc__nm_incstats(sock, STATID_CONNECT);
+	isc__nm_datagram_incstats(sock, STATID_CONNECT);
 
 	return ISC_R_SUCCESS;
 }
 
 void
-isc_nm_udpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer, isc_nm_cb_t cb,
-		  void *cbarg, unsigned int timeout) {
+isc_nm_udpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
+		  isc_nm_datagram_cb_t cb, void *cbarg, unsigned int timeout) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *sock = NULL;
-	isc__nm_uvreq_t *req = NULL;
+	isc_nm_datagram_socket_t *sock = NULL;
+	isc__nm_datagram_uvreq_t *req = NULL;
 	sa_family_t sa_family;
 	isc__networker_t *worker = isc__networker_current();
 	uv_os_sock_t fd = -1;
@@ -953,8 +959,8 @@ isc_nm_udpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer, isc_nm_cb_t cb,
 	}
 
 	/* Initialize the new socket */
-	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_udpsocket, local, NULL);
+	sock = isc_mempool_get(worker->datagram_socket_pool);
+	isc__nm_datagram_socket_init(sock, worker, isc_nm_udpsocket, local);
 
 	sock->connect_cb = cb;
 	sock->connect_cbarg = cbarg;
@@ -969,12 +975,13 @@ isc_nm_udpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer, isc_nm_cb_t cb,
 	(void)isc__nm_socket_min_mtu(sock->fd, sa_family);
 
 	/* Initialize the request */
-	req = isc__nm_uvreq_get(sock);
+	req = isc__nm_datagram_uvreq_get(sock);
 	req->cb.connect = cb;
 	req->cbarg = cbarg;
 	req->peer = *peer;
 	req->local = *local;
-	req->handle = isc__nmhandle_get(sock, &req->peer, &sock->iface);
+	req->handle = isc__nm_datagram_handle_get(sock, &req->peer,
+						  &sock->iface);
 
 	sock->active = true;
 	sock->connecting = true;
@@ -982,20 +989,20 @@ isc_nm_udpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer, isc_nm_cb_t cb,
 	result = udp_connect_direct(sock, req);
 	if (result != ISC_R_SUCCESS) {
 		sock->active = false;
-		isc__nm_failed_connect_cb(sock, req, result, true);
-		isc__nmsocket_detach(&sock);
+		isc__nm_datagram_failed_connect_cb(sock, req, result, true);
+		isc__nm_datagram_socket_detach(&sock);
 		return;
 	}
 
 	sock->connecting = false;
 	sock->connected = true;
 
-	isc__nm_connectcb(sock, req, ISC_R_SUCCESS, true);
-	isc__nmsocket_detach(&sock);
+	isc__nm_datagram_connectcb(sock, req, ISC_R_SUCCESS, true);
+	isc__nm_datagram_socket_detach(&sock);
 }
 
 void
-isc__nm_udp_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
+isc__nm_udp_failed_read_cb(isc_nm_datagram_socket_t *sock, isc_result_t result,
 			   bool async) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(result != ISC_R_SUCCESS);
@@ -1010,30 +1017,33 @@ isc__nm_udp_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
 	 */
 
 	if (sock->client) {
-		isc__nmsocket_timer_stop(sock);
-		isc__nm_stop_reading(sock);
+		isc__nm_datagram_socket_timer_stop(sock);
+		isc__nm_datagram_stop_reading(sock);
 	}
 
-	/* Nobody expects the callback if isc_nm_read() wasn't called */
+	/* Nobody expects the callback if isc_nm_datagram_read() wasn't called
+	 */
 	if (sock->reading) {
 		sock->reading = false;
 
 		if (sock->recv_cb != NULL) {
-			isc__nm_uvreq_t *req = isc__nm_get_read_req(sock, NULL);
-			isc__nm_readcb(sock, req, result, async);
+			isc__nm_datagram_uvreq_t *req =
+				isc__nm_datagram_get_read_req(sock, NULL);
+			isc__nm_datagram_readcb(sock, req, result, async);
 		}
 	}
 
 	if (sock->client) {
-		isc__nmsocket_clearcb(sock);
-		isc__nmsocket_prep_destroy(sock);
+		isc__nm_datagram_socket_clearcb(sock);
+		isc__nm_datagram_socket_prep_destroy(sock);
 		return;
 	}
 }
 
 void
-isc__nm_udp_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg) {
-	isc_nmsocket_t *sock = NULL;
+isc__nm_udp_read(isc_nm_datagram_handle_t *handle, isc_nm_datagram_recv_cb_t cb,
+		 void *cbarg) {
+	isc_nm_datagram_socket_t *sock = NULL;
 	isc_result_t result;
 
 	REQUIRE(VALID_NMHANDLE(handle));
@@ -1058,27 +1068,27 @@ isc__nm_udp_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg) {
 		goto fail;
 	}
 
-	if (isc__nmsocket_closing(sock)) {
+	if (isc__nm_datagram_socket_closing(sock)) {
 		result = ISC_R_CANCELED;
 		goto fail;
 	}
 
-	result = isc__nm_start_reading(sock);
+	result = isc__nm_datagram_start_reading(sock);
 	if (result != ISC_R_SUCCESS) {
 		goto fail;
 	}
 
-	isc__nmsocket_timer_restart(sock);
+	isc__nm_datagram_socket_timer_restart(sock);
 	return;
 
 fail:
 	sock->reading = true; /* required by the next call */
-	isc__nm_failed_read_cb(sock, result, true);
+	isc__nm_datagram_failed_read_cb(sock, result, true);
 }
 
 static void
 udp_close_cb(uv_handle_t *handle) {
-	isc_nmsocket_t *sock = udp_uv_handle_get(handle);
+	isc_nm_datagram_socket_t *sock = udp_uv_handle_get(handle);
 
 	REQUIRE(sock->tid == isc_tid());
 	REQUIRE(sock->closing);
@@ -1086,7 +1096,7 @@ udp_close_cb(uv_handle_t *handle) {
 
 	sock->closed = true;
 
-	isc__nm_incstats(sock, STATID_CLOSE);
+	isc__nm_datagram_incstats(sock, STATID_CLOSE);
 
 	sock->connected = false;
 
@@ -1099,7 +1109,7 @@ udp_timer_close_cb(uv_handle_t *handle) {
 }
 
 void
-isc__nm_udp_close(isc_nmsocket_t *sock) {
+isc__nm_udp_close(isc_nm_datagram_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_udpsocket);
 	REQUIRE(sock->tid == isc_tid());
@@ -1114,21 +1124,21 @@ isc__nm_udp_close(isc_nmsocket_t *sock) {
 	 */
 
 	/* 1. close the listening socket */
-	isc__nmsocket_clearcb(sock);
-	isc__nm_stop_reading(sock);
+	isc__nm_datagram_socket_clearcb(sock);
+	isc__nm_datagram_stop_reading(sock);
 	if (sock->client) {
 		udp_uv_handle_attach(&sock->uv_handle.handle, sock);
 	}
 	uv_close(&sock->uv_handle.handle, udp_close_cb);
 
 	/* 2. close the read timer */
-	isc__nmsocket_timer_stop(sock);
+	isc__nm_datagram_socket_timer_stop(sock);
 	uv_close((uv_handle_t *)&sock->read_timer,
 		 sock->client ? NULL : udp_timer_close_cb);
 }
 
 void
-isc__nm_udp_shutdown(isc_nmsocket_t *sock) {
+isc__nm_udp_shutdown(isc_nm_datagram_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->tid == isc_tid());
 	REQUIRE(sock->type == isc_nm_udpsocket);
@@ -1151,9 +1161,10 @@ isc__nm_udp_shutdown(isc_nmsocket_t *sock) {
 	 * interested in the callback.
 	 */
 	if (sock->statichandle != NULL) {
-		isc__nm_failed_read_cb(sock, ISC_R_SHUTTINGDOWN, false);
+		isc__nm_datagram_failed_read_cb(sock, ISC_R_SHUTTINGDOWN,
+						false);
 		return;
 	}
 
-	isc__nmsocket_prep_destroy(sock);
+	isc__nm_datagram_socket_prep_destroy(sock);
 }

@@ -164,48 +164,84 @@ STATIC_ASSERT(ISC_NETMGR_TCP_RECVBUF_SIZE <= ISC_NETMGR_RECVBUF_SIZE,
 		unsigned int line ISC_ATTR_UNUSED
 
 #define FLARG_PASS , func, file, line
-#define isc__nm_uvreq_get(sock) \
-	isc___nm_uvreq_get(sock, __func__, __FILE__, __LINE__)
-#define isc__nm_uvreq_put(req) \
-	isc___nm_uvreq_put(req, __func__, __FILE__, __LINE__)
-#define isc__nmsocket_init(sock, mgr, type, iface, parent)            \
-	isc___nmsocket_init(sock, mgr, type, iface, parent, __func__, \
-			    __FILE__, __LINE__)
-#define isc__nmsocket_put(sockp) \
-	isc___nmsocket_put(sockp, __func__, __FILE__, __LINE__)
-#define isc__nmsocket_attach(sock, target) \
-	isc___nmsocket_attach(sock, target, __func__, __FILE__, __LINE__)
-#define isc__nmsocket_detach(socketp) \
-	isc___nmsocket_detach(socketp, __func__, __FILE__, __LINE__)
-#define isc__nmsocket_close(socketp) \
-	isc___nmsocket_close(socketp, __func__, __FILE__, __LINE__)
-#define isc__nmhandle_get(sock, peer, local) \
-	isc___nmhandle_get(sock, peer, local, __func__, __FILE__, __LINE__)
-#define isc__nmsocket_prep_destroy(sock) \
-	isc___nmsocket_prep_destroy(sock, __func__, __FILE__, __LINE__)
-#define isc__nm_get_read_req(sock, sockaddr) \
-	isc___nm_get_read_req(sock, sockaddr, __func__, __FILE__, __LINE__)
+#define isc__nm_stream_uvreq_get(sock) \
+	isc___nm_stream_uvreq_get(sock, __func__, __FILE__, __LINE__)
+#define isc__nm_datagram_uvreq_get(sock) \
+	isc___nm_datagram_uvreq_get(sock, __func__, __FILE__, __LINE__)
+#define isc__nm_stream_uvreq_put(req) \
+	isc___nm_stream_uvreq_put(req, __func__, __FILE__, __LINE__)
+#define isc__nm_datagram_uvreq_put(req) \
+	isc___nm_datagram_uvreq_put(req, __func__, __FILE__, __LINE__)
+#define isc__nm_stream_socket_init(sock, mgr, type, iface, parent)            \
+	isc___nm_stream_socket_init(sock, mgr, type, iface, parent, __func__, \
+				    __FILE__, __LINE__)
+#define isc__nm_datagram_socket_init(sock, mgr, type, iface)            \
+	isc___nm_datagram_socket_init(sock, mgr, type, iface, __func__, \
+				      __FILE__, __LINE__)
+#define isc__nm_stream_socket_attach(sock, target)                      \
+	isc___nm_stream_socket_attach(sock, target, __func__, __FILE__, \
+				      __LINE__)
+#define isc__nm_datagram_socket_attach(sock, target)                      \
+	isc___nm_datagram_socket_attach(sock, target, __func__, __FILE__, \
+					__LINE__)
+#define isc__nm_stream_socket_detach(socketp) \
+	isc___nm_stream_socket_detach(socketp, __func__, __FILE__, __LINE__)
+#define isc__nm_datagram_socket_detach(socketp) \
+	isc___nm_datagram_socket_detach(socketp, __func__, __FILE__, __LINE__)
+#define isc__nm_stream_handle_get(sock, peer, local)                      \
+	isc___nm_stream_handle_get(sock, peer, local, __func__, __FILE__, \
+				   __LINE__)
+#define isc__nm_datagram_handle_get(sock, peer, local)                      \
+	isc___nm_datagram_handle_get(sock, peer, local, __func__, __FILE__, \
+				     __LINE__)
+#define isc__nm_stream_socket_prep_destroy(sock) \
+	isc___nm_stream_socket_prep_destroy(sock, __func__, __FILE__, __LINE__)
+#define isc__nm_datagram_socket_prep_destroy(sock)                      \
+	isc___nm_datagram_socket_prep_destroy(sock, __func__, __FILE__, \
+					      __LINE__)
+#define isc__nm_stream_get_read_req(sock, sockaddr)                      \
+	isc___nm_stream_get_read_req(sock, sockaddr, __func__, __FILE__, \
+				     __LINE__)
+#define isc__nm_datagram_get_read_req(sock, sockaddr)                      \
+	isc___nm_datagram_get_read_req(sock, sockaddr, __func__, __FILE__, \
+				       __LINE__)
 #else
 #define NETMGR_TRACE_LOG(format, ...)
 
 #define FLARG
 #define FLARG_PASS
-#define isc__nm_uvreq_get(sock) isc___nm_uvreq_get(sock)
-#define isc__nm_uvreq_put(req)	isc___nm_uvreq_put(req)
-#define isc__nmsocket_init(sock, mgr, type, iface, parent) \
-	isc___nmsocket_init(sock, mgr, type, iface, parent)
-#define isc__nmsocket_put(sockp)	   isc___nmsocket_put(sockp)
-#define isc__nmsocket_attach(sock, target) isc___nmsocket_attach(sock, target)
-#define isc__nmsocket_detach(socketp)	   isc___nmsocket_detach(socketp)
-#define isc__nmsocket_close(socketp)	   isc___nmsocket_close(socketp)
-#define isc__nmhandle_get(sock, peer, local) \
-	isc___nmhandle_get(sock, peer, local)
-#define isc__nmsocket_prep_destroy(sock) isc___nmsocket_prep_destroy(sock)
-#define isc__nm_get_read_req(sock, sockaddr) \
-	isc___nm_get_read_req(sock, sockaddr)
+#define isc__nm_stream_uvreq_get(sock)	 isc___nm_stream_uvreq_get(sock)
+#define isc__nm_datagram_uvreq_get(sock) isc___nm_datagram_uvreq_get(sock)
+#define isc__nm_stream_uvreq_put(req)	 isc___nm_stream_uvreq_put(req)
+#define isc__nm_datagram_uvreq_put(req)	 isc___nm_datagram_uvreq_put(req)
+#define isc__nm_stream_socket_init(sock, mgr, type, iface, parent) \
+	isc___nm_stream_socket_init(sock, mgr, type, iface, parent)
+#define isc__nm_datagram_socket_init(sock, mgr, type, iface) \
+	isc___nm_datagram_socket_init(sock, mgr, type, iface)
+#define isc__nm_stream_socket_attach(sock, target) \
+	isc___nm_stream_socket_attach(sock, target)
+#define isc__nm_datagram_socket_attach(sock, target) \
+	isc___nm_datagram_socket_attach(sock, target)
+#define isc__nm_stream_socket_detach(socketp) \
+	isc___nm_stream_socket_detach(socketp)
+#define isc__nm_datagram_socket_detach(socketp) \
+	isc___nm_datagram_socket_detach(socketp)
+#define isc__nm_stream_handle_get(sock, peer, local) \
+	isc___nm_stream_handle_get(sock, peer, local)
+#define isc__nm_datagram_handle_get(sock, peer, local) \
+	isc___nm_datagram_handle_get(sock, peer, local)
+#define isc__nm_stream_socket_prep_destroy(sock) \
+	isc___nm_stream_socket_prep_destroy(sock)
+#define isc__nm_datagram_socket_prep_destroy(sock) \
+	isc___nm_datagram_socket_prep_destroy(sock)
+#define isc__nm_stream_get_read_req(sock, sockaddr) \
+	isc___nm_stream_get_read_req(sock, sockaddr)
+#define isc__nm_datagram_get_read_req(sock, sockaddr) \
+	isc___nm_datagram_get_read_req(sock, sockaddr)
 #endif
 
-typedef struct isc__nm_uvreq isc__nm_uvreq_t;
+typedef struct isc__nm_stream_uvreq isc__nm_stream_uvreq_t;
+typedef struct isc__nm_datagram_uvreq isc__nm_datagram_uvreq_t;
 
 /*
  * Single network event loop worker.
@@ -219,62 +255,57 @@ typedef struct isc__networker {
 	char *recvbuf;
 	bool recvbuf_inuse;
 
-	ISC_LIST(isc_nmsocket_t) active_sockets;
+	ISC_LIST(isc_nm_stream_socket_t) active_stream_sockets;
+	ISC_LIST(isc_nm_datagram_socket_t) active_datagram_sockets;
 
-	isc_mempool_t *nmsocket_pool;
-	isc_mempool_t *uvreq_pool;
+	isc_mempool_t *stream_socket_pool;
+	isc_mempool_t *datagram_socket_pool;
+	isc_mempool_t *stream_uvreq_pool;
+	isc_mempool_t *datagram_uvreq_pool;
 } isc__networker_t;
 
 ISC_REFCOUNT_DECL(isc__networker);
 
-#ifdef ISC_NETMGR_TRACE
-void
-isc__nm_dump_active(isc__networker_t *worker);
-
+#if ISC_NETMGR_TRACE
 void
 isc__nm_dump_active_manager(void);
+
+void
+isc__nm_stream_dump_active(isc__networker_t *worker);
+
+void
+isc__nm_datagram_dump_active(isc__networker_t *worker);
+
 #endif /* ISC_NETMGR_TRACE */
 
-/*
- * A general handle for a connection bound to a networker.  For UDP
- * connections we have peer address here, so both TCP and UDP can be
- * handled with a simple send-like function
- */
+/* Concrete handles retain their family-specific socket and request state. */
 #define NMHANDLE_MAGIC ISC_MAGIC('N', 'M', 'H', 'D')
 #define VALID_NMHANDLE(t)                      \
 	(ISC_MAGIC_VALID(t, NMHANDLE_MAGIC) && \
 	 atomic_load(&(t)->references) > 0)
 
-typedef void (*isc__nm_closecb)(isc_nmhandle_t *);
 typedef struct isc_nm_http_session isc_nm_http_session_t;
 
-struct isc_nmhandle {
+struct isc_nm_stream_handle {
 	int magic;
 	isc_refcount_t references;
 
-	/*
-	 * The socket is not 'attached' in the traditional
-	 * reference-counting sense. Instead, we keep all handles in an
-	 * array in the socket object.  This way, we don't have circular
-	 * dependencies and we can close all handles when we're destroying
-	 * the socket.
-	 */
-	isc_nmsocket_t *sock;
+	/* Attached while the handle is active. */
+	isc_nm_stream_socket_t *sock;
 
 	isc_nm_http_session_t *httpsession;
 
 	isc_sockaddr_t peer;
 	isc_sockaddr_t local;
 	bool proxy_is_unspec;
-	struct isc_nmhandle *proxy_udphandle;
 	isc_nm_opaquecb_t doreset; /* reset extra callback, external */
 	isc_nm_opaquecb_t dofree;  /* free extra callback, external */
 #if ISC_NETMGR_TRACE
 	void *backtrace[TRACE_SIZE];
 	int backtrace_size;
 #endif
-	ISC_LINK(isc_nmhandle_t) active_link;
-	ISC_LINK(isc_nmhandle_t) inactive_link;
+	ISC_LINK(isc_nm_stream_handle_t) active_link;
+	ISC_LINK(isc_nm_stream_handle_t) inactive_link;
 
 	void *opaque;
 
@@ -282,10 +313,10 @@ struct isc_nmhandle {
 };
 
 typedef union {
-	isc_nm_recv_cb_t recv;
-	isc_nm_cb_t send;
-	isc_nm_cb_t connect;
-} isc__nm_cb_t;
+	isc_nm_stream_recv_cb_t recv;
+	isc_nm_stream_cb_t send;
+	isc_nm_stream_cb_t connect;
+} isc__nm_stream_cb_t;
 
 /*
  * Wrapper around uv_req_t with 'our' fields in it.  req->data should
@@ -295,32 +326,108 @@ typedef union {
 #define UVREQ_MAGIC    ISC_MAGIC('N', 'M', 'U', 'R')
 #define VALID_UVREQ(t) ISC_MAGIC_VALID(t, UVREQ_MAGIC)
 
-typedef struct isc__nm_uvreq isc__nm_uvreq_t;
-struct isc__nm_uvreq {
+typedef struct isc__nm_stream_uvreq isc__nm_stream_uvreq_t;
+struct isc__nm_stream_uvreq {
 	int magic;
-	isc_nmsocket_t *sock;
-	isc_nmhandle_t *handle;
-	char tcplen[2];	       /* The TCP DNS message length */
-	uv_buf_t uvbuf;	       /* translated isc_region_t, to be
-				* sent or received */
-	isc_sockaddr_t local;  /* local address */
-	isc_sockaddr_t peer;   /* peer address */
-	isc__nm_cb_t cb;       /* callback */
-	void *cbarg;	       /* callback argument */
-	isc_nm_timer_t *timer; /* TCP write timer */
-	int connect_tries;     /* connect retries */
+	isc_nm_stream_socket_t *sock;
+	isc_nm_stream_handle_t *handle;
+	char tcplen[2];		/* The TCP DNS message length */
+	uv_buf_t uvbuf;		/* translated isc_region_t, to be
+				 * sent or received */
+	isc_sockaddr_t local;	/* local address */
+	isc_sockaddr_t peer;	/* peer address */
+	isc__nm_stream_cb_t cb; /* callback */
+	void *cbarg;		/* callback argument */
+	isc_nm_timer_t *timer;	/* TCP write timer */
+	int connect_tries;	/* connect retries */
 	isc_result_t result;
 
 	union {
 		uv_handle_t handle;
 		uv_write_t write;
 		uv_connect_t connect;
-		uv_udp_send_t udp_send;
 	} uv_req;
-	ISC_LINK(isc__nm_uvreq_t) link;
-	ISC_LINK(isc__nm_uvreq_t) active_link;
+	ISC_LINK(isc__nm_stream_uvreq_t) link;
+	ISC_LINK(isc__nm_stream_uvreq_t) active_link;
 
 	isc_job_t job;
+};
+
+struct isc_nm_datagram_handle {
+	int magic;
+	isc_refcount_t references;
+
+	/* Attached while the handle is active. */
+	isc_nm_datagram_socket_t *sock;
+
+	isc_sockaddr_t peer;
+	isc_sockaddr_t local;
+	bool proxy_is_unspec;
+	struct isc_nm_datagram_handle *proxy_udphandle;
+	isc_nm_opaquecb_t doreset; /* reset extra callback, external */
+	isc_nm_opaquecb_t dofree;  /* free extra callback, external */
+#if ISC_NETMGR_TRACE
+	void *backtrace[TRACE_SIZE];
+	int backtrace_size;
+#endif
+	ISC_LINK(isc_nm_datagram_handle_t) active_link;
+	ISC_LINK(isc_nm_datagram_handle_t) inactive_link;
+
+	void *opaque;
+};
+
+typedef union {
+	isc_nm_datagram_recv_cb_t recv;
+	isc_nm_datagram_cb_t send;
+	isc_nm_datagram_cb_t connect;
+} isc__nm_datagram_cb_t;
+
+/*
+ * Wrapper around uv_req_t with 'our' fields in it.  req->data should
+ * always point to its parent.  Note that we always allocate more than
+ * sizeof(struct) because we make room for different req types;
+ */
+typedef struct isc__nm_datagram_uvreq isc__nm_datagram_uvreq_t;
+struct isc__nm_datagram_uvreq {
+	int magic;
+	isc_nm_datagram_socket_t *sock;
+	isc_nm_datagram_handle_t *handle;
+	uv_buf_t uvbuf;		  /* translated isc_region_t, to be
+				   * sent or received */
+	isc_sockaddr_t local;	  /* local address */
+	isc_sockaddr_t peer;	  /* peer address */
+	isc__nm_datagram_cb_t cb; /* callback */
+	void *cbarg;		  /* callback argument */
+	int connect_tries;	  /* connect retries */
+	isc_result_t result;
+
+	union {
+		uv_handle_t handle;
+		uv_udp_send_t udp_send;
+	} uv_req;
+	ISC_LINK(isc__nm_datagram_uvreq_t) link;
+	ISC_LINK(isc__nm_datagram_uvreq_t) active_link;
+
+	isc_job_t job;
+};
+
+enum isc_nm_handle_kind {
+	isc_nm_handle_stream,
+	isc_nm_handle_datagram,
+};
+
+/*
+ * Every concrete handle lives inline in this tagged owner. Conversions borrow
+ * the same allocation; references belong to the active concrete handle.
+ */
+struct isc_nm_handle {
+	enum isc_nm_handle_kind kind;
+	union {
+		isc_nm_stream_handle_t stream;
+		isc_nm_datagram_handle_t datagram;
+	};
+	isc_nm_recv_cb_t recv_cb;
+	void *recv_cbarg;
 };
 
 typedef struct isc__netmgr {
@@ -418,11 +525,11 @@ typedef enum {
 } isc__nm_statid_t;
 
 typedef struct isc_nmsocket_tls_send_req {
-	isc_nmsocket_t *tlssock;
+	isc_nm_stream_socket_t *tlssock;
 	isc_buffer_t data;
-	isc_nm_cb_t cb;
+	isc_nm_stream_cb_t cb;
 	void *cbarg;
-	isc_nmhandle_t *handle;
+	isc_nm_stream_handle_t *handle;
 	bool finish;
 	uint8_t smallbuf[512];
 } isc_nmsocket_tls_send_req_t;
@@ -444,7 +551,7 @@ typedef enum isc_http_scheme_type {
 typedef struct isc_nm_httphandler {
 	int magic;
 	char *path;
-	isc_nm_recv_cb_t cb;
+	isc_nm_stream_recv_cb_t cb;
 	void *cbarg;
 	ISC_LINK(struct isc_nm_httphandler) link;
 } isc_nm_httphandler_t;
@@ -460,7 +567,7 @@ struct isc_nm_http_endpoints {
 };
 
 typedef struct isc_nmsocket_h2 {
-	isc_nmsocket_t *psock; /* owner of the structure */
+	isc_nm_stream_socket_t *psock; /* owner of the structure */
 	char *request_path;
 	char *query_data;
 	size_t query_data_len;
@@ -488,7 +595,7 @@ typedef struct isc_nmsocket_h2 {
 	int headers_error_code;
 	size_t headers_data_processed;
 
-	isc_nm_recv_cb_t cb;
+	isc_nm_stream_recv_cb_t cb;
 	void *cbarg;
 	ISC_LINK(struct isc_nmsocket_h2) link;
 
@@ -516,7 +623,7 @@ typedef void (*isc_nm_closehandlecb_t)(void *arg);
  * callbacks.
  */
 
-struct isc_nmsocket {
+struct isc_nm_stream_socket {
 	/*% Unlocked, RO */
 	int magic;
 	isc_tid_t tid;
@@ -528,7 +635,7 @@ struct isc_nmsocket {
 	isc_barrier_t stop_barrier;
 
 	/*% Parent socket for multithreaded listeners */
-	isc_nmsocket_t *parent;
+	isc_nm_stream_socket_t *parent;
 
 	/*% TLS stuff */
 	struct tlsstream {
@@ -543,8 +650,8 @@ struct isc_nmsocket {
 		char *sni_hostname;
 		isc_tlsctx_client_session_cache_t *client_sess_cache;
 		bool client_session_saved;
-		isc_nmsocket_t *tlslistener;
-		isc_nmsocket_t *tlssocket;
+		isc_nm_stream_socket_t *tlslistener;
+		isc_nm_stream_socket_t *tlssocket;
 		atomic_bool result_updated;
 		enum {
 			TLS_INIT,
@@ -565,8 +672,8 @@ struct isc_nmsocket {
 	struct {
 		isc_dnsstream_assembler_t *input;
 		bool reading;
-		isc_nmsocket_t *listener;
-		isc_nmsocket_t *sock;
+		isc_nm_stream_socket_t *listener;
+		isc_nm_stream_socket_t *sock;
 		size_t nsending;
 		void *send_req;
 		bool dot_alpn_negotiated;
@@ -574,7 +681,7 @@ struct isc_nmsocket {
 	} streamdns;
 
 	struct {
-		isc_nmsocket_t *sock;
+		isc_nm_stream_socket_t *sock;
 		bool reading;
 		size_t nsending;
 		void *send_req;
@@ -617,27 +724,31 @@ struct isc_nmsocket {
 	bool reading_throttled;
 
 	/*% outer socket is for 'wrapped' sockets - e.g. tcpdns in tcp */
-	isc_nmsocket_t *outer;
+	isc_nm_stream_socket_t *outer;
 
 	/*% server socket for connections */
-	isc_nmsocket_t *server;
+	isc_nm_stream_socket_t *server;
 
 	/*% client socket for connections */
-	isc_nmsocket_t *listener;
+	isc_nm_stream_socket_t *listener;
 
 	/*% Child sockets for multi-socket setups */
-	isc_nmsocket_t *children;
+	isc_nm_stream_socket_t *children;
 	uint_fast32_t nchildren;
 	isc_sockaddr_t iface;
-	isc_nmhandle_t *statichandle;
-	isc_nmhandle_t *outerhandle;
+	isc_nm_stream_handle_t *statichandle;
+	isc_nm_stream_handle_t *outerhandle;
 
 	/*% TCP backlog */
 	int backlog;
 
 	/*% libuv data */
 	uv_os_sock_t fd;
-	union uv_any_handle uv_handle;
+	union {
+		uv_handle_t handle;
+		uv_stream_t stream;
+		uv_tcp_t tcp;
+	} uv_handle;
 
 	/*% Peer address */
 	isc_sockaddr_t peer;
@@ -649,8 +760,6 @@ struct isc_nmsocket {
 	 */
 	bool active;
 	bool destroying;
-
-	bool route_sock;
 
 	/*%
 	 * Socket is closed if it's not active and all the possible
@@ -690,9 +799,9 @@ struct isc_nmsocket {
 	bool keepalive;
 
 	/*%
-	 * 'spare' handles for that can be reused to avoid allocations, for UDP.
+	 * 'spare' handles that can be reused to avoid allocations.
 	 */
-	ISC_LIST(isc_nmhandle_t) inactive_handles;
+	ISC_LIST(isc_nm_stream_handle_t) inactive_handles;
 
 	size_t inactive_handles_cur;
 	size_t inactive_handles_max;
@@ -700,8 +809,8 @@ struct isc_nmsocket {
 	/*%
 	 * 'active' handles and uvreqs, mostly for debugging purposes.
 	 */
-	ISC_LIST(isc_nmhandle_t) active_handles;
-	ISC_LIST(isc__nm_uvreq_t) active_uvreqs;
+	ISC_LIST(isc_nm_stream_handle_t) active_handles;
+	ISC_LIST(isc__nm_stream_uvreq_t) active_uvreqs;
 
 	size_t active_handles_cur;
 	size_t active_handles_max;
@@ -718,14 +827,14 @@ struct isc_nmsocket {
 	 */
 	isc_nm_closehandlecb_t closehandle_cb;
 
-	isc_nmhandle_t *recv_handle;
-	isc_nm_recv_cb_t recv_cb;
+	isc_nm_stream_handle_t *recv_handle;
+	isc_nm_stream_recv_cb_t recv_cb;
 	void *recv_cbarg;
 
-	isc_nm_cb_t connect_cb;
+	isc_nm_stream_cb_t connect_cb;
 	void *connect_cbarg;
 
-	isc_nm_accept_cb_t accept_cb;
+	isc_nm_stream_accept_cb_t accept_cb;
 	void *accept_cbarg;
 
 	bool barriers_initialised;
@@ -734,13 +843,77 @@ struct isc_nmsocket {
 	void *backtrace[TRACE_SIZE];
 	int backtrace_size;
 #endif
-	ISC_LINK(isc_nmsocket_t) active_link;
+	ISC_LINK(isc_nm_stream_socket_t) active_link;
 
 	isc_job_t job;
 };
 
+struct isc_nm_datagram_socket {
+	int magic;
+	isc_tid_t tid;
+	isc_refcount_t references;
+	isc_nmsocket_type type;
+	isc__networker_t *worker;
+	struct {
+		isc_nm_datagram_socket_t *sock;
+		bool reading;
+		size_t nsending;
+		void *send_req;
+		union {
+			isc_proxy2_handler_t *handler;
+			isc_buffer_t *outbuf;
+		} proxy2;
+		bool header_processed;
+	} proxy;
+	const isc_statscounter_t *statsindex;
+	uv_timer_t read_timer;
+	uint64_t read_timeout;
+	uint64_t connect_timeout;
+	uint64_t write_timeout;
+	isc_sockaddr_t iface;
+	isc_sockaddr_t peer;
+	isc_nm_datagram_handle_t *statichandle;
+	isc_nm_datagram_handle_t *outerhandle;
+	uv_os_sock_t fd;
+	union {
+		uv_handle_t handle;
+		uv_udp_t udp;
+	} uv_handle;
+	bool active;
+	bool destroying;
+	bool route_sock;
+	bool closing;
+	bool closed;
+	bool connecting;
+	bool connected;
+	bool reading;
+	bool timedout;
+	bool client;
+	bool processing;
+	ISC_LIST(isc_nm_datagram_handle_t) inactive_handles;
+	size_t inactive_handles_cur;
+	size_t inactive_handles_max;
+	ISC_LIST(isc_nm_datagram_handle_t) active_handles;
+	ISC_LIST(isc__nm_datagram_uvreq_t) active_uvreqs;
+	size_t active_handles_cur;
+	isc_result_t result;
+	isc_nm_datagram_recv_cb_t recv_cb;
+	void *recv_cbarg;
+	isc_nm_datagram_cb_t connect_cb;
+	void *connect_cbarg;
+#if ISC_NETMGR_TRACE
+	void *backtrace[TRACE_SIZE];
+	int backtrace_size;
+#endif
+	ISC_LINK(isc_nm_datagram_socket_t) active_link;
+};
+
 void
-isc__nm_free_uvbuf(isc_nmsocket_t *sock, const uv_buf_t *buf);
+isc__nm_stream_free_uvbuf(isc_nm_stream_socket_t *sock, const uv_buf_t *buf);
+
+void
+isc__nm_datagram_free_uvbuf(isc_nm_datagram_socket_t *sock,
+			    const uv_buf_t *buf);
 /*%<
  * Free a buffer allocated for a receive operation.
  *
@@ -749,9 +922,15 @@ isc__nm_free_uvbuf(isc_nmsocket_t *sock, const uv_buf_t *buf);
  * as "not in use".
  */
 
-isc_nmhandle_t *
-isc___nmhandle_get(isc_nmsocket_t *sock, isc_sockaddr_t const *peer,
-		   isc_sockaddr_t const *local FLARG);
+isc_nm_stream_handle_t *
+isc___nm_stream_handle_get(isc_nm_stream_socket_t *sock,
+			   isc_sockaddr_t const *peer,
+			   isc_sockaddr_t const *local FLARG);
+
+isc_nm_datagram_handle_t *
+isc___nm_datagram_handle_get(isc_nm_datagram_socket_t *sock,
+			     isc_sockaddr_t const *peer,
+			     isc_sockaddr_t const *local FLARG);
 /*%<
  * Get a handle for the socket 'sock', allocating a new one
  * if there isn't one available in 'sock->inactivehandles'.
@@ -766,15 +945,21 @@ isc___nmhandle_get(isc_nmsocket_t *sock, isc_sockaddr_t const *peer,
  * to detach the socket afterward.
  */
 
-isc__nm_uvreq_t *
-isc___nm_uvreq_get(isc_nmsocket_t *sock FLARG);
+isc__nm_stream_uvreq_t *
+isc___nm_stream_uvreq_get(isc_nm_stream_socket_t *sock FLARG);
+
+isc__nm_datagram_uvreq_t *
+isc___nm_datagram_uvreq_get(isc_nm_datagram_socket_t *sock FLARG);
 /*%<
  * Get a UV request structure for the socket 'sock', allocating a
  * new one if there isn't one available in 'sock->inactivereqs'.
  */
 
 void
-isc___nm_uvreq_put(isc__nm_uvreq_t **req FLARG);
+isc___nm_stream_uvreq_put(isc__nm_stream_uvreq_t **req FLARG);
+
+void
+isc___nm_datagram_uvreq_put(isc__nm_datagram_uvreq_t **req FLARG);
 /*%<
  * Completes the use of a UV request structure, setting '*req' to NULL.
  *
@@ -783,78 +968,129 @@ isc___nm_uvreq_put(isc__nm_uvreq_t **req FLARG);
  */
 
 void
-isc___nmsocket_init(isc_nmsocket_t *sock, isc__networker_t *worker,
-		    isc_nmsocket_type type, isc_sockaddr_t *iface,
-		    isc_nmsocket_t *parent FLARG);
+isc___nm_stream_socket_init(isc_nm_stream_socket_t *sock,
+			    isc__networker_t *worker, isc_nmsocket_type type,
+			    isc_sockaddr_t *iface,
+			    isc_nm_stream_socket_t *parent FLARG);
+
+void
+isc___nm_datagram_socket_init(isc_nm_datagram_socket_t *sock,
+			      isc__networker_t *worker, isc_nmsocket_type type,
+			      isc_sockaddr_t *iface FLARG);
 /*%<
  * Initialize socket 'sock', attach it to 'mgr', and set it to type 'type'
  * and its interface to 'iface'.
  */
 
 void
-isc___nmsocket_attach(isc_nmsocket_t *sock, isc_nmsocket_t **target FLARG);
+isc___nm_stream_socket_attach(isc_nm_stream_socket_t *sock,
+			      isc_nm_stream_socket_t **target FLARG);
+
+void
+isc___nm_datagram_socket_attach(isc_nm_datagram_socket_t *sock,
+				isc_nm_datagram_socket_t **target FLARG);
 /*%<
  * Attach to a socket, increasing refcount
  */
 
 void
-isc___nmsocket_detach(isc_nmsocket_t **socketp FLARG);
+isc___nm_stream_socket_detach(isc_nm_stream_socket_t **socketp FLARG);
+
+void
+isc___nm_datagram_socket_detach(isc_nm_datagram_socket_t **socketp FLARG);
 /*%<
  * Detach from socket, decreasing refcount and possibly destroying the
  * socket if it's no longer referenced.
  */
 
 void
-isc___nmsocket_prep_destroy(isc_nmsocket_t *sock FLARG);
+isc___nm_stream_socket_prep_destroy(isc_nm_stream_socket_t *sock FLARG);
+
+void
+isc___nm_datagram_socket_prep_destroy(isc_nm_datagram_socket_t *sock FLARG);
 /*%<
  * Market 'sock' as inactive, close it if necessary, and destroy it
  * if there are no remaining references or active handles.
  */
 
 void
-isc__nmsocket_shutdown(isc_nmsocket_t *sock);
+isc__nm_stream_socket_shutdown(isc_nm_stream_socket_t *sock);
+
+void
+isc__nm_datagram_socket_shutdown(isc_nm_datagram_socket_t *sock);
 /*%<
  * Initiate the socket shutdown which actively calls the active
  * callbacks.
  */
 
 void
-isc__nmsocket_reset(isc_nmsocket_t *sock);
+isc__nm_stream_socket_reset(isc_nm_stream_socket_t *sock);
+
 /*%<
  * Reset and close the socket.
  */
 
 bool
-isc__nmsocket_active(isc_nmsocket_t *sock);
+isc__nm_stream_socket_active(isc_nm_stream_socket_t *sock);
+
+bool
+isc__nm_datagram_socket_active(isc_nm_datagram_socket_t *sock);
 /*%<
  * Determine whether 'sock' is active by checking 'sock->active'.
  */
 
 void
-isc__nmsocket_clearcb(isc_nmsocket_t *sock);
+isc__nm_stream_socket_clearcb(isc_nm_stream_socket_t *sock);
+
+void
+isc__nm_datagram_socket_clearcb(isc_nm_datagram_socket_t *sock);
 /*%<
  * Clear the recv and accept callbacks in 'sock'.
  */
 
 void
-isc__nmsocket_timer_stop(isc_nmsocket_t *sock);
+isc__nm_stream_socket_timer_stop(isc_nm_stream_socket_t *sock);
+
 void
-isc__nmsocket_timer_start(isc_nmsocket_t *sock);
+isc__nm_datagram_socket_timer_stop(isc_nm_datagram_socket_t *sock);
 void
-isc__nmsocket_timer_restart(isc_nmsocket_t *sock);
+isc__nm_stream_socket_timer_start(isc_nm_stream_socket_t *sock);
+
+void
+isc__nm_datagram_socket_timer_start(isc_nm_datagram_socket_t *sock);
+void
+isc__nm_stream_socket_timer_restart(isc_nm_stream_socket_t *sock);
+
+void
+isc__nm_datagram_socket_timer_restart(isc_nm_datagram_socket_t *sock);
 bool
-isc__nmsocket_timer_running(isc_nmsocket_t *sock);
+isc__nm_stream_socket_timer_running(isc_nm_stream_socket_t *sock);
+
+bool
+isc__nm_datagram_socket_timer_running(isc_nm_datagram_socket_t *sock);
 /*%<
  * Start/stop/restart/check the timeout on the socket
  */
 
 void
-isc__nm_connectcb(isc_nmsocket_t *sock, isc__nm_uvreq_t *uvreq,
-		  isc_result_t eresult, bool async);
+isc__nm_stream_connectcb(isc_nm_stream_socket_t *sock,
+			 isc__nm_stream_uvreq_t *uvreq, isc_result_t eresult,
+			 bool async);
 
 void
-isc__nm_readcb(isc_nmsocket_t *sock, isc__nm_uvreq_t *uvreq,
-	       isc_result_t eresult, bool async);
+isc__nm_datagram_connectcb(isc_nm_datagram_socket_t *sock,
+			   isc__nm_datagram_uvreq_t *uvreq,
+			   isc_result_t eresult, bool async);
+
+void
+isc__nm_stream_readcb(isc_nm_stream_socket_t *sock,
+		      isc__nm_stream_uvreq_t *uvreq, isc_result_t eresult,
+		      bool async);
+
+void
+isc__nm_datagram_readcb(isc_nm_datagram_socket_t *sock,
+			isc__nm_datagram_uvreq_t *uvreq, isc_result_t eresult,
+			bool async);
 /*%<
  * Issue a read callback on the socket, used to call the callback
  * on failed conditions when the event can't be scheduled on the uv loop.
@@ -862,143 +1098,153 @@ isc__nm_readcb(isc_nmsocket_t *sock, isc__nm_uvreq_t *uvreq,
  */
 
 void
-isc__nm_sendcb(isc_nmsocket_t *sock, isc__nm_uvreq_t *uvreq,
-	       isc_result_t eresult, bool async);
+isc__nm_stream_sendcb(isc_nm_stream_socket_t *sock,
+		      isc__nm_stream_uvreq_t *uvreq, isc_result_t eresult,
+		      bool async);
+
+void
+isc__nm_datagram_sendcb(isc_nm_datagram_socket_t *sock,
+			isc__nm_datagram_uvreq_t *uvreq, isc_result_t eresult,
+			bool async);
 /*%<
  * Issue a write callback on the socket, used to call the callback
  * on failed conditions when the event can't be scheduled on the uv loop.
  */
 
 void
-isc__nm_udp_send(isc_nmhandle_t *handle, const isc_region_t *region,
-		 isc_nm_cb_t cb, void *cbarg);
+isc__nm_udp_send(isc_nm_datagram_handle_t *handle, const isc_region_t *region,
+		 isc_nm_datagram_cb_t cb, void *cbarg);
 /*%<
  * Back-end implementation of isc_nm_send() for UDP handles.
  */
 
 void
-isc__nm_udp_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg);
+isc__nm_udp_read(isc_nm_datagram_handle_t *handle, isc_nm_datagram_recv_cb_t cb,
+		 void *cbarg);
 /*
  * Back-end implementation of isc_nm_read() for UDP handles.
  */
 
 void
-isc__nm_udp_close(isc_nmsocket_t *sock);
+isc__nm_udp_close(isc_nm_datagram_socket_t *sock);
 /*%<
  * Close a UDP socket.
  */
 
 void
-isc__nm_udp_shutdown(isc_nmsocket_t *sock);
+isc__nm_udp_shutdown(isc_nm_datagram_socket_t *sock);
 /*%<
  * Called during the shutdown process to close and clean up connected
  * sockets.
  */
 
 void
-isc__nm_udp_settimeout(isc_nmhandle_t *handle, uint32_t timeout);
+isc__nm_udp_settimeout(isc_nm_datagram_handle_t *handle, uint32_t timeout);
 /*%<
  * Set or clear the recv timeout for the UDP socket associated with 'handle'.
  */
 
 void
-isc__nm_tcp_send(isc_nmhandle_t *handle, const isc_region_t *region,
-		 isc_nm_cb_t cb, void *cbarg);
+isc__nm_tcp_send(isc_nm_stream_handle_t *handle, const isc_region_t *region,
+		 isc_nm_stream_cb_t cb, void *cbarg);
 /*%<
  * Back-end implementation of isc_nm_send() for TCP handles.
  */
 
 void
-isc__nm_tcp_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg);
+isc__nm_tcp_read(isc_nm_stream_handle_t *handle, isc_nm_stream_recv_cb_t cb,
+		 void *cbarg);
 /*
  * Start reading on this handle.
  */
 
 void
-isc__nm_tcp_close(isc_nmsocket_t *sock);
+isc__nm_tcp_close(isc_nm_stream_socket_t *sock);
 /*%<
  * Close a TCP socket.
  */
 void
-isc__nm_tcp_read_stop(isc_nmhandle_t *handle);
+isc__nm_tcp_read_stop(isc_nm_stream_handle_t *handle);
 /*%<
  * Stop reading on this handle.
  */
 
 void
-isc__nm_tcp_shutdown(isc_nmsocket_t *sock);
+isc__nm_tcp_shutdown(isc_nm_stream_socket_t *sock);
 /*%<
  * Called during the shutdown process to close and clean up connected
  * sockets.
  */
 
 void
-isc__nm_tcp_stoplistening(isc_nmsocket_t *sock);
+isc__nm_tcp_stoplistening(isc_nm_stream_socket_t *sock);
 /*%<
  * Stop listening on 'sock'.
  */
 
 void
-isc__nm_tcp_settimeout(isc_nmhandle_t *handle, uint32_t timeout);
+isc__nm_tcp_settimeout(isc_nm_stream_handle_t *handle, uint32_t timeout);
 /*%<
  * Set the read timeout for the TCP socket associated with 'handle'.
  */
 
 void
-isc__nmhandle_tcp_set_manual_timer(isc_nmhandle_t *handle, const bool manual);
+isc__nmhandle_tcp_set_manual_timer(isc_nm_stream_handle_t *handle,
+				   const bool manual);
 
 void
-isc__nm_tcp_senddns(isc_nmhandle_t *handle, const isc_region_t *region,
-		    isc_nm_cb_t cb, void *cbarg);
+isc__nm_tcp_senddns(isc_nm_stream_handle_t *handle, const isc_region_t *region,
+		    isc_nm_stream_cb_t cb, void *cbarg);
 /*%<
  * The same as 'isc__nm_tcp_send()', but with data length sent
  * ahead of data (two bytes (16 bit) in big-endian format).
  */
 
 void
-isc__nm_tls_send(isc_nmhandle_t *handle, const isc_region_t *region,
-		 isc_nm_cb_t cb, void *cbarg);
+isc__nm_tls_send(isc_nm_stream_handle_t *handle, const isc_region_t *region,
+		 isc_nm_stream_cb_t cb, void *cbarg);
 
 /*%<
  * Back-end implementation of isc_nm_send() for TLSDNS handles.
  */
 
 void
-isc__nm_tls_senddns(isc_nmhandle_t *handle, const isc_region_t *region,
-		    isc_nm_cb_t cb, void *cbarg);
+isc__nm_tls_senddns(isc_nm_stream_handle_t *handle, const isc_region_t *region,
+		    isc_nm_stream_cb_t cb, void *cbarg);
 /*%<
  * The same as 'isc__nm_tls_send()', but with data length sent
  * ahead of data (two bytes (16 bit) in big-endian format).
  */
 
 void
-isc__nm_tls_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg);
+isc__nm_tls_read(isc_nm_stream_handle_t *handle, isc_nm_stream_recv_cb_t cb,
+		 void *cbarg);
 /*%<
  * Start reading on the TLS handle.
  */
 
 void
-isc__nm_tls_close(isc_nmsocket_t *sock);
+isc__nm_tls_close(isc_nm_stream_socket_t *sock);
 /*%<
  * Close a TLS socket.
  */
 
 void
-isc__nm_tls_read_stop(isc_nmhandle_t *handle);
+isc__nm_tls_read_stop(isc_nm_stream_handle_t *handle);
 /*%<
  * Stop reading on the TLS handle.
  */
 
 void
-isc__nm_tls_cleanup_data(isc_nmsocket_t *sock);
+isc__nm_tls_cleanup_data(isc_nm_stream_socket_t *sock);
 
 void
-isc__nm_tls_stoplistening(isc_nmsocket_t *sock);
+isc__nm_tls_stoplistening(isc_nm_stream_socket_t *sock);
 
 void
-isc__nm_tls_settimeout(isc_nmhandle_t *handle, uint32_t timeout);
+isc__nm_tls_settimeout(isc_nm_stream_handle_t *handle, uint32_t timeout);
 void
-isc__nm_tls_cleartimeout(isc_nmhandle_t *handle);
+isc__nm_tls_cleartimeout(isc_nm_stream_handle_t *handle);
 /*%<
  * Set the read timeout and reset the timer for the socket
  * associated with 'handle', and the TCP socket it wraps
@@ -1006,58 +1252,60 @@ isc__nm_tls_cleartimeout(isc_nmhandle_t *handle);
  */
 
 void
-isc__nmsocket_tls_reset(isc_nmsocket_t *sock);
+isc__nmsocket_tls_reset(isc_nm_stream_socket_t *sock);
 
 void
-isc__nmhandle_tls_set_manual_timer(isc_nmhandle_t *handle, const bool manual);
+isc__nmhandle_tls_set_manual_timer(isc_nm_stream_handle_t *handle,
+				   const bool manual);
 
 const char *
-isc__nm_tls_verify_tls_peer_result_string(const isc_nmhandle_t *handle);
+isc__nm_tls_verify_tls_peer_result_string(const isc_nm_stream_handle_t *handle);
 
 void
-isc__nmhandle_tls_keepalive(isc_nmhandle_t *handle, bool value);
+isc__nmhandle_tls_keepalive(isc_nm_stream_handle_t *handle, bool value);
 /*%<
  * Set the keepalive value on the underlying TCP handle.
  */
 
 void
-isc__nm_async_tls_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx,
-			     const isc_tid_t tid);
+isc__nm_async_tls_set_tlsctx(isc_nm_stream_socket_t *listener,
+			     isc_tlsctx_t *tlsctx, const isc_tid_t tid);
 
 void
-isc__nmhandle_tls_setwritetimeout(isc_nmhandle_t *handle,
+isc__nmhandle_tls_setwritetimeout(isc_nm_stream_handle_t *handle,
 				  uint64_t write_timeout);
 
 bool
-isc__nmsocket_tls_timer_running(isc_nmsocket_t *sock);
+isc__nmsocket_tls_timer_running(isc_nm_stream_socket_t *sock);
 
 void
-isc__nmsocket_tls_timer_restart(isc_nmsocket_t *sock);
+isc__nmsocket_tls_timer_restart(isc_nm_stream_socket_t *sock);
 
 void
-isc__nmsocket_tls_timer_stop(isc_nmsocket_t *sock);
+isc__nmsocket_tls_timer_stop(isc_nm_stream_socket_t *sock);
 
 void
-isc__nm_tls_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
+isc__nm_tls_failed_read_cb(isc_nm_stream_socket_t *sock, isc_result_t result,
 			   bool async);
 
 void
-isc__nmhandle_tls_get_selected_alpn(isc_nmhandle_t *handle,
+isc__nmhandle_tls_get_selected_alpn(isc_nm_stream_handle_t *handle,
 				    const unsigned char **alpn,
 				    unsigned int *alpnlen);
 
 isc_result_t
-isc__nmhandle_tls_set_tcp_nodelay(isc_nmhandle_t *handle, const bool value);
+isc__nmhandle_tls_set_tcp_nodelay(isc_nm_stream_handle_t *handle,
+				  const bool value);
 
 #if HAVE_LIBNGHTTP2
 
 void
-isc__nm_http_stoplistening(isc_nmsocket_t *sock);
+isc__nm_http_stoplistening(isc_nm_stream_socket_t *sock);
 
 void
-isc__nm_http_settimeout(isc_nmhandle_t *handle, uint32_t timeout);
+isc__nm_http_settimeout(isc_nm_stream_handle_t *handle, uint32_t timeout);
 void
-isc__nm_http_cleartimeout(isc_nmhandle_t *handle);
+isc__nm_http_cleartimeout(isc_nm_stream_handle_t *handle);
 /*%<
  * Set the read timeout and reset the timer for the socket
  * associated with 'handle', and the TLS/TCP socket it wraps
@@ -1065,30 +1313,31 @@ isc__nm_http_cleartimeout(isc_nmhandle_t *handle);
  */
 
 void
-isc__nmhandle_http_keepalive(isc_nmhandle_t *handle, bool value);
+isc__nmhandle_http_keepalive(isc_nm_stream_handle_t *handle, bool value);
 /*%<
  * Set the keepalive value on the underlying session handle
  */
 
 void
-isc__nm_http_cleanup_data(isc_nmsocket_t *sock);
+isc__nm_http_cleanup_data(isc_nm_stream_socket_t *sock);
 
 isc_result_t
-isc__nm_http_request(isc_nmhandle_t *handle, isc_region_t *region,
-		     isc_nm_recv_cb_t reply_cb, void *cbarg);
+isc__nm_http_request(isc_nm_stream_handle_t *handle, isc_region_t *region,
+		     isc_nm_stream_recv_cb_t reply_cb, void *cbarg);
 
 void
-isc__nm_http_send(isc_nmhandle_t *handle, const isc_region_t *region,
-		  isc_nm_cb_t cb, void *cbarg);
+isc__nm_http_send(isc_nm_stream_handle_t *handle, const isc_region_t *region,
+		  isc_nm_stream_cb_t cb, void *cbarg);
 
 void
-isc__nm_http_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg);
+isc__nm_http_read(isc_nm_stream_handle_t *handle, isc_nm_stream_recv_cb_t cb,
+		  void *cbarg);
 
 void
-isc__nm_http_close(isc_nmsocket_t *sock);
+isc__nm_http_close(isc_nm_stream_socket_t *sock);
 
 void
-isc__nm_http_bad_request(isc_nmhandle_t *handle);
+isc__nm_http_bad_request(isc_nm_stream_handle_t *handle);
 /*%<
  * Respond to the request with 400 "Bad Request" status.
  *
@@ -1098,13 +1347,13 @@ isc__nm_http_bad_request(isc_nmhandle_t *handle);
  */
 
 bool
-isc__nm_http_has_encryption(const isc_nmhandle_t *handle);
+isc__nm_http_has_encryption(const isc_nm_stream_handle_t *handle);
 
 void
-isc__nm_http_set_maxage(isc_nmhandle_t *handle, const uint32_t ttl);
+isc__nm_http_set_maxage(isc_nm_stream_handle_t *handle, const uint32_t ttl);
 
 const char *
-isc__nm_http_verify_tls_peer_result_string(const isc_nmhandle_t *handle);
+isc__nm_http_verify_tls_peer_result_string(const isc_nm_stream_handle_t *handle);
 
 bool
 isc__nm_parse_httpquery(const char *query_string, const char **start,
@@ -1124,202 +1373,218 @@ isc__nm_httpsession_attach(isc_nm_http_session_t *source,
 void
 isc__nm_httpsession_detach(isc_nm_http_session_t **sessionp);
 
-isc_nmhandle_t *
+isc_nm_stream_handle_t *
 isc__nm_httpsession_handle(isc_nm_http_session_t *session);
 
 bool
 isc__nm_httpsession_active(isc_nm_http_session_t *session);
 
 void
-isc__nm_http_set_tlsctx(isc_nmsocket_t *sock, isc_tlsctx_t *tlsctx);
+isc__nm_http_set_tlsctx(isc_nm_stream_socket_t *sock, isc_tlsctx_t *tlsctx);
 
 void
-isc__nm_http_set_max_streams(isc_nmsocket_t *listener,
+isc__nm_http_set_max_streams(isc_nm_stream_socket_t *listener,
 			     const uint32_t max_concurrent_streams);
 
 #endif
 
 void
-isc__nm_streamdns_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb,
+isc__nm_streamdns_read(isc_nm_stream_handle_t *handle,
+		       isc_nm_stream_recv_cb_t cb, void *cbarg);
+
+void
+isc__nm_streamdns_send(isc_nm_stream_handle_t *handle,
+		       const isc_region_t *region, isc_nm_stream_cb_t cb,
 		       void *cbarg);
 
 void
-isc__nm_streamdns_send(isc_nmhandle_t *handle, const isc_region_t *region,
-		       isc_nm_cb_t cb, void *cbarg);
+isc__nm_streamdns_close(isc_nm_stream_socket_t *sock);
 
 void
-isc__nm_streamdns_close(isc_nmsocket_t *sock);
+isc__nm_streamdns_stoplistening(isc_nm_stream_socket_t *sock);
 
 void
-isc__nm_streamdns_stoplistening(isc_nmsocket_t *sock);
+isc__nm_streamdns_cleanup_data(isc_nm_stream_socket_t *sock);
 
 void
-isc__nm_streamdns_cleanup_data(isc_nmsocket_t *sock);
+isc__nmhandle_streamdns_cleartimeout(isc_nm_stream_handle_t *handle);
 
 void
-isc__nmhandle_streamdns_cleartimeout(isc_nmhandle_t *handle);
+isc__nmhandle_streamdns_settimeout(isc_nm_stream_handle_t *handle,
+				   uint32_t timeout);
 
 void
-isc__nmhandle_streamdns_settimeout(isc_nmhandle_t *handle, uint32_t timeout);
+isc__nmhandle_streamdns_keepalive(isc_nm_stream_handle_t *handle, bool value);
 
 void
-isc__nmhandle_streamdns_keepalive(isc_nmhandle_t *handle, bool value);
-
-void
-isc__nmhandle_streamdns_setwritetimeout(isc_nmhandle_t *handle,
+isc__nmhandle_streamdns_setwritetimeout(isc_nm_stream_handle_t *handle,
 					uint32_t timeout);
 
 bool
-isc__nm_streamdns_has_encryption(const isc_nmhandle_t *handle);
+isc__nm_streamdns_has_encryption(const isc_nm_stream_handle_t *handle);
 
 const char *
-isc__nm_streamdns_verify_tls_peer_result_string(const isc_nmhandle_t *handle);
+isc__nm_streamdns_verify_tls_peer_result_string(
+	const isc_nm_stream_handle_t *handle);
 
 void
-isc__nm_streamdns_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx);
+isc__nm_streamdns_set_tlsctx(isc_nm_stream_socket_t *listener,
+			     isc_tlsctx_t *tlsctx);
 
 isc_result_t
-isc__nm_streamdns_xfr_checkperm(isc_nmsocket_t *sock);
+isc__nm_streamdns_xfr_checkperm(isc_nm_stream_socket_t *sock);
 
 void
-isc__nmsocket_streamdns_reset(isc_nmsocket_t *sock);
+isc__nmsocket_streamdns_reset(isc_nm_stream_socket_t *sock);
 
 bool
-isc__nmsocket_streamdns_timer_running(isc_nmsocket_t *sock);
+isc__nmsocket_streamdns_timer_running(isc_nm_stream_socket_t *sock);
 
 void
-isc__nmsocket_streamdns_timer_stop(isc_nmsocket_t *sock);
+isc__nmsocket_streamdns_timer_stop(isc_nm_stream_socket_t *sock);
 
 void
-isc__nmsocket_streamdns_timer_restart(isc_nmsocket_t *sock);
+isc__nmsocket_streamdns_timer_restart(isc_nm_stream_socket_t *sock);
 
 void
-isc__nm_streamdns_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
-				 bool async);
+isc__nm_streamdns_failed_read_cb(isc_nm_stream_socket_t *sock,
+				 isc_result_t result, bool async);
 
 bool
 isc__nm_valid_proxy_addresses(const isc_sockaddr_t *src,
 			      const isc_sockaddr_t *dst);
 
 void
-isc__nm_proxystream_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
-				   bool async);
+isc__nm_proxystream_failed_read_cb(isc_nm_stream_socket_t *sock,
+				   isc_result_t result, bool async);
 
 void
-isc__nm_proxystream_stoplistening(isc_nmsocket_t *sock);
+isc__nm_proxystream_stoplistening(isc_nm_stream_socket_t *sock);
 
 void
-isc__nm_proxystream_cleanup_data(isc_nmsocket_t *sock);
+isc__nm_proxystream_cleanup_data(isc_nm_stream_socket_t *sock);
 
 void
-isc__nmhandle_proxystream_cleartimeout(isc_nmhandle_t *handle);
+isc__nmhandle_proxystream_cleartimeout(isc_nm_stream_handle_t *handle);
 
 void
-isc__nmhandle_proxystream_settimeout(isc_nmhandle_t *handle, uint32_t timeout);
+isc__nmhandle_proxystream_settimeout(isc_nm_stream_handle_t *handle,
+				     uint32_t timeout);
 
 void
-isc__nmhandle_proxystream_keepalive(isc_nmhandle_t *handle, bool value);
+isc__nmhandle_proxystream_keepalive(isc_nm_stream_handle_t *handle, bool value);
 
 void
-isc__nmhandle_proxystream_setwritetimeout(isc_nmhandle_t *handle,
+isc__nmhandle_proxystream_setwritetimeout(isc_nm_stream_handle_t *handle,
 					  uint64_t write_timeout);
 
 void
-isc__nmsocket_proxystream_reset(isc_nmsocket_t *sock);
+isc__nmsocket_proxystream_reset(isc_nm_stream_socket_t *sock);
 
 bool
-isc__nmsocket_proxystream_timer_running(isc_nmsocket_t *sock);
+isc__nmsocket_proxystream_timer_running(isc_nm_stream_socket_t *sock);
 
 void
-isc__nmsocket_proxystream_timer_restart(isc_nmsocket_t *sock);
+isc__nmsocket_proxystream_timer_restart(isc_nm_stream_socket_t *sock);
 
 void
-isc__nmsocket_proxystream_timer_stop(isc_nmsocket_t *sock);
+isc__nmsocket_proxystream_timer_stop(isc_nm_stream_socket_t *sock);
 
 void
-isc__nmhandle_proxystream_set_manual_timer(isc_nmhandle_t *handle,
+isc__nmhandle_proxystream_set_manual_timer(isc_nm_stream_handle_t *handle,
 					   const bool manual);
 
 isc_result_t
-isc__nmhandle_proxystream_set_tcp_nodelay(isc_nmhandle_t *handle,
+isc__nmhandle_proxystream_set_tcp_nodelay(isc_nm_stream_handle_t *handle,
 					  const bool value);
 
 void
-isc__nm_proxystream_read_stop(isc_nmhandle_t *handle);
+isc__nm_proxystream_read_stop(isc_nm_stream_handle_t *handle);
 
 void
-isc__nm_proxystream_close(isc_nmsocket_t *sock);
+isc__nm_proxystream_close(isc_nm_stream_socket_t *sock);
 
 void
-isc__nm_proxystream_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb,
-			 void *cbarg);
+isc__nm_proxystream_read(isc_nm_stream_handle_t *handle,
+			 isc_nm_stream_recv_cb_t cb, void *cbarg);
 
 void
-isc__nm_proxystream_send(isc_nmhandle_t *handle, isc_region_t *region,
-			 isc_nm_cb_t cb, void *cbarg);
+isc__nm_proxystream_send(isc_nm_stream_handle_t *handle, isc_region_t *region,
+			 isc_nm_stream_cb_t cb, void *cbarg);
 
 void
-isc__nm_proxystream_senddns(isc_nmhandle_t *handle, isc_region_t *region,
-			    isc_nm_cb_t cb, void *cbarg);
+isc__nm_proxystream_senddns(isc_nm_stream_handle_t *handle,
+			    isc_region_t *region, isc_nm_stream_cb_t cb,
+			    void *cbarg);
 
 void
-isc__nm_proxystream_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx);
+isc__nm_proxystream_set_tlsctx(isc_nm_stream_socket_t *listener,
+			       isc_tlsctx_t *tlsctx);
 
 bool
-isc__nm_proxystream_has_encryption(const isc_nmhandle_t *handle);
+isc__nm_proxystream_has_encryption(const isc_nm_stream_handle_t *handle);
 
 const char *
-isc__nm_proxystream_verify_tls_peer_result_string(const isc_nmhandle_t *handle);
+isc__nm_proxystream_verify_tls_peer_result_string(
+	const isc_nm_stream_handle_t *handle);
 
 void
-isc__nmhandle_proxystream_get_selected_alpn(isc_nmhandle_t *handle,
+isc__nmhandle_proxystream_get_selected_alpn(isc_nm_stream_handle_t *handle,
 					    const unsigned char **alpn,
 					    unsigned int *alpnlen);
 
 void
-isc__nm_proxyudp_failed_read_cb(isc_nmsocket_t *sock, const isc_result_t result,
-				const bool async);
+isc__nm_proxyudp_failed_read_cb(isc_nm_datagram_socket_t *sock,
+				const isc_result_t result, const bool async);
 
 void
-isc__nm_proxyudp_cleanup_data(isc_nmsocket_t *sock);
+isc__nm_proxyudp_cleanup_data(isc_nm_datagram_socket_t *sock);
 
 void
-isc__nmhandle_proxyudp_cleartimeout(isc_nmhandle_t *handle);
+isc__nmhandle_proxyudp_cleartimeout(isc_nm_datagram_handle_t *handle);
 
 void
-isc__nmhandle_proxyudp_settimeout(isc_nmhandle_t *handle, uint32_t timeout);
+isc__nmhandle_proxyudp_settimeout(isc_nm_datagram_handle_t *handle,
+				  uint32_t timeout);
 
 void
-isc__nmhandle_proxyudp_setwritetimeout(isc_nmhandle_t *handle,
+isc__nmhandle_proxyudp_setwritetimeout(isc_nm_datagram_handle_t *handle,
 				       uint64_t write_timeout);
 
 bool
-isc__nmsocket_proxyudp_timer_running(isc_nmsocket_t *sock);
+isc__nmsocket_proxyudp_timer_running(isc_nm_datagram_socket_t *sock);
 
 void
-isc__nmsocket_proxyudp_timer_restart(isc_nmsocket_t *sock);
+isc__nmsocket_proxyudp_timer_restart(isc_nm_datagram_socket_t *sock);
 
 void
-isc__nmsocket_proxyudp_timer_stop(isc_nmsocket_t *sock);
+isc__nmsocket_proxyudp_timer_stop(isc_nm_datagram_socket_t *sock);
 
 void
-isc__nm_proxyudp_close(isc_nmsocket_t *sock);
+isc__nm_proxyudp_close(isc_nm_datagram_socket_t *sock);
 
 void
-isc__nm_proxyudp_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg);
+isc__nm_proxyudp_read(isc_nm_datagram_handle_t *handle,
+		      isc_nm_datagram_recv_cb_t cb, void *cbarg);
 
 void
-isc__nm_proxyudp_send(isc_nmhandle_t *handle, isc_region_t *region,
-		      isc_nm_cb_t cb, void *cbarg);
+isc__nm_proxyudp_send(isc_nm_datagram_handle_t *handle, isc_region_t *region,
+		      isc_nm_datagram_cb_t cb, void *cbarg);
 
 void
-isc__nm_incstats(isc_nmsocket_t *sock, isc__nm_statid_t id);
+isc__nm_stream_incstats(isc_nm_stream_socket_t *sock, isc__nm_statid_t id);
+
+void
+isc__nm_datagram_incstats(isc_nm_datagram_socket_t *sock, isc__nm_statid_t id);
 /*%<
  * Increment socket-related statistics counters.
  */
 
 void
-isc__nm_decstats(isc_nmsocket_t *sock, isc__nm_statid_t id);
+isc__nm_stream_decstats(isc_nm_stream_socket_t *sock, isc__nm_statid_t id);
+
+void
+isc__nm_datagram_decstats(isc_nm_datagram_socket_t *sock, isc__nm_statid_t id);
 /*%<
  * Decrement socket-related statistics counters.
  */
@@ -1408,14 +1673,16 @@ isc__nm_set_network_buffers(uv_handle_t *handle);
  */
 
 void
-isc__nmsocket_barrier_init(isc_nmsocket_t *listener);
+isc__nm_stream_socket_barrier_init(isc_nm_stream_socket_t *listener);
+
 /*%>
  * Initialise the socket synchronisation barrier according to the
  * number of children.
  */
 
 void
-isc__nmsocket_stop(isc_nmsocket_t *listener);
+isc__nm_stream_socket_stop(isc_nm_stream_socket_t *listener);
+
 /*%>
  * Broadcast "stop" event for a listener socket across all workers and
  * wait its processing completion - then, stop and close the underlying
@@ -1429,17 +1696,25 @@ isc__nmsocket_stop(isc_nmsocket_t *listener);
  */
 
 void
-isc__nm_udp_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
+isc__nm_udp_failed_read_cb(isc_nm_datagram_socket_t *sock, isc_result_t result,
 			   bool async);
 void
-isc__nm_tcp_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
+isc__nm_tcp_failed_read_cb(isc_nm_stream_socket_t *sock, isc_result_t result,
 			   bool async);
 
-isc__nm_uvreq_t *
-isc___nm_get_read_req(isc_nmsocket_t *sock, isc_sockaddr_t *sockaddr FLARG);
+isc__nm_stream_uvreq_t *
+isc___nm_stream_get_read_req(isc_nm_stream_socket_t *sock,
+			     isc_sockaddr_t *sockaddr FLARG);
+
+isc__nm_datagram_uvreq_t *
+isc___nm_datagram_get_read_req(isc_nm_datagram_socket_t *sock,
+			       isc_sockaddr_t *sockaddr FLARG);
 
 void
-isc__nm_alloc_cb(uv_handle_t *handle, size_t size, uv_buf_t *buf);
+isc__nm_stream_alloc_cb(uv_handle_t *handle, size_t size, uv_buf_t *buf);
+
+void
+isc__nm_datagram_alloc_cb(uv_handle_t *handle, size_t size, uv_buf_t *buf);
 
 void
 isc__nm_udp_read_cb(uv_udp_t *handle, ssize_t nrecv, const uv_buf_t *buf,
@@ -1448,36 +1723,68 @@ void
 isc__nm_tcp_read_cb(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf);
 
 isc_result_t
-isc__nm_start_reading(isc_nmsocket_t *sock);
+isc__nm_stream_start_reading(isc_nm_stream_socket_t *sock);
+
+isc_result_t
+isc__nm_datagram_start_reading(isc_nm_datagram_socket_t *sock);
 void
-isc__nm_stop_reading(isc_nmsocket_t *sock);
+isc__nm_stream_stop_reading(isc_nm_stream_socket_t *sock);
+
+void
+isc__nm_datagram_stop_reading(isc_nm_datagram_socket_t *sock);
 bool
-isc__nmsocket_closing(isc_nmsocket_t *sock);
+isc__nm_stream_socket_closing(isc_nm_stream_socket_t *sock);
+
+bool
+isc__nm_datagram_socket_closing(isc_nm_datagram_socket_t *sock);
 bool
 isc__nm_closing(isc__networker_t *worker);
 
 void
-isc__nm_failed_send_cb(isc_nmsocket_t *sock, isc__nm_uvreq_t *req,
-		       isc_result_t eresult, bool async);
-void
-isc__nm_failed_connect_cb(isc_nmsocket_t *sock, isc__nm_uvreq_t *req,
-			  isc_result_t eresult, bool async);
-void
-isc__nm_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result, bool async);
+isc__nm_stream_failed_send_cb(isc_nm_stream_socket_t *sock,
+			      isc__nm_stream_uvreq_t *req, isc_result_t eresult,
+			      bool async);
 
 void
-isc__nm_accept_connection_log(isc_nmsocket_t *sock, isc_result_t result,
-			      bool can_log_quota);
+isc__nm_datagram_failed_send_cb(isc_nm_datagram_socket_t *sock,
+				isc__nm_datagram_uvreq_t *req,
+				isc_result_t eresult, bool async);
+void
+isc__nm_stream_failed_connect_cb(isc_nm_stream_socket_t *sock,
+				 isc__nm_stream_uvreq_t *req,
+				 isc_result_t eresult, bool async);
+
+void
+isc__nm_datagram_failed_connect_cb(isc_nm_datagram_socket_t *sock,
+				   isc__nm_datagram_uvreq_t *req,
+				   isc_result_t eresult, bool async);
+void
+isc__nm_stream_failed_read_cb(isc_nm_stream_socket_t *sock, isc_result_t result,
+			      bool async);
+
+void
+isc__nm_datagram_failed_read_cb(isc_nm_datagram_socket_t *sock,
+				isc_result_t result, bool async);
+
+void
+isc__nm_stream_accept_connection_log(isc_nm_stream_socket_t *sock,
+				     isc_result_t result, bool can_log_quota);
 
 /*
  * Timeout callbacks
  */
 void
-isc__nmsocket_connecttimeout_cb(uv_timer_t *timer);
+isc__nm_stream_socket_connecttimeout_cb(uv_timer_t *timer);
+
 void
-isc__nmsocket_readtimeout_cb(uv_timer_t *timer);
+isc__nm_datagram_socket_connecttimeout_cb(uv_timer_t *timer);
 void
-isc__nmsocket_writetimeout_cb(void *data, isc_result_t eresult);
+isc__nm_stream_socket_readtimeout_cb(uv_timer_t *timer);
+
+void
+isc__nm_datagram_socket_readtimeout_cb(uv_timer_t *timer);
+void
+isc__nm_stream_socket_writetimeout_cb(void *data, isc_result_t eresult);
 
 /*
  * Bind to the socket, but allow binding to IPv6 tentative addresses reported by
@@ -1492,7 +1799,8 @@ isc__nm_tcp_freebind(uv_tcp_t *handle, const struct sockaddr *addr,
 		     unsigned int flags);
 
 void
-isc__nmsocket_log_tls_session_reuse(isc_nmsocket_t *sock, isc_tls_t *tls);
+isc__nm_stream_socket_log_tls_session_reuse(isc_nm_stream_socket_t *sock,
+					    isc_tls_t *tls);
 
 /*
  * Logging helpers
@@ -1500,31 +1808,48 @@ isc__nmsocket_log_tls_session_reuse(isc_nmsocket_t *sock, isc_tls_t *tls);
 void
 isc__netmgr_log(int level, const char *fmt, ...) ISC_FORMAT_PRINTF(2, 3);
 void
-isc__nmsocket_log(const isc_nmsocket_t *sock, int level, const char *fmt, ...)
-	ISC_FORMAT_PRINTF(3, 4);
-void
-isc__nmhandle_log(const isc_nmhandle_t *handle, int level, const char *fmt, ...)
-	ISC_FORMAT_PRINTF(3, 4);
+isc__nm_stream_socket_log(const isc_nm_stream_socket_t *sock, int level,
+			  const char *fmt, ...) ISC_FORMAT_PRINTF(3, 4);
 
 void
-isc__nm_received_proxy_header_log(isc_nmhandle_t *handle,
-				  const isc_proxy2_command_t cmd,
-				  const int socktype,
-				  const isc_sockaddr_t *restrict src_addr,
-				  const isc_sockaddr_t *restrict dst_addr,
-				  const isc_region_t *restrict tlvs);
+isc__nm_datagram_socket_log(const isc_nm_datagram_socket_t *sock, int level,
+			    const char *fmt, ...) ISC_FORMAT_PRINTF(3, 4);
+void
+isc__nm_stream_handle_log(const isc_nm_stream_handle_t *handle, int level,
+			  const char *fmt, ...) ISC_FORMAT_PRINTF(3, 4);
 
 void
-isc__nmhandle_set_manual_timer(isc_nmhandle_t *handle, const bool manual);
+isc__nm_datagram_handle_log(const isc_nm_datagram_handle_t *handle, int level,
+			    const char *fmt, ...) ISC_FORMAT_PRINTF(3, 4);
+
+void
+isc__nm_stream_received_proxy_header_log(
+	isc_nm_stream_handle_t *handle, const isc_proxy2_command_t cmd,
+	const int socktype, const isc_sockaddr_t *restrict src_addr,
+	const isc_sockaddr_t *restrict dst_addr,
+	const isc_region_t *restrict tlvs);
+
+void
+isc__nm_datagram_received_proxy_header_log(
+	isc_nm_datagram_handle_t *handle, const isc_proxy2_command_t cmd,
+	const int socktype, const isc_sockaddr_t *restrict src_addr,
+	const isc_sockaddr_t *restrict dst_addr,
+	const isc_region_t *restrict tlvs);
+
+void
+isc__nm_stream_handle_set_manual_timer(isc_nm_stream_handle_t *handle,
+				       const bool manual);
+
 /*
  * Set manual read timer control mode - so that it will not get reset
  * automatically on read nor get started when read is initiated.
  */
 
 void
-isc__nmhandle_get_selected_alpn(isc_nmhandle_t *handle,
-				const unsigned char **alpn,
-				unsigned int *alpnlen);
+isc__nm_stream_handle_get_selected_alpn(isc_nm_stream_handle_t *handle,
+					const unsigned char **alpn,
+					unsigned int *alpnlen);
+
 /*
  * Returns a non zero terminated ALPN identifier via 'alpn'. The
  * length of the identifier is returned via 'alpnlen'. If after the
@@ -1534,8 +1859,9 @@ isc__nmhandle_get_selected_alpn(isc_nmhandle_t *handle,
  */
 
 void
-isc__nm_senddns(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
-		void *cbarg);
+isc__nm_stream_senddns(isc_nm_stream_handle_t *handle, isc_region_t *region,
+		       isc_nm_stream_cb_t cb, void *cbarg);
+
 /*%<
  * The same as 'isc_nm_send()', but with data length sent
  * ahead of data (two bytes (16 bit) in big-endian format).
@@ -1546,3 +1872,10 @@ isc__networker_current(void);
 
 isc__networker_t *
 isc__networker_get(uint32_t tid);
+
+isc__networker_t *
+isc__nm_handle_worker(const isc_nm_handle_t *handle);
+void
+isc__nm_stream_shutdown_walk(uv_handle_t *handle, void *arg);
+void
+isc__nm_datagram_shutdown_walk(uv_handle_t *handle, void *arg);

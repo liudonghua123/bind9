@@ -72,8 +72,8 @@ try_parse_message(isccc_ccmsg_t *ccmsg) {
 }
 
 static void
-recv_data(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
-	  void *arg) {
+recv_data(isc_nm_stream_handle_t *handle, isc_result_t eresult,
+	  isc_region_t *region, void *arg) {
 	isccc_ccmsg_t *ccmsg = arg;
 
 	REQUIRE(VALID_CCMSG(ccmsg));
@@ -100,14 +100,14 @@ recv_data(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 	}
 
 done:
-	isc_nm_read_stop(handle);
+	isc_nm_stream_read_stop(handle);
 	ccmsg->recv_cb(handle, eresult, ccmsg->recv_cbarg);
 
 	return;
 }
 
 void
-isccc_ccmsg_init(isc_mem_t *mctx, isc_nmhandle_t *handle,
+isccc_ccmsg_init(isc_mem_t *mctx, isc_nm_stream_handle_t *handle,
 		 isccc_ccmsg_t *ccmsg) {
 	REQUIRE(mctx != NULL);
 	REQUIRE(handle != NULL);
@@ -123,7 +123,7 @@ isccc_ccmsg_init(isc_mem_t *mctx, isc_nmhandle_t *handle,
 	isc_buffer_allocate(ccmsg->mctx, &ccmsg->buffer,
 			    UINT16_MAX + sizeof(uint16_t));
 
-	isc_nmhandle_attach(handle, &ccmsg->handle);
+	isc_nm_stream_handle_attach(handle, &ccmsg->handle);
 }
 
 void
@@ -134,7 +134,8 @@ isccc_ccmsg_setmaxsize(isccc_ccmsg_t *ccmsg, unsigned int maxsize) {
 }
 
 void
-isccc_ccmsg_readmessage(isccc_ccmsg_t *ccmsg, isc_nm_cb_t cb, void *cbarg) {
+isccc_ccmsg_readmessage(isccc_ccmsg_t *ccmsg, isc_nm_stream_cb_t cb,
+			void *cbarg) {
 	REQUIRE(VALID_CCMSG(ccmsg));
 
 	if (ccmsg->size != 0) {
@@ -151,7 +152,7 @@ isccc_ccmsg_readmessage(isccc_ccmsg_t *ccmsg, isc_nm_cb_t cb, void *cbarg) {
 	isc_result_t result = try_parse_message(ccmsg);
 	if (result == ISC_R_NOMORE) {
 		/* We need to read more data */
-		isc_nm_read(ccmsg->handle, recv_data, ccmsg);
+		isc_nm_stream_read(ccmsg->handle, recv_data, ccmsg);
 		return;
 	}
 
@@ -159,31 +160,32 @@ isccc_ccmsg_readmessage(isccc_ccmsg_t *ccmsg, isc_nm_cb_t cb, void *cbarg) {
 }
 
 static void
-ccmsg_senddone(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
+ccmsg_senddone(isc_nm_stream_handle_t *handle, isc_result_t eresult,
+	       void *arg) {
 	isccc_ccmsg_t *ccmsg = arg;
 
 	REQUIRE(VALID_CCMSG(ccmsg));
 	REQUIRE(ccmsg->send_cb != NULL);
 
-	isc_nm_cb_t send_cb = ccmsg->send_cb;
+	isc_nm_stream_cb_t send_cb = ccmsg->send_cb;
 	ccmsg->send_cb = NULL;
 
 	send_cb(handle, eresult, ccmsg->send_cbarg);
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_stream_handle_detach(&handle);
 }
 
 void
 isccc_ccmsg_sendmessage(isccc_ccmsg_t *ccmsg, isc_region_t *region,
-			isc_nm_cb_t cb, void *cbarg) {
+			isc_nm_stream_cb_t cb, void *cbarg) {
 	REQUIRE(VALID_CCMSG(ccmsg));
 	REQUIRE(ccmsg->send_cb == NULL);
 
 	ccmsg->send_cb = cb;
 	ccmsg->send_cbarg = cbarg;
 
-	isc_nmhandle_ref(ccmsg->handle);
-	isc_nm_send(ccmsg->handle, region, ccmsg_senddone, ccmsg);
+	isc_nm_stream_handle_ref(ccmsg->handle);
+	isc_nm_stream_send(ccmsg->handle, region, ccmsg_senddone, ccmsg);
 }
 
 void
@@ -191,9 +193,9 @@ isccc_ccmsg_disconnect(isccc_ccmsg_t *ccmsg) {
 	REQUIRE(VALID_CCMSG(ccmsg));
 
 	if (ccmsg->handle != NULL) {
-		isc_nm_read_stop(ccmsg->handle);
-		isc_nmhandle_close(ccmsg->handle);
-		isc_nmhandle_detach(&ccmsg->handle);
+		isc_nm_stream_read_stop(ccmsg->handle);
+		isc_nm_stream_handle_close(ccmsg->handle);
+		isc_nm_stream_handle_detach(&ccmsg->handle);
 	}
 }
 

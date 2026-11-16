@@ -48,9 +48,31 @@
 
 #include <tests/isc.h>
 
+static isc_result_t
+nm_adapter_stream_noop_accept_cb(isc_nm_stream_handle_t *handle,
+				 isc_result_t result, void *arg);
 static void
-start_listening(uint32_t nworkers, isc_nm_accept_cb_t accept_cb,
-		isc_nm_recv_cb_t recv_cb) {
+nm_adapter_stream_noop_recv_cb(isc_nm_stream_handle_t *handle,
+			       isc_result_t result, isc_region_t *region,
+			       void *arg);
+static isc_result_t
+nm_adapter_stream_listen_accept_cb(isc_nm_stream_handle_t *handle,
+				   isc_result_t result, void *arg);
+static void
+nm_adapter_stream_listen_read_cb(isc_nm_stream_handle_t *handle,
+				 isc_result_t result, isc_region_t *region,
+				 void *arg);
+
+static void
+nm_adapter_stream_connect_connect_cb(isc_nm_stream_handle_t *handle,
+				     isc_result_t result, void *arg);
+static void
+nm_adapter_stream_connect_success_cb(isc_nm_stream_handle_t *handle,
+				     isc_result_t result, void *arg);
+
+static void
+start_listening(uint32_t nworkers, isc_nm_stream_accept_cb_t accept_cb,
+		isc_nm_stream_recv_cb_t recv_cb) {
 	isc_result_t result = isc_nm_listenstreamdns(
 		nworkers, &tcp_listen_addr, recv_cb, NULL, accept_cb, NULL, 128,
 		NULL, tcp_listen_tlsctx, get_proxy_type(), &listen_sock);
@@ -61,31 +83,36 @@ start_listening(uint32_t nworkers, isc_nm_accept_cb_t accept_cb,
 
 static void
 tlsdns_connect(void) {
-	isc_nm_streamdnsconnect(
-		&tcp_connect_addr, &tcp_listen_addr, connect_connect_cb,
-		tlsdns_connect, T_CONNECT, tcp_connect_tlsctx, NULL,
-		tcp_tlsctx_client_sess_cache, get_proxy_type(), NULL);
+	isc_nm_streamdnsconnect(&tcp_connect_addr, &tcp_listen_addr,
+				nm_adapter_stream_connect_connect_cb,
+				tlsdns_connect, T_CONNECT, tcp_connect_tlsctx,
+				NULL, tcp_tlsctx_client_sess_cache,
+				get_proxy_type(), NULL);
 }
 
 ISC_LOOP_TEST_IMPL(tlsdns_noop) {
-	start_listening(ISC_NM_LISTEN_ONE, noop_accept_cb, noop_recv_cb);
+	start_listening(ISC_NM_LISTEN_ONE, nm_adapter_stream_noop_accept_cb,
+			nm_adapter_stream_noop_recv_cb);
 
 	connect_readcb = NULL;
 	isc_refcount_increment0(&active_cconnects);
-	isc_nm_streamdnsconnect(
-		&tcp_connect_addr, &tcp_listen_addr, connect_success_cb,
-		tlsdns_connect, T_CONNECT, tcp_connect_tlsctx, NULL,
-		tcp_tlsctx_client_sess_cache, get_proxy_type(), NULL);
+	isc_nm_streamdnsconnect(&tcp_connect_addr, &tcp_listen_addr,
+				nm_adapter_stream_connect_success_cb,
+				tlsdns_connect, T_CONNECT, tcp_connect_tlsctx,
+				NULL, tcp_tlsctx_client_sess_cache,
+				get_proxy_type(), NULL);
 }
 
 ISC_LOOP_TEST_IMPL(tlsdns_noresponse) {
-	start_listening(ISC_NM_LISTEN_ALL, noop_accept_cb, noop_recv_cb);
+	start_listening(ISC_NM_LISTEN_ALL, nm_adapter_stream_noop_accept_cb,
+			nm_adapter_stream_noop_recv_cb);
 
 	isc_refcount_increment0(&active_cconnects);
-	isc_nm_streamdnsconnect(
-		&tcp_connect_addr, &tcp_listen_addr, connect_connect_cb,
-		tlsdns_connect, T_CONNECT, tcp_connect_tlsctx, NULL,
-		tcp_tlsctx_client_sess_cache, get_proxy_type(), NULL);
+	isc_nm_streamdnsconnect(&tcp_connect_addr, &tcp_listen_addr,
+				nm_adapter_stream_connect_connect_cb,
+				tlsdns_connect, T_CONNECT, tcp_connect_tlsctx,
+				NULL, tcp_tlsctx_client_sess_cache,
+				get_proxy_type(), NULL);
 }
 
 ISC_LOOP_TEST_IMPL(tlsdns_timeout_recovery) {
@@ -94,7 +121,8 @@ ISC_LOOP_TEST_IMPL(tlsdns_timeout_recovery) {
 	 * reads to time out.
 	 */
 	noanswer = true;
-	start_listening(ISC_NM_LISTEN_ONE, listen_accept_cb, listen_read_cb);
+	start_listening(ISC_NM_LISTEN_ONE, nm_adapter_stream_listen_accept_cb,
+			nm_adapter_stream_listen_read_cb);
 
 	/*
 	 * timeout_retry_cb() will give up after five timeouts.
@@ -102,21 +130,24 @@ ISC_LOOP_TEST_IMPL(tlsdns_timeout_recovery) {
 	connect_readcb = timeout_retry_cb;
 
 	isc_refcount_increment0(&active_cconnects);
-	isc_nm_streamdnsconnect(
-		&tcp_connect_addr, &tcp_listen_addr, connect_connect_cb,
-		tlsdns_connect, T_SOFT, tcp_connect_tlsctx, NULL,
-		tcp_tlsctx_client_sess_cache, get_proxy_type(), NULL);
+	isc_nm_streamdnsconnect(&tcp_connect_addr, &tcp_listen_addr,
+				nm_adapter_stream_connect_connect_cb,
+				tlsdns_connect, T_SOFT, tcp_connect_tlsctx,
+				NULL, tcp_tlsctx_client_sess_cache,
+				get_proxy_type(), NULL);
 }
 
 ISC_LOOP_TEST_IMPL(tlsdns_recv_one) {
-	start_listening(ISC_NM_LISTEN_ONE, listen_accept_cb, listen_read_cb);
+	start_listening(ISC_NM_LISTEN_ONE, nm_adapter_stream_listen_accept_cb,
+			nm_adapter_stream_listen_read_cb);
 
 	isc_refcount_increment0(&active_cconnects);
 	tlsdns_connect();
 }
 
 ISC_LOOP_TEST_IMPL(tlsdns_recv_two) {
-	start_listening(ISC_NM_LISTEN_ONE, listen_accept_cb, listen_read_cb);
+	start_listening(ISC_NM_LISTEN_ONE, nm_adapter_stream_listen_accept_cb,
+			nm_adapter_stream_listen_read_cb);
 
 	isc_refcount_increment0(&active_cconnects);
 	tlsdns_connect();
@@ -126,7 +157,8 @@ ISC_LOOP_TEST_IMPL(tlsdns_recv_two) {
 }
 
 ISC_LOOP_TEST_IMPL(tlsdns_recv_send) {
-	start_listening(ISC_NM_LISTEN_ALL, listen_accept_cb, listen_read_cb);
+	start_listening(ISC_NM_LISTEN_ALL, nm_adapter_stream_listen_accept_cb,
+			nm_adapter_stream_listen_read_cb);
 
 	for (size_t i = 0; i < workers; i++) {
 		isc_async_run(isc_loop_get(i), stream_recv_send_connect,
@@ -231,3 +263,37 @@ tlsdns_setup(void **state ISC_ATTR_UNUSED) {
 }
 
 ISC_TEST_MAIN_CUSTOM(tlsdns_setup, NULL)
+
+static void
+nm_adapter_stream_connect_connect_cb(isc_nm_stream_handle_t *handle,
+				     isc_result_t result, void *arg) {
+	connect_connect_cb(isc_nm_handle_from_stream(handle), result, arg);
+}
+static void
+nm_adapter_stream_connect_success_cb(isc_nm_stream_handle_t *handle,
+				     isc_result_t result, void *arg) {
+	connect_success_cb(isc_nm_handle_from_stream(handle), result, arg);
+}
+
+static isc_result_t
+nm_adapter_stream_noop_accept_cb(isc_nm_stream_handle_t *handle,
+				 isc_result_t result, void *arg) {
+	return noop_accept_cb(isc_nm_handle_from_stream(handle), result, arg);
+}
+static void
+nm_adapter_stream_noop_recv_cb(isc_nm_stream_handle_t *handle,
+			       isc_result_t result, isc_region_t *region,
+			       void *arg) {
+	noop_recv_cb(isc_nm_handle_from_stream(handle), result, region, arg);
+}
+static isc_result_t
+nm_adapter_stream_listen_accept_cb(isc_nm_stream_handle_t *handle,
+				   isc_result_t result, void *arg) {
+	return listen_accept_cb(isc_nm_handle_from_stream(handle), result, arg);
+}
+static void
+nm_adapter_stream_listen_read_cb(isc_nm_stream_handle_t *handle,
+				 isc_result_t result, isc_region_t *region,
+				 void *arg) {
+	listen_read_cb(isc_nm_handle_from_stream(handle), result, region, arg);
+}

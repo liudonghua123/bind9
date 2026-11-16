@@ -50,11 +50,15 @@
 
 #include <tests/isc.h>
 
+static void
+nm_adapter_datagram_connect_success_cb(isc_nm_datagram_handle_t *handle,
+				       isc_result_t result, void *arg);
+
 /* Callbacks */
 
 static void
-mock_recv_cb(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
-	     void *cbarg) {
+mock_recv_cb(isc_nm_datagram_handle_t *handle, isc_result_t eresult,
+	     isc_region_t *region, void *cbarg) {
 	UNUSED(handle);
 	UNUSED(eresult);
 	UNUSED(region);
@@ -62,7 +66,7 @@ mock_recv_cb(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 }
 
 static void
-udp_connect_nomemory_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+udp_connect_nomemory_cb(isc_nm_datagram_handle_t *handle, isc_result_t eresult,
 			void *cbarg) {
 	UNUSED(handle);
 	UNUSED(cbarg);
@@ -77,7 +81,7 @@ udp_connect_nomemory_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 static unsigned int route_overflow_reads;
 
 static void
-route_overflow_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+route_overflow_read_cb(isc_nm_datagram_handle_t *handle, isc_result_t eresult,
 		       isc_region_t *region, void *cbarg) {
 	UNUSED(cbarg);
 
@@ -86,13 +90,13 @@ route_overflow_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 	assert_null(region->base);
 	assert_int_equal(region->length, 0);
 	route_overflow_reads++;
-	isc_nm_read(handle, route_overflow_read_cb, NULL);
+	isc_nm_datagram_read(handle, route_overflow_read_cb, NULL);
 }
 
 static void
-route_overflow_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult,
-			  void *cbarg) {
-	isc_nmsocket_t *sock = NULL;
+route_overflow_connect_cb(isc_nm_datagram_handle_t *handle,
+			  isc_result_t eresult, void *cbarg) {
+	isc_nm_datagram_socket_t *sock = NULL;
 	uv_buf_t buf = { 0 };
 
 	UNUSED(cbarg);
@@ -102,22 +106,22 @@ route_overflow_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 	sock = handle->sock;
 	assert_true(sock->route_sock);
 
-	isc_nm_read(handle, route_overflow_read_cb, NULL);
+	isc_nm_datagram_read(handle, route_overflow_read_cb, NULL);
 
 	/*
 	 * Deliver ENOBUFS the way libuv does: the receive buffer has
 	 * already been allocated when the read fails.
 	 */
-	isc__nm_alloc_cb(&sock->uv_handle.handle, 0, &buf);
+	isc__nm_datagram_alloc_cb(&sock->uv_handle.handle, 0, &buf);
 	isc__nm_udp_read_cb(&sock->uv_handle.udp, UV_ENOBUFS, &buf, NULL, 0);
 
 	/* The error was passed on, the read re-armed, the buffer released */
 	assert_int_equal(route_overflow_reads, 1);
 	assert_true(sock->reading);
-	assert_false(isc__nmsocket_closing(sock));
+	assert_false(isc__nm_datagram_socket_closing(sock));
 	assert_false(sock->worker->recvbuf_inuse);
 
-	isc_nmhandle_close(handle);
+	isc_nm_datagram_handle_close(handle);
 	isc_loopmgr_shutdown();
 }
 #endif /* USE_ROUTE_SOCKET */
@@ -207,7 +211,8 @@ ISC_LOOP_TEST_IMPL(mock_udpconnect_uv_recv_buffer_size) {
 
 	isc_refcount_increment0(&active_cconnects);
 	isc_nm_udpconnect(&udp_connect_addr, &udp_listen_addr,
-			  connect_success_cb, NULL, UDP_T_CONNECT);
+			  nm_adapter_datagram_connect_success_cb, NULL,
+			  UDP_T_CONNECT);
 	isc_loopmgr_shutdown();
 
 	RESET_RETURN;
@@ -218,7 +223,8 @@ ISC_LOOP_TEST_IMPL(mock_udpconnect_uv_send_buffer_size) {
 
 	isc_refcount_increment0(&active_cconnects);
 	isc_nm_udpconnect(&udp_connect_addr, &udp_listen_addr,
-			  connect_success_cb, NULL, UDP_T_CONNECT);
+			  nm_adapter_datagram_connect_success_cb, NULL,
+			  UDP_T_CONNECT);
 	isc_loopmgr_shutdown();
 
 	RESET_RETURN;
@@ -226,8 +232,8 @@ ISC_LOOP_TEST_IMPL(mock_udpconnect_uv_send_buffer_size) {
 
 ISC_LOOP_TEST_IMPL(udp_listener_child_ref) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *child = NULL;
-	isc_nmsocket_t *hold = NULL;
+	isc_nm_datagram_socket_t *child = NULL;
+	isc_nm_datagram_socket_t *hold = NULL;
 	uint_fast32_t listener_refs;
 	uint_fast32_t child_refs;
 
@@ -240,19 +246,18 @@ ISC_LOOP_TEST_IMPL(udp_listener_child_ref) {
 	child = udp_listen_sock->children[0];
 	assert_non_null(child);
 	assert_int_equal(child->type, isc_nm_udpsocket);
-	assert_null(child->parent);
 
 	listener_refs = isc_refcount_current(&udp_listen_sock->references);
 	child_refs = isc_refcount_current(&child->references);
 
-	isc__nmsocket_attach(child, &hold);
+	isc__nm_datagram_socket_attach(child, &hold);
 	assert_ptr_equal(hold, child);
 	assert_int_equal(isc_refcount_current(&child->references),
 			 child_refs + 1);
 	assert_int_equal(isc_refcount_current(&udp_listen_sock->references),
 			 listener_refs);
 
-	isc__nmsocket_detach(&hold);
+	isc__nm_datagram_socket_detach(&hold);
 	assert_null(hold);
 
 	isc_nm_udplistener_stop(udp_listen_sock);
@@ -336,3 +341,9 @@ ISC_TEST_ENTRY_CUSTOM(udp_recv_send, udp_recv_send_setup,
 ISC_TEST_LIST_END
 
 ISC_TEST_MAIN
+
+static void
+nm_adapter_datagram_connect_success_cb(isc_nm_datagram_handle_t *handle,
+				       isc_result_t result, void *arg) {
+	connect_success_cb(isc_nm_handle_from_datagram(handle), result, arg);
+}

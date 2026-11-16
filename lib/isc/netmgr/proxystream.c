@@ -25,9 +25,9 @@
  */
 
 typedef struct proxystream_send_req {
-	isc_nm_cb_t cb;		     /* send callback */
-	void *cbarg;		     /* send callback argument */
-	isc_nmhandle_t *proxyhandle; /* PROXY Stream socket handle */
+	isc_nm_stream_cb_t cb;		     /* send callback */
+	void *cbarg;			     /* send callback argument */
+	isc_nm_stream_handle_t *proxyhandle; /* PROXY Stream socket handle */
 } proxystream_send_req_t;
 
 static void
@@ -39,64 +39,68 @@ proxystream_on_header_data_cb(const isc_result_t result,
 			      const isc_region_t *restrict tlv_blob,
 			      const isc_region_t *restrict extra, void *cbarg);
 
-static isc_nmsocket_t *
+static isc_nm_stream_socket_t *
 proxystream_sock_new(isc__networker_t *worker, const isc_nmsocket_type_t type,
 		     isc_sockaddr_t *addr, const bool is_server);
 
 static isc_result_t
-proxystream_accept_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg);
+proxystream_accept_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
+		      void *cbarg);
 
 static void
-proxystream_connect_cb(isc_nmhandle_t *handle, isc_result_t result,
+proxystream_connect_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
 		       void *cbarg);
 
 static void
 proxystream_failed_read_cb_async(void *arg);
 
 static void
-proxystream_clear_proxy_header_data(isc_nmsocket_t *sock);
+proxystream_clear_proxy_header_data(isc_nm_stream_socket_t *sock);
 
 static void
-proxystream_read_start(isc_nmsocket_t *sock);
+proxystream_read_start(isc_nm_stream_socket_t *sock);
 
 static void
-proxystream_read_stop(isc_nmsocket_t *sock);
+proxystream_read_stop(isc_nm_stream_socket_t *sock);
 
 static void
-proxystream_try_close_unused(isc_nmsocket_t *sock);
+proxystream_try_close_unused(isc_nm_stream_socket_t *sock);
 
 static void
-proxystream_call_connect_cb(isc_nmsocket_t *sock, isc_nmhandle_t *handle,
+proxystream_call_connect_cb(isc_nm_stream_socket_t *sock,
+			    isc_nm_stream_handle_t *handle,
 			    isc_result_t result);
 
 static bool
-proxystream_closing(isc_nmsocket_t *sock);
+proxystream_closing(isc_nm_stream_socket_t *sock);
 
 static void
-proxystream_failed_read_cb(isc_nmsocket_t *sock, const isc_result_t result);
+proxystream_failed_read_cb(isc_nm_stream_socket_t *sock,
+			   const isc_result_t result);
 
 static void
-proxystream_read_cb(isc_nmhandle_t *handle, isc_result_t result,
+proxystream_read_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
 		    isc_region_t *region, void *cbarg);
 
 static void
 proxystream_read_extra_cb(void *arg);
 
 static proxystream_send_req_t *
-proxystream_get_send_req(isc_mem_t *mctx, isc_nmsocket_t *sock,
-			 isc_nmhandle_t *proxyhandle, isc_nm_cb_t cb,
-			 void *cbarg);
+proxystream_get_send_req(isc_mem_t *mctx, isc_nm_stream_socket_t *sock,
+			 isc_nm_stream_handle_t *proxyhandle,
+			 isc_nm_stream_cb_t cb, void *cbarg);
 
 static void
 proxystream_put_send_req(isc_mem_t *mctx, proxystream_send_req_t *send_req,
 			 const bool force_destroy);
 
 static void
-proxystream_send_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg);
+proxystream_send_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
+		    void *cbarg);
 
 static void
-proxystream_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
-		 void *cbarg, const bool dnsmsg);
+proxystream_send(isc_nm_stream_handle_t *handle, isc_region_t *region,
+		 isc_nm_stream_cb_t cb, void *cbarg, const bool dnsmsg);
 
 static void
 proxystream_on_header_data_cb(const isc_result_t result,
@@ -106,11 +110,11 @@ proxystream_on_header_data_cb(const isc_result_t result,
 			      const isc_sockaddr_t *restrict dst_addr,
 			      const isc_region_t *restrict tlvs,
 			      const isc_region_t *restrict extra, void *cbarg) {
-	isc_nmsocket_t *sock = (isc_nmsocket_t *)cbarg;
+	isc_nm_stream_socket_t *sock = (isc_nm_stream_socket_t *)cbarg;
 
 	switch (result) {
 	case ISC_R_SUCCESS: {
-		isc_nmhandle_t *proxyhandle = NULL;
+		isc_nm_stream_handle_t *proxyhandle = NULL;
 		isc_result_t accept_result = ISC_R_FAILURE;
 		bool call_accept = false;
 		bool is_unspec = false;
@@ -121,8 +125,9 @@ proxystream_on_header_data_cb(const isc_result_t result,
 		 * the case of TCP it is disabled by default
 		 */
 		proxystream_read_stop(sock);
-		isc__nmsocket_timer_stop(sock);
-		isc__nmhandle_set_manual_timer(sock->outerhandle, false);
+		isc__nm_stream_socket_timer_stop(sock);
+		isc__nm_stream_handle_set_manual_timer(sock->outerhandle,
+						       false);
 
 		sock->proxy.header_processed = true;
 		if (extra == NULL) {
@@ -182,26 +187,26 @@ proxystream_on_header_data_cb(const isc_result_t result,
 
 		if (call_accept) {
 			if (is_unspec) {
-				proxyhandle = isc__nmhandle_get(
+				proxyhandle = isc__nm_stream_handle_get(
 					sock, &sock->peer, &sock->iface);
 			} else {
 				INSIST(src_addr != NULL);
 				INSIST(dst_addr != NULL);
-				proxyhandle = isc__nmhandle_get(sock, src_addr,
-								dst_addr);
+				proxyhandle = isc__nm_stream_handle_get(
+					sock, src_addr, dst_addr);
 			}
 			proxyhandle->proxy_is_unspec = is_unspec;
-			isc__nm_received_proxy_header_log(proxyhandle, cmd,
-							  socktype, src_addr,
-							  dst_addr, tlvs);
+			isc__nm_stream_received_proxy_header_log(
+				proxyhandle, cmd, socktype, src_addr, dst_addr,
+				tlvs);
 			accept_result = sock->accept_cb(proxyhandle, result,
 							sock->accept_cbarg);
-			isc_nmhandle_detach(&proxyhandle);
+			isc_nm_stream_handle_detach(&proxyhandle);
 		}
 
 		if (accept_result != ISC_R_SUCCESS) {
-			isc__nmsocket_detach(&sock->listener);
-			isc_nmhandle_detach(&sock->outerhandle);
+			isc__nm_stream_socket_detach(&sock->listener);
+			isc_nm_stream_handle_detach(&sock->outerhandle);
 			sock->closed = true;
 		}
 
@@ -222,7 +227,7 @@ proxystream_on_header_data_cb(const isc_result_t result,
 }
 
 static void
-proxystream_handle_incoming_header_data(isc_nmsocket_t *sock,
+proxystream_handle_incoming_header_data(isc_nm_stream_socket_t *sock,
 					isc_region_t *restrict data) {
 	isc_proxy2_handler_t *restrict handler = sock->proxy.proxy2.handler;
 
@@ -230,15 +235,15 @@ proxystream_handle_incoming_header_data(isc_nmsocket_t *sock,
 	proxystream_try_close_unused(sock);
 }
 
-static isc_nmsocket_t *
+static isc_nm_stream_socket_t *
 proxystream_sock_new(isc__networker_t *worker, const isc_nmsocket_type_t type,
 		     isc_sockaddr_t *addr, const bool is_server) {
-	isc_nmsocket_t *sock;
+	isc_nm_stream_socket_t *sock;
 	INSIST(type == isc_nm_proxystreamsocket ||
 	       type == isc_nm_proxystreamlistener);
 
-	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, type, addr, NULL);
+	sock = isc_mempool_get(worker->stream_socket_pool);
+	isc__nm_stream_socket_init(sock, worker, type, addr, NULL);
 	sock->result = ISC_R_UNSET;
 	if (type == isc_nm_proxystreamsocket) {
 		sock->read_timeout = isc_nm_getinitialtimeout();
@@ -263,10 +268,10 @@ proxystream_sock_new(isc__networker_t *worker, const isc_nmsocket_type_t type,
 }
 
 static isc_result_t
-proxystream_accept_cb(isc_nmhandle_t *handle, isc_result_t result,
+proxystream_accept_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
 		      void *cbarg) {
-	isc_nmsocket_t *listensock = (isc_nmsocket_t *)cbarg;
-	isc_nmsocket_t *nsock = NULL;
+	isc_nm_stream_socket_t *listensock = (isc_nm_stream_socket_t *)cbarg;
+	isc_nm_stream_socket_t *nsock = NULL;
 	isc_sockaddr_t iface;
 
 	if (result != ISC_R_SUCCESS) {
@@ -280,32 +285,32 @@ proxystream_accept_cb(isc_nmhandle_t *handle, isc_result_t result,
 
 	if (isc__nm_closing(handle->sock->worker)) {
 		return ISC_R_SHUTTINGDOWN;
-	} else if (isc__nmsocket_closing(handle->sock)) {
+	} else if (isc__nm_stream_socket_closing(handle->sock)) {
 		return ISC_R_CANCELED;
 	}
 
-	iface = isc_nmhandle_localaddr(handle);
+	iface = isc_nm_stream_handle_localaddr(handle);
 	nsock = proxystream_sock_new(handle->sock->worker,
 				     isc_nm_proxystreamsocket, &iface, true);
 	INSIST(listensock->accept_cb != NULL);
 	nsock->accept_cb = listensock->accept_cb;
 	nsock->accept_cbarg = listensock->accept_cbarg;
 
-	nsock->peer = isc_nmhandle_peeraddr(handle);
+	nsock->peer = isc_nm_stream_handle_peeraddr(handle);
 	nsock->tid = isc_tid();
 	nsock->accepting = true;
 	nsock->active = true;
 
-	isc__nmsocket_attach(listensock, &nsock->listener);
-	isc_nmhandle_attach(handle, &nsock->outerhandle);
+	isc__nm_stream_socket_attach(listensock, &nsock->listener);
+	isc_nm_stream_handle_attach(handle, &nsock->outerhandle);
 	handle->sock->proxy.sock = nsock;
 
 	/*
 	 * We need to control the timer manually as we do *not* want it to
 	 * be reset on partial header data reads.
 	 */
-	isc__nmhandle_set_manual_timer(nsock->outerhandle, true);
-	isc__nmsocket_timer_restart(nsock);
+	isc__nm_stream_handle_set_manual_timer(nsock->outerhandle, true);
+	isc__nm_stream_socket_timer_restart(nsock);
 
 	proxystream_read_start(nsock);
 
@@ -314,11 +319,11 @@ proxystream_accept_cb(isc_nmhandle_t *handle, isc_result_t result,
 
 isc_result_t
 isc_nm_listenproxystream(uint32_t workers, isc_sockaddr_t *iface,
-			 isc_nm_accept_cb_t accept_cb, void *accept_cbarg,
-			 int backlog, isc_quota_t *quota, isc_tlsctx_t *tlsctx,
-			 isc_nmsocket_t **sockp) {
+			 isc_nm_stream_accept_cb_t accept_cb,
+			 void *accept_cbarg, int backlog, isc_quota_t *quota,
+			 isc_tlsctx_t *tlsctx, isc_nm_stream_socket_t **sockp) {
 	isc_result_t result;
-	isc_nmsocket_t *listener = NULL;
+	isc_nm_stream_socket_t *listener = NULL;
 	isc__networker_t *worker = isc__networker_current();
 
 	REQUIRE(isc_tid() == 0);
@@ -345,7 +350,7 @@ isc_nm_listenproxystream(uint32_t workers, isc_sockaddr_t *iface,
 
 	if (result != ISC_R_SUCCESS) {
 		listener->closed = true;
-		isc__nmsocket_detach(&listener);
+		isc__nm_stream_socket_detach(&listener);
 		return result;
 	}
 
@@ -359,15 +364,16 @@ isc_nm_listenproxystream(uint32_t workers, isc_sockaddr_t *iface,
 }
 
 static void
-proxystream_try_close_unused(isc_nmsocket_t *sock) {
+proxystream_try_close_unused(isc_nm_stream_socket_t *sock) {
 	/* try to close unused socket */
 	if (sock->statichandle == NULL && sock->proxy.nsending == 0) {
-		isc__nmsocket_prep_destroy(sock);
+		isc__nm_stream_socket_prep_destroy(sock);
 	}
 }
 
 static void
-proxystream_call_connect_cb(isc_nmsocket_t *sock, isc_nmhandle_t *handle,
+proxystream_call_connect_cb(isc_nm_stream_socket_t *sock,
+			    isc_nm_stream_handle_t *handle,
 			    isc_result_t result) {
 	sock->connecting = false;
 	if (sock->connect_cb == NULL) {
@@ -380,15 +386,15 @@ proxystream_call_connect_cb(isc_nmsocket_t *sock, isc_nmhandle_t *handle,
 
 	sock->connect_cb(handle, result, sock->connect_cbarg);
 	if (result != ISC_R_SUCCESS) {
-		isc__nmsocket_clearcb(handle->sock);
+		isc__nm_stream_socket_clearcb(handle->sock);
 	}
 }
 
 static void
-proxystream_send_header_cb(isc_nmhandle_t *transphandle, isc_result_t result,
-			   void *cbarg) {
-	isc_nmsocket_t *sock = (isc_nmsocket_t *)cbarg;
-	isc_nmhandle_t *proxyhandle = NULL;
+proxystream_send_header_cb(isc_nm_stream_handle_t *transphandle,
+			   isc_result_t result, void *cbarg) {
+	isc_nm_stream_socket_t *sock = (isc_nm_stream_socket_t *)cbarg;
+	isc_nm_stream_handle_t *proxyhandle = NULL;
 
 	REQUIRE(VALID_NMHANDLE(transphandle));
 	REQUIRE(VALID_NMSOCK(sock));
@@ -400,18 +406,19 @@ proxystream_send_header_cb(isc_nmhandle_t *transphandle, isc_result_t result,
 		result = ISC_R_SHUTTINGDOWN;
 	}
 
-	proxyhandle = isc__nmhandle_get(sock, &sock->peer, &sock->iface);
+	proxyhandle = isc__nm_stream_handle_get(sock, &sock->peer,
+						&sock->iface);
 	proxystream_call_connect_cb(sock, proxyhandle, result);
-	isc_nmhandle_detach(&proxyhandle);
+	isc_nm_stream_handle_detach(&proxyhandle);
 
 	proxystream_try_close_unused(sock);
 }
 
 static void
-proxystream_connect_cb(isc_nmhandle_t *handle, isc_result_t result,
+proxystream_connect_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
 		       void *cbarg) {
-	isc_nmsocket_t *sock = (isc_nmsocket_t *)cbarg;
-	isc_nmhandle_t *proxyhandle = NULL;
+	isc_nm_stream_socket_t *sock = (isc_nm_stream_socket_t *)cbarg;
+	isc_nm_stream_handle_t *proxyhandle = NULL;
 	isc_region_t header = { 0 };
 
 	REQUIRE(VALID_NMSOCK(sock));
@@ -424,43 +431,44 @@ proxystream_connect_cb(isc_nmhandle_t *handle, isc_result_t result,
 
 	INSIST(VALID_NMHANDLE(handle));
 
-	sock->iface = isc_nmhandle_localaddr(handle);
-	sock->peer = isc_nmhandle_peeraddr(handle);
+	sock->iface = isc_nm_stream_handle_localaddr(handle);
+	sock->peer = isc_nm_stream_handle_peeraddr(handle);
 	if (isc__nm_closing(handle->sock->worker)) {
 		result = ISC_R_SHUTTINGDOWN;
 		goto error;
-	} else if (isc__nmsocket_closing(handle->sock)) {
+	} else if (isc__nm_stream_socket_closing(handle->sock)) {
 		result = ISC_R_CANCELED;
 		goto error;
 	}
 
-	isc_nmhandle_attach(handle, &sock->outerhandle);
+	isc_nm_stream_handle_attach(handle, &sock->outerhandle);
 	handle->sock->proxy.sock = sock;
 	sock->active = true;
 
 	isc_buffer_usedregion(sock->proxy.proxy2.outbuf, &header);
 	sock->proxy.nsending++;
-	isc_nm_send(handle, &header, proxystream_send_header_cb, sock);
+	isc_nm_stream_send(handle, &header, proxystream_send_header_cb, sock);
 
 	proxystream_try_close_unused(sock);
 
 	return;
 error:
-	proxyhandle = isc__nmhandle_get(sock, NULL, NULL);
+	proxyhandle = isc__nm_stream_handle_get(sock, NULL, NULL);
 	sock->closed = true;
 	proxystream_call_connect_cb(sock, proxyhandle, result);
-	isc_nmhandle_detach(&proxyhandle);
-	isc__nmsocket_detach(&sock);
+	isc_nm_stream_handle_detach(&proxyhandle);
+	isc__nm_stream_socket_detach(&sock);
 }
 
 void
 isc_nm_proxystreamconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
-			  isc_nm_cb_t cb, void *cbarg, unsigned int timeout,
-			  isc_tlsctx_t *tlsctx, const char *sni_hostname,
+			  isc_nm_stream_cb_t cb, void *cbarg,
+			  unsigned int timeout, isc_tlsctx_t *tlsctx,
+			  const char *sni_hostname,
 			  isc_tlsctx_client_session_cache_t *client_sess_cache,
 			  isc_nm_proxyheader_info_t *proxy_info) {
 	isc_result_t result = ISC_R_FAILURE;
-	isc_nmsocket_t *nsock = NULL;
+	isc_nm_stream_socket_t *nsock = NULL;
 	isc__networker_t *worker = isc__networker_current();
 
 	if (isc__nm_closing(worker)) {
@@ -504,21 +512,21 @@ isc_nm_proxystreamconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
 
 static void
 proxystream_failed_read_cb_async(void *arg) {
-	isc__nm_uvreq_t *req = (isc__nm_uvreq_t *)arg;
+	isc__nm_stream_uvreq_t *req = (isc__nm_stream_uvreq_t *)arg;
 
 	proxystream_failed_read_cb(req->sock, req->result);
-	isc__nm_uvreq_put(&req);
+	isc__nm_stream_uvreq_put(&req);
 }
 
 void
-isc__nm_proxystream_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
-				   bool async) {
+isc__nm_proxystream_failed_read_cb(isc_nm_stream_socket_t *sock,
+				   isc_result_t result, bool async) {
 	proxystream_read_stop(sock);
 
 	if (!async) {
 		proxystream_failed_read_cb(sock, result);
 	} else {
-		isc__nm_uvreq_t *req = isc__nm_uvreq_get(sock);
+		isc__nm_stream_uvreq_t *req = isc__nm_stream_uvreq_get(sock);
 		req->result = result;
 		req->cbarg = sock;
 		isc_job_run(sock->worker->loop, &req->job,
@@ -527,16 +535,16 @@ isc__nm_proxystream_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
 }
 
 void
-isc__nm_proxystream_stoplistening(isc_nmsocket_t *sock) {
+isc__nm_proxystream_stoplistening(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_proxystreamlistener);
 	REQUIRE(sock->proxy.sock == NULL);
 
-	isc__nmsocket_stop(sock);
+	isc__nm_stream_socket_stop(sock);
 }
 
 static void
-proxystream_clear_proxy_header_data(isc_nmsocket_t *sock) {
+proxystream_clear_proxy_header_data(isc_nm_stream_socket_t *sock) {
 	if (!sock->client && sock->proxy.proxy2.handler != NULL) {
 		isc_proxy2_handler_free(&sock->proxy.proxy2.handler);
 	} else if (sock->client && sock->proxy.proxy2.outbuf != NULL) {
@@ -545,12 +553,12 @@ proxystream_clear_proxy_header_data(isc_nmsocket_t *sock) {
 }
 
 void
-isc__nm_proxystream_cleanup_data(isc_nmsocket_t *sock) {
+isc__nm_proxystream_cleanup_data(isc_nm_stream_socket_t *sock) {
 	switch (sock->type) {
 	case isc_nm_tcpsocket:
 	case isc_nm_tlssocket:
 		if (sock->proxy.sock != NULL) {
-			isc__nmsocket_detach(&sock->proxy.sock);
+			isc__nm_stream_socket_detach(&sock->proxy.sock);
 		}
 		break;
 	case isc_nm_proxystreamsocket:
@@ -569,8 +577,8 @@ isc__nm_proxystream_cleanup_data(isc_nmsocket_t *sock) {
 }
 
 void
-isc__nmhandle_proxystream_cleartimeout(isc_nmhandle_t *handle) {
-	isc_nmsocket_t *sock = NULL;
+isc__nmhandle_proxystream_cleartimeout(isc_nm_stream_handle_t *handle) {
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -579,13 +587,14 @@ isc__nmhandle_proxystream_cleartimeout(isc_nmhandle_t *handle) {
 	sock = handle->sock;
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
-		isc_nmhandle_cleartimeout(sock->outerhandle);
+		isc_nm_stream_handle_cleartimeout(sock->outerhandle);
 	}
 }
 
 void
-isc__nmhandle_proxystream_settimeout(isc_nmhandle_t *handle, uint32_t timeout) {
-	isc_nmsocket_t *sock = NULL;
+isc__nmhandle_proxystream_settimeout(isc_nm_stream_handle_t *handle,
+				     uint32_t timeout) {
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -594,13 +603,14 @@ isc__nmhandle_proxystream_settimeout(isc_nmhandle_t *handle, uint32_t timeout) {
 	sock = handle->sock;
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
-		isc_nmhandle_settimeout(sock->outerhandle, timeout);
+		isc_nm_stream_handle_settimeout(sock->outerhandle, timeout);
 	}
 }
 
 void
-isc__nmhandle_proxystream_keepalive(isc_nmhandle_t *handle, bool value) {
-	isc_nmsocket_t *sock = NULL;
+isc__nmhandle_proxystream_keepalive(isc_nm_stream_handle_t *handle,
+				    bool value) {
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -610,14 +620,14 @@ isc__nmhandle_proxystream_keepalive(isc_nmhandle_t *handle, bool value) {
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 
-		isc_nmhandle_keepalive(sock->outerhandle, value);
+		isc_nm_stream_handle_keepalive(sock->outerhandle, value);
 	}
 }
 
 void
-isc__nmhandle_proxystream_setwritetimeout(isc_nmhandle_t *handle,
+isc__nmhandle_proxystream_setwritetimeout(isc_nm_stream_handle_t *handle,
 					  uint64_t write_timeout) {
-	isc_nmsocket_t *sock = NULL;
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -627,64 +637,66 @@ isc__nmhandle_proxystream_setwritetimeout(isc_nmhandle_t *handle,
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 
-		isc_nmhandle_setwritetimeout(sock->outerhandle, write_timeout);
+		isc_nm_stream_handle_setwritetimeout(sock->outerhandle,
+						     write_timeout);
 	}
 }
 
 void
-isc__nmsocket_proxystream_reset(isc_nmsocket_t *sock) {
+isc__nmsocket_proxystream_reset(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_proxystreamsocket);
 
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 		REQUIRE(VALID_NMSOCK(sock->outerhandle->sock));
-		isc__nmsocket_reset(sock->outerhandle->sock);
+		isc__nm_stream_socket_reset(sock->outerhandle->sock);
 	}
 }
 
 bool
-isc__nmsocket_proxystream_timer_running(isc_nmsocket_t *sock) {
+isc__nmsocket_proxystream_timer_running(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_proxystreamsocket);
 
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 		REQUIRE(VALID_NMSOCK(sock->outerhandle->sock));
-		return isc__nmsocket_timer_running(sock->outerhandle->sock);
+		return isc__nm_stream_socket_timer_running(
+			sock->outerhandle->sock);
 	}
 
 	return false;
 }
 
 void
-isc__nmsocket_proxystream_timer_restart(isc_nmsocket_t *sock) {
+isc__nmsocket_proxystream_timer_restart(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_proxystreamsocket);
 
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 		REQUIRE(VALID_NMSOCK(sock->outerhandle->sock));
-		isc__nmsocket_timer_restart(sock->outerhandle->sock);
+		isc__nm_stream_socket_timer_restart(sock->outerhandle->sock);
 	}
 }
 
 void
-isc__nmsocket_proxystream_timer_stop(isc_nmsocket_t *sock) {
+isc__nmsocket_proxystream_timer_stop(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_proxystreamsocket);
 
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 		REQUIRE(VALID_NMSOCK(sock->outerhandle->sock));
-		isc__nmsocket_timer_stop(sock->outerhandle->sock);
+		isc__nm_stream_socket_timer_stop(sock->outerhandle->sock);
 	}
 }
 
 void
-isc__nmhandle_proxystream_set_manual_timer(isc_nmhandle_t *handle,
+isc__nmhandle_proxystream_set_manual_timer(isc_nm_stream_handle_t *handle,
 					   const bool manual) {
-	isc_nmsocket_t *sock = NULL;
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -694,14 +706,15 @@ isc__nmhandle_proxystream_set_manual_timer(isc_nmhandle_t *handle,
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 
-		isc__nmhandle_set_manual_timer(sock->outerhandle, manual);
+		isc__nm_stream_handle_set_manual_timer(sock->outerhandle,
+						       manual);
 	}
 }
 
 isc_result_t
-isc__nmhandle_proxystream_set_tcp_nodelay(isc_nmhandle_t *handle,
+isc__nmhandle_proxystream_set_tcp_nodelay(isc_nm_stream_handle_t *handle,
 					  const bool value) {
-	isc_nmsocket_t *sock = NULL;
+	isc_nm_stream_socket_t *sock = NULL;
 	isc_result_t result = ISC_R_FAILURE;
 
 	REQUIRE(VALID_NMHANDLE(handle));
@@ -712,14 +725,15 @@ isc__nmhandle_proxystream_set_tcp_nodelay(isc_nmhandle_t *handle,
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 
-		result = isc_nmhandle_set_tcp_nodelay(sock->outerhandle, value);
+		result = isc_nm_stream_handle_set_tcp_nodelay(sock->outerhandle,
+							      value);
 	}
 
 	return result;
 }
 
 static void
-proxystream_read_start(isc_nmsocket_t *sock) {
+proxystream_read_start(isc_nm_stream_socket_t *sock) {
 	if (sock->proxy.reading == true) {
 		return;
 	}
@@ -728,12 +742,13 @@ proxystream_read_start(isc_nmsocket_t *sock) {
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 
-		isc_nm_read(sock->outerhandle, proxystream_read_cb, sock);
+		isc_nm_stream_read(sock->outerhandle, proxystream_read_cb,
+				   sock);
 	}
 }
 
 static void
-proxystream_read_stop(isc_nmsocket_t *sock) {
+proxystream_read_stop(isc_nm_stream_socket_t *sock) {
 	if (sock->proxy.reading == false) {
 		return;
 	}
@@ -742,12 +757,12 @@ proxystream_read_stop(isc_nmsocket_t *sock) {
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 
-		isc_nm_read_stop(sock->outerhandle);
+		isc_nm_stream_read_stop(sock->outerhandle);
 	}
 }
 
 void
-isc__nm_proxystream_read_stop(isc_nmhandle_t *handle) {
+isc__nm_proxystream_read_stop(isc_nm_stream_handle_t *handle) {
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
 	REQUIRE(handle->sock->type == isc_nm_proxystreamsocket);
@@ -757,7 +772,7 @@ isc__nm_proxystream_read_stop(isc_nmhandle_t *handle) {
 }
 
 void
-isc__nm_proxystream_close(isc_nmsocket_t *sock) {
+isc__nm_proxystream_close(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_proxystreamsocket);
 	REQUIRE(sock->tid == isc_tid());
@@ -769,16 +784,16 @@ isc__nm_proxystream_close(isc_nmsocket_t *sock) {
 	 * external references, we can close everything.
 	 */
 	proxystream_read_stop(sock);
-	isc__nmsocket_timer_stop(sock);
+	isc__nm_stream_socket_timer_stop(sock);
 	if (sock->outerhandle != NULL) {
 		sock->reading = false;
-		isc_nm_read_stop(sock->outerhandle);
-		isc_nmhandle_close(sock->outerhandle);
-		isc_nmhandle_detach(&sock->outerhandle);
+		isc_nm_stream_read_stop(sock->outerhandle);
+		isc_nm_stream_handle_close(sock->outerhandle);
+		isc_nm_stream_handle_detach(&sock->outerhandle);
 	}
 
 	if (sock->listener != NULL) {
-		isc__nmsocket_detach(&sock->listener);
+		isc__nm_stream_socket_detach(&sock->listener);
 	}
 
 	/* Further cleanup performed in isc__nm_proxystream_cleanup_data() */
@@ -787,67 +802,72 @@ isc__nm_proxystream_close(isc_nmsocket_t *sock) {
 }
 
 static bool
-proxystream_closing(isc_nmsocket_t *sock) {
-	return isc__nmsocket_closing(sock) || sock->outerhandle == NULL ||
+proxystream_closing(isc_nm_stream_socket_t *sock) {
+	return isc__nm_stream_socket_closing(sock) ||
+	       sock->outerhandle == NULL ||
 	       (sock->outerhandle != NULL &&
-		isc__nmsocket_closing(sock->outerhandle->sock));
+		isc__nm_stream_socket_closing(sock->outerhandle->sock));
 }
 
 static void
-proxystream_failed_read_cb(isc_nmsocket_t *sock, const isc_result_t result) {
+proxystream_failed_read_cb(isc_nm_stream_socket_t *sock,
+			   const isc_result_t result) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(result != ISC_R_SUCCESS);
 
 	if (sock->client && sock->connect_cb != NULL && !sock->connected) {
-		isc_nmhandle_t *handle = NULL;
+		isc_nm_stream_handle_t *handle = NULL;
 		INSIST(sock->statichandle == NULL);
-		handle = isc__nmhandle_get(sock, &sock->peer, &sock->iface);
+		handle = isc__nm_stream_handle_get(sock, &sock->peer,
+						   &sock->iface);
 		proxystream_call_connect_cb(sock, handle, result);
-		isc__nmsocket_clearcb(sock);
-		isc_nmhandle_detach(&handle);
+		isc__nm_stream_socket_clearcb(sock);
+		isc_nm_stream_handle_detach(&handle);
 
-		isc__nmsocket_prep_destroy(sock);
+		isc__nm_stream_socket_prep_destroy(sock);
 		return;
 	}
 
-	isc__nmsocket_timer_stop(sock);
+	isc__nm_stream_socket_timer_stop(sock);
 
 	if (sock->statichandle == NULL) {
-		isc__nmsocket_prep_destroy(sock);
+		isc__nm_stream_socket_prep_destroy(sock);
 		return;
 	}
 
-	/* See isc__nmsocket_readtimeout_cb() */
+	/* See isc__nm_stream_socket_readtimeout_cb() */
 	if (sock->client && result == ISC_R_TIMEDOUT) {
 		if (sock->recv_cb != NULL) {
-			isc__nm_uvreq_t *req = isc__nm_get_read_req(sock, NULL);
-			isc__nm_readcb(sock, req, result, false);
+			isc__nm_stream_uvreq_t *req =
+				isc__nm_stream_get_read_req(sock, NULL);
+			isc__nm_stream_readcb(sock, req, result, false);
 		}
 
-		if (isc__nmsocket_timer_running(sock)) {
+		if (isc__nm_stream_socket_timer_running(sock)) {
 			/* Timer was restarted, bail-out */
 			return;
 		}
 
-		isc__nmsocket_clearcb(sock);
+		isc__nm_stream_socket_clearcb(sock);
 
-		isc__nmsocket_prep_destroy(sock);
+		isc__nm_stream_socket_prep_destroy(sock);
 		return;
 	}
 
 	if (sock->recv_cb != NULL) {
-		isc__nm_uvreq_t *req = isc__nm_get_read_req(sock, NULL);
-		isc__nmsocket_clearcb(sock);
-		isc__nm_readcb(sock, req, result, false);
+		isc__nm_stream_uvreq_t *req = isc__nm_stream_get_read_req(sock,
+									  NULL);
+		isc__nm_stream_socket_clearcb(sock);
+		isc__nm_stream_readcb(sock, req, result, false);
 	}
 
-	isc__nmsocket_prep_destroy(sock);
+	isc__nm_stream_socket_prep_destroy(sock);
 }
 
 static void
-proxystream_read_cb(isc_nmhandle_t *handle, isc_result_t result,
+proxystream_read_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
 		    isc_region_t *region, void *cbarg) {
-	isc_nmsocket_t *proxysock = (isc_nmsocket_t *)cbarg;
+	isc_nm_stream_socket_t *proxysock = (isc_nm_stream_socket_t *)cbarg;
 
 	REQUIRE(VALID_NMSOCK(proxysock));
 	REQUIRE(VALID_NMHANDLE(handle));
@@ -859,7 +879,7 @@ proxystream_read_cb(isc_nmhandle_t *handle, isc_result_t result,
 	} else if (isc__nm_closing(proxysock->worker)) {
 		result = ISC_R_SHUTTINGDOWN;
 		goto failed;
-	} else if (isc__nmsocket_closing(handle->sock)) {
+	} else if (isc__nm_stream_socket_closing(handle->sock)) {
 		result = ISC_R_CANCELED;
 		goto failed;
 	}
@@ -883,12 +903,12 @@ failed:
 static void
 proxystream_read_extra_cb(void *arg) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc__nm_uvreq_t *req = arg;
+	isc__nm_stream_uvreq_t *req = arg;
 	isc_region_t extra_data = { 0 }; /* data past PROXY header */
 
 	REQUIRE(VALID_UVREQ(req));
 
-	isc_nmsocket_t *sock = req->sock;
+	isc_nm_stream_socket_t *sock = req->sock;
 
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->tid == isc_tid());
@@ -916,13 +936,13 @@ proxystream_read_extra_cb(void *arg) {
 		isc__nm_proxystream_failed_read_cb(sock, result, false);
 	}
 
-	isc__nm_uvreq_put(&req);
+	isc__nm_stream_uvreq_put(&req);
 }
 
 void
-isc__nm_proxystream_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb,
-			 void *cbarg) {
-	isc_nmsocket_t *sock = NULL;
+isc__nm_proxystream_read(isc_nm_stream_handle_t *handle,
+			 isc_nm_stream_recv_cb_t cb, void *cbarg) {
+	isc_nm_stream_socket_t *sock = NULL;
 	isc_region_t extra_data = { 0 }; /* data past PROXY header */
 
 	REQUIRE(VALID_NMHANDLE(handle));
@@ -951,8 +971,8 @@ isc__nm_proxystream_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb,
 	    isc_proxy2_handler_extra(sock->proxy.proxy2.handler, &extra_data) >
 		    0)
 	{
-		isc__nm_uvreq_t *req = isc__nm_uvreq_get(sock);
-		isc_nmhandle_attach(handle, &req->handle);
+		isc__nm_stream_uvreq_t *req = isc__nm_stream_uvreq_get(sock);
+		isc_nm_stream_handle_attach(handle, &req->handle);
 		req->cb.recv = sock->recv_cb;
 		req->cbarg = sock->recv_cbarg;
 
@@ -968,9 +988,9 @@ isc__nm_proxystream_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb,
 }
 
 static proxystream_send_req_t *
-proxystream_get_send_req(isc_mem_t *mctx, isc_nmsocket_t *sock,
-			 isc_nmhandle_t *proxyhandle, isc_nm_cb_t cb,
-			 void *cbarg) {
+proxystream_get_send_req(isc_mem_t *mctx, isc_nm_stream_socket_t *sock,
+			 isc_nm_stream_handle_t *proxyhandle,
+			 isc_nm_stream_cb_t cb, void *cbarg) {
 	proxystream_send_req_t *send_req = NULL;
 
 	if (sock->proxy.send_req != NULL) {
@@ -989,7 +1009,7 @@ proxystream_get_send_req(isc_mem_t *mctx, isc_nmsocket_t *sock,
 	/* Initialise the send request object */
 	send_req->cb = cb;
 	send_req->cbarg = cbarg;
-	isc_nmhandle_attach(proxyhandle, &send_req->proxyhandle);
+	isc_nm_stream_handle_attach(proxyhandle, &send_req->proxyhandle);
 
 	sock->proxy.nsending++;
 
@@ -1004,9 +1024,9 @@ proxystream_put_send_req(isc_mem_t *mctx, proxystream_send_req_t *send_req,
 	 * wrapping up.
 	 */
 	if (!force_destroy) {
-		isc_nmsocket_t *sock = send_req->proxyhandle->sock;
+		isc_nm_stream_socket_t *sock = send_req->proxyhandle->sock;
 		sock->proxy.nsending--;
-		isc_nmhandle_detach(&send_req->proxyhandle);
+		isc_nm_stream_handle_detach(&send_req->proxyhandle);
 		if (sock->proxy.send_req == NULL) {
 			sock->proxy.send_req = send_req;
 			/*
@@ -1021,12 +1041,13 @@ proxystream_put_send_req(isc_mem_t *mctx, proxystream_send_req_t *send_req,
 }
 
 static void
-proxystream_send_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
+proxystream_send_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
+		    void *cbarg) {
 	proxystream_send_req_t *send_req = (proxystream_send_req_t *)cbarg;
 	isc_mem_t *mctx;
-	isc_nm_cb_t cb;
+	isc_nm_stream_cb_t cb;
 	void *send_cbarg;
-	isc_nmhandle_t *proxyhandle = NULL;
+	isc_nm_stream_handle_t *proxyhandle = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMHANDLE(send_req->proxyhandle));
@@ -1037,18 +1058,18 @@ proxystream_send_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 	cb = send_req->cb;
 	send_cbarg = send_req->cbarg;
 
-	isc_nmhandle_attach(send_req->proxyhandle, &proxyhandle);
+	isc_nm_stream_handle_attach(send_req->proxyhandle, &proxyhandle);
 	/* try to keep the send request object for reuse */
 	proxystream_put_send_req(mctx, send_req, false);
 	cb(proxyhandle, result, send_cbarg);
 	proxystream_try_close_unused(proxyhandle->sock);
-	isc_nmhandle_detach(&proxyhandle);
+	isc_nm_stream_handle_detach(&proxyhandle);
 }
 
 static void
-proxystream_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
-		 void *cbarg, const bool dnsmsg) {
-	isc_nmsocket_t *sock = NULL;
+proxystream_send(isc_nm_stream_handle_t *handle, isc_region_t *region,
+		 isc_nm_stream_cb_t cb, void *cbarg, const bool dnsmsg) {
+	isc_nm_stream_socket_t *sock = NULL;
 	proxystream_send_req_t *send_req = NULL;
 	isc_result_t result = ISC_R_SUCCESS;
 	bool fail_async = true;
@@ -1069,52 +1090,54 @@ proxystream_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
 	}
 
 	if (result != ISC_R_SUCCESS) {
-		isc__nm_uvreq_t *uvreq = isc__nm_uvreq_get(sock);
-		isc_nmhandle_attach(handle, &uvreq->handle);
+		isc__nm_stream_uvreq_t *uvreq = isc__nm_stream_uvreq_get(sock);
+		isc_nm_stream_handle_attach(handle, &uvreq->handle);
 		uvreq->cb.send = cb;
 		uvreq->cbarg = cbarg;
 
-		isc__nm_failed_send_cb(sock, uvreq, result, fail_async);
+		isc__nm_stream_failed_send_cb(sock, uvreq, result, fail_async);
 		return;
 	}
 
 	send_req = proxystream_get_send_req(sock->worker->mctx, sock, handle,
 					    cb, cbarg);
 	if (dnsmsg) {
-		isc__nm_senddns(sock->outerhandle, region, proxystream_send_cb,
-				send_req);
+		isc__nm_stream_senddns(sock->outerhandle, region,
+				       proxystream_send_cb, send_req);
 	} else {
-		isc_nm_send(sock->outerhandle, region, proxystream_send_cb,
-			    send_req);
+		isc_nm_stream_send(sock->outerhandle, region,
+				   proxystream_send_cb, send_req);
 	}
 }
 
 void
-isc__nm_proxystream_send(isc_nmhandle_t *handle, isc_region_t *region,
-			 isc_nm_cb_t cb, void *cbarg) {
+isc__nm_proxystream_send(isc_nm_stream_handle_t *handle, isc_region_t *region,
+			 isc_nm_stream_cb_t cb, void *cbarg) {
 	proxystream_send(handle, region, cb, cbarg, false);
 }
 
 void
-isc__nm_proxystream_senddns(isc_nmhandle_t *handle, isc_region_t *region,
-			    isc_nm_cb_t cb, void *cbarg) {
+isc__nm_proxystream_senddns(isc_nm_stream_handle_t *handle,
+			    isc_region_t *region, isc_nm_stream_cb_t cb,
+			    void *cbarg) {
 	proxystream_send(handle, region, cb, cbarg, true);
 }
 
 void
-isc__nm_proxystream_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx) {
+isc__nm_proxystream_set_tlsctx(isc_nm_stream_socket_t *listener,
+			       isc_tlsctx_t *tlsctx) {
 	REQUIRE(VALID_NMSOCK(listener));
 	REQUIRE(listener->type == isc_nm_proxystreamlistener);
 
 	if (listener->outer != NULL) {
 		INSIST(VALID_NMSOCK(listener->outer));
-		isc_nmsocket_set_tlsctx(listener->outer, tlsctx);
+		isc_nm_stream_socket_set_tlsctx(listener->outer, tlsctx);
 	}
 }
 
 bool
-isc__nm_proxystream_has_encryption(const isc_nmhandle_t *handle) {
-	isc_nmsocket_t *sock = NULL;
+isc__nm_proxystream_has_encryption(const isc_nm_stream_handle_t *handle) {
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -1123,15 +1146,16 @@ isc__nm_proxystream_has_encryption(const isc_nmhandle_t *handle) {
 	sock = handle->sock;
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
-		return isc_nm_has_encryption(sock->outerhandle);
+		return isc_nm_stream_has_encryption(sock->outerhandle);
 	}
 
 	return false;
 }
 
 const char *
-isc__nm_proxystream_verify_tls_peer_result_string(const isc_nmhandle_t *handle) {
-	isc_nmsocket_t *sock = NULL;
+isc__nm_proxystream_verify_tls_peer_result_string(
+	const isc_nm_stream_handle_t *handle) {
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -1140,17 +1164,18 @@ isc__nm_proxystream_verify_tls_peer_result_string(const isc_nmhandle_t *handle) 
 	sock = handle->sock;
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
-		return isc_nm_verify_tls_peer_result_string(sock->outerhandle);
+		return isc_nm_stream_verify_tls_peer_result_string(
+			sock->outerhandle);
 	}
 
 	return NULL;
 }
 
 void
-isc__nmhandle_proxystream_get_selected_alpn(isc_nmhandle_t *handle,
+isc__nmhandle_proxystream_get_selected_alpn(isc_nm_stream_handle_t *handle,
 					    const unsigned char **alpn,
 					    unsigned int *alpnlen) {
-	isc_nmsocket_t *sock;
+	isc_nm_stream_socket_t *sock;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	sock = handle->sock;
@@ -1158,5 +1183,6 @@ isc__nmhandle_proxystream_get_selected_alpn(isc_nmhandle_t *handle,
 	REQUIRE(sock->type == isc_nm_proxystreamsocket);
 	REQUIRE(sock->tid == isc_tid());
 
-	isc__nmhandle_get_selected_alpn(sock->outerhandle, alpn, alpnlen);
+	isc__nm_stream_handle_get_selected_alpn(sock->outerhandle, alpn,
+						alpnlen);
 }

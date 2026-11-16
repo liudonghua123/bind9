@@ -41,6 +41,31 @@
 
 #include <tests/dns.h>
 
+static void
+nm_adapter_stream_noop_nameserver(isc_nm_stream_handle_t *handle,
+				  isc_result_t result, isc_region_t *region,
+				  void *arg);
+static void
+nm_adapter_stream_nameserver(isc_nm_stream_handle_t *handle,
+			     isc_result_t result, isc_region_t *region,
+			     void *arg);
+static void
+nm_adapter_datagram_noop_nameserver(isc_nm_datagram_handle_t *handle,
+				    isc_result_t result, isc_region_t *region,
+				    void *arg);
+static void
+nm_adapter_datagram_nameserver(isc_nm_datagram_handle_t *handle,
+			       isc_result_t result, isc_region_t *region,
+			       void *arg);
+static void
+nm_adapter_datagram_nameserver_mismatch(isc_nm_datagram_handle_t *handle,
+					isc_result_t result,
+					isc_region_t *region, void *arg);
+static void
+nm_adapter_stream_nameserver_close(isc_nm_stream_handle_t *handle,
+				   isc_result_t result, isc_region_t *region,
+				   void *arg);
+
 /* Timeouts in miliseconds */
 #define T_SERVER_INIT	    (120 * 1000)
 #define T_SERVER_IDLE	    (120 * 1000)
@@ -73,7 +98,7 @@ static const char *tls_name_str = "ephemeral";
 static dns_transport_t *tls_transport = NULL;
 static dns_transport_list_t *transport_list = NULL;
 
-static isc_nmsocket_t *sock = NULL;
+static isc_nm_stream_socket_t *sock = NULL;
 static isc_nm_udplistener_t *udp_listener = NULL;
 
 const struct in6_addr in6addr_blackhole = { { { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -356,7 +381,7 @@ ISC_LOOP_TEST_IMPL(dispatchset_get) {
 static atomic_bool first = true;
 
 static void
-server_senddone(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
+server_senddone(isc_nm_handle_t *handle, isc_result_t eresult, void *arg) {
 	UNUSED(handle);
 	UNUSED(eresult);
 	UNUSED(arg);
@@ -365,7 +390,7 @@ server_senddone(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 }
 
 static void
-nameserver(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
+nameserver(isc_nm_handle_t *handle, isc_result_t eresult, isc_region_t *region,
 	   void *arg ISC_ATTR_UNUSED) {
 	isc_region_t response1, response2;
 	static unsigned char buf1[16];
@@ -399,7 +424,7 @@ nameserver(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 }
 
 static isc_result_t
-accept_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
+accept_cb(isc_nm_stream_handle_t *handle, isc_result_t eresult, void *arg) {
 	UNUSED(handle);
 	UNUSED(arg);
 
@@ -407,7 +432,7 @@ accept_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 }
 
 static void
-noop_nameserver(isc_nmhandle_t *handle, isc_result_t eresult,
+noop_nameserver(isc_nm_handle_t *handle, isc_result_t eresult,
 		isc_region_t *region, void *arg) {
 	UNUSED(handle);
 	UNUSED(eresult);
@@ -459,7 +484,7 @@ response_mismatch(isc_result_t eresult, isc_region_t *region ISC_ATTR_UNUSED,
 }
 
 static void
-nameserver_mismatch(isc_nmhandle_t *handle, isc_result_t eresult,
+nameserver_mismatch(isc_nm_handle_t *handle, isc_result_t eresult,
 		    isc_region_t *region, void *arg ISC_ATTR_UNUSED) {
 	/*
 	 * Reply with a single response whose DNS message id has been
@@ -618,8 +643,8 @@ static void
 stop_listening(void *arg) {
 	UNUSED(arg);
 
-	isc_nm_stoplistening(sock);
-	isc_nmsocket_close(&sock);
+	isc_nm_stream_stoplistening(sock);
+	isc_nm_stream_socket_close(&sock);
 	assert_null(sock);
 }
 
@@ -638,9 +663,10 @@ ISC_LOOP_TEST_IMPL(dispatch_timeout_tcp_response) {
 	*test = (test_dispatch_t){ 0 };
 
 	/* Server */
-	result = isc_nm_listenstreamdns(
-		ISC_NM_LISTEN_ONE, &tcp_server_addr, noop_nameserver, NULL,
-		accept_cb, NULL, 0, NULL, NULL, ISC_NM_PROXY_NONE, &sock);
+	result = isc_nm_listenstreamdns(ISC_NM_LISTEN_ONE, &tcp_server_addr,
+					nm_adapter_stream_noop_nameserver, NULL,
+					accept_cb, NULL, 0, NULL, NULL,
+					ISC_NM_PROXY_NONE, &sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	/* ensure we stop listening after the test is done */
@@ -672,8 +698,9 @@ ISC_LOOP_TEST_IMPL(dispatch_tcp_response) {
 
 	/* Server */
 	result = isc_nm_listenstreamdns(ISC_NM_LISTEN_ONE, &tcp_server_addr,
-					nameserver, NULL, accept_cb, NULL, 0,
-					NULL, NULL, ISC_NM_PROXY_NONE, &sock);
+					nm_adapter_stream_nameserver, NULL,
+					accept_cb, NULL, 0, NULL, NULL,
+					ISC_NM_PROXY_NONE, &sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	isc_loop_teardown(isc_loop_main(), stop_listening, sock);
@@ -709,10 +736,10 @@ ISC_LOOP_TEST_IMPL(dispatch_tls_response) {
 	*test = (test_dispatch_t){ 0 };
 
 	/* Server */
-	result = isc_nm_listenstreamdns(ISC_NM_LISTEN_ONE, &tls_server_addr,
-					nameserver, NULL, accept_cb, NULL, 0,
-					NULL, tls_listen_tlsctx,
-					ISC_NM_PROXY_NONE, &sock);
+	result = isc_nm_listenstreamdns(
+		ISC_NM_LISTEN_ONE, &tls_server_addr,
+		nm_adapter_stream_nameserver, NULL, accept_cb, NULL, 0, NULL,
+		tls_listen_tlsctx, ISC_NM_PROXY_NONE, &sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	isc_loop_teardown(isc_loop_main(), stop_listening, sock);
@@ -749,7 +776,8 @@ ISC_LOOP_TEST_IMPL(dispatch_timeout_udp_response) {
 
 	/* Server */
 	result = isc_nm_listenudp(ISC_NM_LISTEN_ONE, &udp_server_addr,
-				  noop_nameserver, NULL, &udp_listener);
+				  nm_adapter_datagram_noop_nameserver, NULL,
+				  &udp_listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	/* ensure we stop listening after the test is done */
@@ -781,7 +809,8 @@ ISC_LOOP_TEST_IMPL(dispatch_getnext) {
 
 	/* Server */
 	result = isc_nm_listenudp(ISC_NM_LISTEN_ONE, &udp_server_addr,
-				  nameserver, NULL, &udp_listener);
+				  nm_adapter_datagram_nameserver, NULL,
+				  &udp_listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	isc_loop_teardown(isc_loop_main(), stop_udp_listening, udp_listener);
@@ -822,7 +851,8 @@ ISC_LOOP_TEST_IMPL(dispatch_mismatch_tcp) {
 
 	/* Server: replies with a single wrong-id response. */
 	result = isc_nm_listenudp(ISC_NM_LISTEN_ONE, &udp_server_addr,
-				  nameserver_mismatch, NULL, &udp_listener);
+				  nm_adapter_datagram_nameserver_mismatch, NULL,
+				  &udp_listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	isc_loop_teardown(isc_loop_main(), stop_udp_listening, udp_listener);
@@ -858,8 +888,9 @@ ISC_LOOP_TEST_IMPL(dispatch_sharedtcp) {
 
 	/* Server */
 	result = isc_nm_listenstreamdns(ISC_NM_LISTEN_ONE, &tcp_server_addr,
-					nameserver, NULL, accept_cb, NULL, 0,
-					NULL, NULL, ISC_NM_PROXY_NONE, &sock);
+					nm_adapter_stream_nameserver, NULL,
+					accept_cb, NULL, 0, NULL, NULL,
+					ISC_NM_PROXY_NONE, &sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	/* ensure we stop listening after the test is done */
@@ -894,8 +925,9 @@ static test_dispatch_t *reuse_test1 = NULL;
 static isc_timer_t *reuse_timer = NULL;
 
 static void
-server_senddone_close(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
-	isc_nmhandle_t *sendhandle = arg;
+server_senddone_close(isc_nm_handle_t *handle, isc_result_t eresult,
+		      void *arg) {
+	isc_nm_handle_t *sendhandle = arg;
 
 	UNUSED(eresult);
 
@@ -904,16 +936,16 @@ server_senddone_close(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 	 * mimic a forwarder (e.g. a DoT resolver) that closes idle
 	 * connections.
 	 */
-	isc_nmhandle_close(handle);
-	isc_nmhandle_detach(&sendhandle);
+	isc_nm_handle_close(handle);
+	isc_nm_handle_detach(&sendhandle);
 }
 
 static void
-nameserver_close(isc_nmhandle_t *handle, isc_result_t eresult,
+nameserver_close(isc_nm_handle_t *handle, isc_result_t eresult,
 		 isc_region_t *region, void *arg ISC_ATTR_UNUSED) {
 	isc_region_t response;
 	static unsigned char buf[16];
-	isc_nmhandle_t *sendhandle = NULL;
+	isc_nm_handle_t *sendhandle = NULL;
 
 	if (eresult != ISC_R_SUCCESS) {
 		return;
@@ -926,7 +958,7 @@ nameserver_close(isc_nmhandle_t *handle, isc_result_t eresult,
 	response.base = buf;
 	response.length = sizeof(buf);
 
-	isc_nmhandle_attach(handle, &sendhandle);
+	isc_nm_handle_attach(handle, &sendhandle);
 	isc_nm_send(sendhandle, &response, server_senddone_close, sendhandle);
 }
 
@@ -1008,9 +1040,10 @@ ISC_LOOP_TEST_IMPL(dispatch_tcp_reuse_after_close) {
 	*test = (test_dispatch_t){ 0 };
 
 	/* Server: answer one query per connection, then close it. */
-	result = isc_nm_listenstreamdns(
-		ISC_NM_LISTEN_ONE, &tcp_server_addr, nameserver_close, NULL,
-		accept_cb, NULL, 0, NULL, NULL, ISC_NM_PROXY_NONE, &sock);
+	result = isc_nm_listenstreamdns(ISC_NM_LISTEN_ONE, &tcp_server_addr,
+					nm_adapter_stream_nameserver_close,
+					NULL, accept_cb, NULL, 0, NULL, NULL,
+					ISC_NM_PROXY_NONE, &sock);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	isc_loop_teardown(isc_loop_main(), stop_listening, sock);
@@ -1057,3 +1090,43 @@ ISC_TEST_ENTRY_CUSTOM(dispatch_mismatch_tcp, setup_test, teardown_test)
 ISC_TEST_LIST_END
 
 ISC_TEST_MAIN
+
+static void
+nm_adapter_stream_noop_nameserver(isc_nm_stream_handle_t *handle,
+				  isc_result_t result, isc_region_t *region,
+				  void *arg) {
+	noop_nameserver(isc_nm_handle_from_stream(handle), result, region, arg);
+}
+static void
+nm_adapter_stream_nameserver(isc_nm_stream_handle_t *handle,
+			     isc_result_t result, isc_region_t *region,
+			     void *arg) {
+	nameserver(isc_nm_handle_from_stream(handle), result, region, arg);
+}
+static void
+nm_adapter_datagram_noop_nameserver(isc_nm_datagram_handle_t *handle,
+				    isc_result_t result, isc_region_t *region,
+				    void *arg) {
+	noop_nameserver(isc_nm_handle_from_datagram(handle), result, region,
+			arg);
+}
+static void
+nm_adapter_datagram_nameserver(isc_nm_datagram_handle_t *handle,
+			       isc_result_t result, isc_region_t *region,
+			       void *arg) {
+	nameserver(isc_nm_handle_from_datagram(handle), result, region, arg);
+}
+static void
+nm_adapter_datagram_nameserver_mismatch(isc_nm_datagram_handle_t *handle,
+					isc_result_t result,
+					isc_region_t *region, void *arg) {
+	nameserver_mismatch(isc_nm_handle_from_datagram(handle), result, region,
+			    arg);
+}
+static void
+nm_adapter_stream_nameserver_close(isc_nm_stream_handle_t *handle,
+				   isc_result_t result, isc_region_t *region,
+				   void *arg) {
+	nameserver_close(isc_nm_handle_from_stream(handle), result, region,
+			 arg);
+}

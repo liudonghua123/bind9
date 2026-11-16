@@ -77,7 +77,7 @@ struct ns_interfacemgr {
 	int backlog;		     /*%< Listen queue size */
 	atomic_bool shuttingdown;    /*%< Interfacemgr shutting down */
 	ns_clientmgr_t **clientmgrs; /*%< Client managers */
-	isc_nmhandle_t *route_handle;
+	isc_nm_datagram_handle_t *route_handle;
 	isc_timer_t *route_timer;
 	isc_interval_t interface_interval;
 	bool route_lost;
@@ -225,8 +225,8 @@ need_rescan(ns_interfacemgr_t *mgr, struct MSGHDR *rtm, size_t len) {
 #endif /* if defined(RTM_NEWADDR) && defined(RTM_DELADDR) */
 
 static void
-route_recv(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
-	   void *arg) {
+route_recv(isc_nm_datagram_handle_t *handle, isc_result_t eresult,
+	   isc_region_t *region, void *arg) {
 	ns_interfacemgr_t *mgr = (ns_interfacemgr_t *)arg;
 	struct MSGHDR *rtm = NULL;
 	size_t rtmlen = 0;
@@ -254,7 +254,7 @@ route_recv(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 				"rtm->rtm_version mismatch (%u != %u) "
 				"recompile required",
 				rtm->rtm_version, RTM_VERSION);
-			isc_nmhandle_detach(&mgr->route_handle);
+			isc_nm_datagram_handle_detach(&mgr->route_handle);
 			ns_interfacemgr_detach(&mgr);
 			return;
 		}
@@ -323,12 +323,13 @@ route_recv(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 				isc_interval_zero);
 	}
 
-	isc_nm_read(handle, route_recv, mgr);
+	isc_nm_datagram_read(handle, route_recv, mgr);
 	return;
 }
 
 static void
-route_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
+route_connected(isc_nm_datagram_handle_t *handle, isc_result_t eresult,
+		void *arg) {
 	ns_interfacemgr_t *mgr = (ns_interfacemgr_t *)arg;
 
 	isc_log_write(NS_LOGCATEGORY_NETWORK, NS_LOGMODULE_INTERFACEMGR,
@@ -342,8 +343,8 @@ route_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 
 	INSIST(mgr->route_handle == NULL);
 
-	isc_nmhandle_attach(handle, &mgr->route_handle);
-	isc_nm_read(handle, route_recv, mgr);
+	isc_nm_datagram_handle_attach(handle, &mgr->route_handle);
+	isc_nm_datagram_read(handle, route_recv, mgr);
 }
 
 isc_result_t
@@ -443,8 +444,8 @@ ns_interfacemgr_routedisconnect(ns_interfacemgr_t *mgr) {
 		return;
 	}
 
-	isc_nmhandle_close(mgr->route_handle);
-	isc_nmhandle_detach(&mgr->route_handle);
+	isc_nm_datagram_handle_close(mgr->route_handle);
+	isc_nm_datagram_handle_detach(&mgr->route_handle);
 	ns_interfacemgr_detach(&mgr);
 }
 
@@ -510,7 +511,7 @@ ns_interfacemgr_shutdown(ns_interfacemgr_t *mgr) {
 	purge_old_interfaces(mgr);
 
 	if (mgr->route_handle != NULL) {
-		isc_nm_cancelread(mgr->route_handle);
+		isc_nm_datagram_cancelread(mgr->route_handle);
 	}
 
 	for (size_t i = 0; i < mgr->ncpus; i++) {
@@ -562,12 +563,12 @@ ns_interface_listenudp(ns_interface_t *ifp, isc_nm_proxy_type_t proxy) {
 	/* Reserve space for an ns_client_t with the netmgr handle */
 	if (proxy == ISC_NM_PROXY_NONE) {
 		result = isc_nm_listenudp(ISC_NM_LISTEN_ALL, &ifp->addr,
-					  ns_client_request, ifp,
+					  ns_client_datagram_request, ifp,
 					  &ifp->udplistener);
 	} else {
 		INSIST(proxy == ISC_NM_PROXY_PLAIN);
 		result = isc_nm_listenproxyudp(ISC_NM_LISTEN_ALL, &ifp->addr,
-					       ns_client_request, ifp,
+					       ns_client_datagram_request, ifp,
 					       &ifp->proxyudplistener);
 	}
 	return result;
@@ -578,7 +579,7 @@ ns_interface_listentcp(ns_interface_t *ifp, isc_nm_proxy_type_t proxy) {
 	isc_result_t result;
 
 	result = isc_nm_listenstreamdns(
-		ISC_NM_LISTEN_ALL, &ifp->addr, ns_client_request, ifp,
+		ISC_NM_LISTEN_ALL, &ifp->addr, ns_client_stream_request, ifp,
 		ns__client_tcpconn, ifp, ifp->mgr->backlog,
 		&ifp->mgr->sctx->tcpquota, NULL, proxy, &ifp->tcplistensocket);
 	if (result != ISC_R_SUCCESS) {
@@ -612,7 +613,7 @@ ns_interface_listentls(ns_interface_t *ifp, isc_nm_proxy_type_t proxy,
 	isc_result_t result;
 
 	result = isc_nm_listenstreamdns(
-		ISC_NM_LISTEN_ALL, &ifp->addr, ns_client_request, ifp,
+		ISC_NM_LISTEN_ALL, &ifp->addr, ns_client_stream_request, ifp,
 		ns__client_tcpconn, ifp, ifp->mgr->backlog,
 		&ifp->mgr->sctx->tcpquota, sslctx, proxy,
 		&ifp->tlslistensocket);
@@ -646,8 +647,8 @@ load_http_endpoints(isc_nm_http_endpoints_t *epset, ns_interface_t *ifp,
 	isc_result_t result = ISC_R_FAILURE;
 
 	for (size_t i = 0; i < neps; i++) {
-		result = isc_nm_http_endpoints_add(epset, eps[i],
-						   ns_client_request, ifp);
+		result = isc_nm_http_endpoints_add(
+			epset, eps[i], ns_client_stream_request, ifp);
 		if (result != ISC_R_SUCCESS) {
 			break;
 		}
@@ -663,7 +664,7 @@ ns_interface_listenhttp(ns_interface_t *ifp, isc_nm_proxy_type_t proxy,
 			uint32_t max_clients, uint32_t max_concurrent_streams) {
 #if HAVE_LIBNGHTTP2
 	isc_result_t result = ISC_R_FAILURE;
-	isc_nmsocket_t *sock = NULL;
+	isc_nm_stream_socket_t *sock = NULL;
 	isc_nm_http_endpoints_t *epset = NULL;
 	isc_quota_t *quota = NULL;
 
@@ -822,20 +823,20 @@ ns_interface_shutdown(ns_interface_t *ifp) {
 		isc_nm_proxyudplistener_detach(&ifp->proxyudplistener);
 	}
 	if (ifp->tcplistensocket != NULL) {
-		isc_nm_stoplistening(ifp->tcplistensocket);
-		isc_nmsocket_close(&ifp->tcplistensocket);
+		isc_nm_stream_stoplistening(ifp->tcplistensocket);
+		isc_nm_stream_socket_close(&ifp->tcplistensocket);
 	}
 	if (ifp->tlslistensocket != NULL) {
-		isc_nm_stoplistening(ifp->tlslistensocket);
-		isc_nmsocket_close(&ifp->tlslistensocket);
+		isc_nm_stream_stoplistening(ifp->tlslistensocket);
+		isc_nm_stream_socket_close(&ifp->tlslistensocket);
 	}
 	if (ifp->http_listensocket != NULL) {
-		isc_nm_stoplistening(ifp->http_listensocket);
-		isc_nmsocket_close(&ifp->http_listensocket);
+		isc_nm_stream_stoplistening(ifp->http_listensocket);
+		isc_nm_stream_socket_close(&ifp->http_listensocket);
 	}
 	if (ifp->http_secure_listensocket != NULL) {
-		isc_nm_stoplistening(ifp->http_secure_listensocket);
-		isc_nmsocket_close(&ifp->http_secure_listensocket);
+		isc_nm_stream_stoplistening(ifp->http_secure_listensocket);
+		isc_nm_stream_socket_close(&ifp->http_secure_listensocket);
 	}
 	ifp->http_quota = NULL;
 }
@@ -1011,9 +1012,10 @@ replace_listener_tlsctx(ns_interface_t *ifp, isc_tlsctx_t *newctx) {
 	isc_log_write(NS_LOGCATEGORY_NETWORK, NS_LOGMODULE_INTERFACEMGR,
 		      ISC_LOG_INFO, "updating TLS context on %s", sabuf);
 	if (ifp->tlslistensocket != NULL) {
-		isc_nmsocket_set_tlsctx(ifp->tlslistensocket, newctx);
+		isc_nm_stream_socket_set_tlsctx(ifp->tlslistensocket, newctx);
 	} else if (ifp->http_secure_listensocket != NULL) {
-		isc_nmsocket_set_tlsctx(ifp->http_secure_listensocket, newctx);
+		isc_nm_stream_socket_set_tlsctx(ifp->http_secure_listensocket,
+						newctx);
 	}
 }
 
@@ -1021,7 +1023,7 @@ replace_listener_tlsctx(ns_interface_t *ifp, isc_tlsctx_t *newctx) {
 static void
 update_http_settings(ns_interface_t *ifp, ns_listenelt_t *le) {
 	isc_result_t result;
-	isc_nmsocket_t *listener;
+	isc_nm_stream_socket_t *listener;
 	isc_nm_http_endpoints_t *epset;
 
 	REQUIRE(le->is_http);
@@ -1036,7 +1038,8 @@ update_http_settings(ns_interface_t *ifp, ns_listenelt_t *le) {
 		listener = ifp->http_listensocket;
 	}
 
-	isc_nmsocket_set_max_streams(listener, le->max_concurrent_streams);
+	isc_nm_stream_socket_set_max_streams(listener,
+					     le->max_concurrent_streams);
 
 	epset = isc_nm_http_endpoints_new(ifp->mgr->mctx);
 

@@ -53,10 +53,10 @@ can_log_tcp_quota(void) {
 }
 
 static isc_result_t
-tcp_connect_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req);
+tcp_connect_direct(isc_nm_stream_socket_t *sock, isc__nm_stream_uvreq_t *req);
 
 static isc_result_t
-tcp_send_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req);
+tcp_send_direct(isc_nm_stream_socket_t *sock, isc__nm_stream_uvreq_t *req);
 static void
 tcp_connect_cb(uv_connect_t *uvreq, int status);
 static void
@@ -69,13 +69,13 @@ static void
 tcp_close_cb(uv_handle_t *uvhandle);
 
 static isc_result_t
-accept_connection(isc_nmsocket_t *ssock);
+accept_connection(isc_nm_stream_socket_t *ssock);
 
 static void
 quota_accept_cb(void *arg);
 
 static void
-tcp_dbg_log(const isc_nmsocket_t *sock, const isc_result_t result,
+tcp_dbg_log(const isc_nm_stream_socket_t *sock, const isc_result_t result,
 	    const char *msg) {
 	const int level = ISC_LOG_DEBUG(99);
 
@@ -108,7 +108,7 @@ tcp_dbg_log(const isc_nmsocket_t *sock, const isc_result_t result,
 }
 
 static isc_result_t
-tcp_connect_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
+tcp_connect_direct(isc_nm_stream_socket_t *sock, isc__nm_stream_uvreq_t *req) {
 	isc__networker_t *worker = NULL;
 	isc_result_t result = ISC_R_UNSET;
 	int r;
@@ -137,15 +137,15 @@ tcp_connect_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 	r = uv_tcp_open(&sock->uv_handle.tcp, sock->fd);
 	if (r != 0) {
 		isc__nm_closesocket(sock->fd);
-		isc__nm_incstats(sock, STATID_OPENFAIL);
+		isc__nm_stream_incstats(sock, STATID_OPENFAIL);
 		return isc_uverr2result(r);
 	}
-	isc__nm_incstats(sock, STATID_OPEN);
+	isc__nm_stream_incstats(sock, STATID_OPEN);
 
 	if (req->local.length != 0) {
 		r = uv_tcp_bind(&sock->uv_handle.tcp, &req->local.type.sa, 0);
 		if (r != 0) {
-			isc__nm_incstats(sock, STATID_BINDFAIL);
+			isc__nm_stream_incstats(sock, STATID_BINDFAIL);
 			return isc_uverr2result(r);
 		}
 	}
@@ -156,13 +156,13 @@ tcp_connect_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 	r = uv_tcp_connect(&req->uv_req.connect, &sock->uv_handle.tcp,
 			   &req->peer.type.sa, tcp_connect_cb);
 	if (r != 0) {
-		isc__nm_incstats(sock, STATID_CONNECTFAIL);
+		isc__nm_stream_incstats(sock, STATID_CONNECTFAIL);
 		return isc_uverr2result(r);
 	}
 
 	uv_handle_set_data((uv_handle_t *)&sock->read_timer,
 			   &req->uv_req.connect);
-	isc__nmsocket_timer_start(sock);
+	isc__nm_stream_socket_timer_start(sock);
 
 	return ISC_R_SUCCESS;
 }
@@ -170,8 +170,9 @@ tcp_connect_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 static void
 tcp_connect_cb(uv_connect_t *uvreq, int status) {
 	isc_result_t result = ISC_R_UNSET;
-	isc__nm_uvreq_t *req = NULL;
-	isc_nmsocket_t *sock = uv_handle_get_data((uv_handle_t *)uvreq->handle);
+	isc__nm_stream_uvreq_t *req = NULL;
+	isc_nm_stream_socket_t *sock =
+		uv_handle_get_data((uv_handle_t *)uvreq->handle);
 	struct sockaddr_storage ss;
 	isc__networker_t *worker = NULL;
 	int r;
@@ -196,7 +197,7 @@ tcp_connect_cb(uv_connect_t *uvreq, int status) {
 		/* Network manager shutting down */
 		result = ISC_R_SHUTTINGDOWN;
 		goto error;
-	} else if (isc__nmsocket_closing(sock)) {
+	} else if (isc__nm_stream_socket_closing(sock)) {
 		/* Connection canceled */
 		result = ISC_R_CANCELED;
 		goto error;
@@ -223,10 +224,10 @@ tcp_connect_cb(uv_connect_t *uvreq, int status) {
 		goto error;
 	}
 
-	isc__nmsocket_timer_stop(sock);
+	isc__nm_stream_socket_timer_stop(sock);
 	uv_handle_set_data((uv_handle_t *)&sock->read_timer, sock);
 
-	isc__nm_incstats(sock, STATID_CONNECT);
+	isc__nm_stream_incstats(sock, STATID_CONNECT);
 	r = uv_tcp_getpeername(&sock->uv_handle.tcp, (struct sockaddr *)&ss,
 			       &(int){ sizeof(ss) });
 	if (r != 0) {
@@ -240,20 +241,20 @@ tcp_connect_cb(uv_connect_t *uvreq, int status) {
 	result = isc_sockaddr_fromsockaddr(&sock->peer, (struct sockaddr *)&ss);
 	RUNTIME_CHECK(result == ISC_R_SUCCESS);
 
-	isc__nm_connectcb(sock, req, ISC_R_SUCCESS, false);
+	isc__nm_stream_connectcb(sock, req, ISC_R_SUCCESS, false);
 
 	return;
 error:
-	isc__nm_failed_connect_cb(sock, req, result, false);
+	isc__nm_stream_failed_connect_cb(sock, req, result, false);
 }
 
 void
 isc_nm_tcpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
-		  isc_nm_cb_t connect_cb, void *connect_cbarg,
+		  isc_nm_stream_cb_t connect_cb, void *connect_cbarg,
 		  unsigned int timeout) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *sock = NULL;
-	isc__nm_uvreq_t *req = NULL;
+	isc_nm_stream_socket_t *sock = NULL;
+	isc__nm_stream_uvreq_t *req = NULL;
 	sa_family_t sa_family;
 	isc__networker_t *worker = isc__networker_current();
 	uv_os_sock_t fd = -1;
@@ -274,30 +275,30 @@ isc_nm_tcpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
 		return;
 	}
 
-	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_tcpsocket, local, NULL);
+	sock = isc_mempool_get(worker->stream_socket_pool);
+	isc__nm_stream_socket_init(sock, worker, isc_nm_tcpsocket, local, NULL);
 
 	sock->connect_timeout = timeout;
 	sock->fd = fd;
 	sock->client = true;
 
-	req = isc__nm_uvreq_get(sock);
+	req = isc__nm_stream_uvreq_get(sock);
 	req->cb.connect = connect_cb;
 	req->cbarg = connect_cbarg;
 	req->peer = *peer;
 	req->local = *local;
-	req->handle = isc__nmhandle_get(sock, &req->peer, &sock->iface);
+	req->handle = isc__nm_stream_handle_get(sock, &req->peer, &sock->iface);
 
 	(void)isc__nm_socket_min_mtu(sock->fd, sa_family);
 	(void)isc__nm_socket_tcp_maxseg(sock->fd, NM_MAXSEG);
 	result = isc__nm_socket_max_port_range(sock->fd, sa_family);
 	if (result != ISC_R_SUCCESS) {
-		isc__nmsocket_log(sock, ISC_LOG_DEBUG(99),
-				  "setting up IP_BIND_ADDRESS_NO_PORT or "
-				  "IP_LOCAL_PORT_RANGE failed: %s\n",
-				  result == ISC_R_RANGE
-					  ? isc_result_totext(result)
-					  : strerror(errno));
+		isc__nm_stream_socket_log(
+			sock, ISC_LOG_DEBUG(99),
+			"setting up IP_BIND_ADDRESS_NO_PORT or "
+			"IP_LOCAL_PORT_RANGE failed: %s\n",
+			result == ISC_R_RANGE ? isc_result_totext(result)
+					      : strerror(errno));
 	}
 
 	sock->active = true;
@@ -306,13 +307,13 @@ isc_nm_tcpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
 	if (result != ISC_R_SUCCESS) {
 		sock->active = false;
 		isc__nm_tcp_close(sock);
-		isc__nm_connectcb(sock, req, result, true);
+		isc__nm_stream_connectcb(sock, req, result, true);
 	}
 
 	/*
 	 * The sock is now attached to the handle.
 	 */
-	isc__nmsocket_detach(&sock);
+	isc__nm_stream_socket_detach(&sock);
 }
 
 static uv_os_sock_t
@@ -340,7 +341,7 @@ isc__nm_tcp_lb_socket(sa_family_t sa_family) {
 
 static void
 start_tcp_child_job(void *arg) {
-	isc_nmsocket_t *sock = arg;
+	isc_nm_stream_socket_t *sock = arg;
 
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(VALID_NMSOCK(sock->parent));
@@ -360,7 +361,7 @@ start_tcp_child_job(void *arg) {
 	UV_RUNTIME_CHECK(uv_tcp_init, r);
 	uv_handle_set_data(&sock->uv_handle.handle, sock);
 	/* This keeps the socket alive after everything else is gone */
-	isc__nmsocket_attach(sock, &(isc_nmsocket_t *){ NULL });
+	isc__nm_stream_socket_attach(sock, &(isc_nm_stream_socket_t *){ NULL });
 
 	r = uv_timer_init(&loop->loop, &sock->read_timer);
 	UV_RUNTIME_CHECK(uv_timer_init, r);
@@ -369,10 +370,10 @@ start_tcp_child_job(void *arg) {
 	r = uv_tcp_open(&sock->uv_handle.tcp, sock->fd);
 	if (r < 0) {
 		isc__nm_closesocket(sock->fd);
-		isc__nm_incstats(sock, STATID_OPENFAIL);
+		isc__nm_stream_incstats(sock, STATID_OPENFAIL);
 		goto done;
 	}
-	isc__nm_incstats(sock, STATID_OPEN);
+	isc__nm_stream_incstats(sock, STATID_OPEN);
 
 	if (sa_family == AF_INET6) {
 		flags = UV_TCP_IPV6ONLY;
@@ -382,14 +383,14 @@ start_tcp_child_job(void *arg) {
 		r = isc__nm_tcp_freebind(&sock->uv_handle.tcp,
 					 &sock->iface.type.sa, flags);
 		if (r < 0) {
-			isc__nm_incstats(sock, STATID_BINDFAIL);
+			isc__nm_stream_incstats(sock, STATID_BINDFAIL);
 			goto done;
 		}
 	} else if (sock->tid == 0) {
 		r = isc__nm_tcp_freebind(&sock->uv_handle.tcp,
 					 &sock->iface.type.sa, flags);
 		if (r < 0) {
-			isc__nm_incstats(sock, STATID_BINDFAIL);
+			isc__nm_stream_incstats(sock, STATID_BINDFAIL);
 			goto done;
 		}
 		sock->parent->uv_handle.tcp.flags = sock->uv_handle.tcp.flags;
@@ -407,9 +408,10 @@ start_tcp_child_job(void *arg) {
 	r = uv_listen((uv_stream_t *)&sock->uv_handle.tcp, sock->backlog,
 		      tcp_connection_cb);
 	if (r != 0) {
-		isc__nmsocket_log(sock, ISC_LOG_ERROR, "uv_listen failed: %s",
-				  isc_result_totext(isc_uverr2result(r)));
-		isc__nm_incstats(sock, STATID_BINDFAIL);
+		isc__nm_stream_socket_log(
+			sock, ISC_LOG_ERROR, "uv_listen failed: %s",
+			isc_result_totext(isc_uverr2result(r)));
+		isc__nm_stream_incstats(sock, STATID_BINDFAIL);
 		goto done;
 	}
 
@@ -446,12 +448,13 @@ done_result:
 }
 
 static void
-start_tcp_child(isc_sockaddr_t *iface, isc_nmsocket_t *sock, uv_os_sock_t fd,
-		isc_tid_t tid) {
-	isc_nmsocket_t *csock = &sock->children[tid];
+start_tcp_child(isc_sockaddr_t *iface, isc_nm_stream_socket_t *sock,
+		uv_os_sock_t fd, isc_tid_t tid) {
+	isc_nm_stream_socket_t *csock = &sock->children[tid];
 	isc__networker_t *worker = isc__networker_get(tid);
 
-	isc__nmsocket_init(csock, worker, isc_nm_tcpsocket, iface, sock);
+	isc__nm_stream_socket_init(csock, worker, isc_nm_tcpsocket, iface,
+				   sock);
 	csock->accept_cb = sock->accept_cb;
 	csock->accept_cbarg = sock->accept_cbarg;
 	csock->backlog = sock->backlog;
@@ -479,9 +482,10 @@ start_tcp_child(isc_sockaddr_t *iface, isc_nmsocket_t *sock, uv_os_sock_t fd,
 
 isc_result_t
 isc_nm_listentcp(uint32_t workers, isc_sockaddr_t *iface,
-		 isc_nm_accept_cb_t accept_cb, void *accept_cbarg, int backlog,
-		 isc_quota_t *quota, isc_nmsocket_t **sockp) {
-	isc_nmsocket_t *sock = NULL;
+		 isc_nm_stream_accept_cb_t accept_cb, void *accept_cbarg,
+		 int backlog, isc_quota_t *quota,
+		 isc_nm_stream_socket_t **sockp) {
+	isc_nm_stream_socket_t *sock = NULL;
 	uv_os_sock_t fd = -1;
 	isc_result_t result = ISC_R_UNSET;
 	isc__networker_t *worker = isc__networker_get(0);
@@ -493,8 +497,9 @@ isc_nm_listentcp(uint32_t workers, isc_sockaddr_t *iface,
 	}
 	REQUIRE(workers <= isc__netmgr->nloops);
 
-	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_tcplistener, iface, NULL);
+	sock = isc_mempool_get(worker->stream_socket_pool);
+	isc__nm_stream_socket_init(sock, worker, isc_nm_tcplistener, iface,
+				   NULL);
 
 	sock->nchildren = (workers == ISC_NM_LISTEN_ALL)
 				  ? (uint32_t)isc__netmgr->nloops
@@ -502,7 +507,7 @@ isc_nm_listentcp(uint32_t workers, isc_sockaddr_t *iface,
 	sock->children = isc_mem_cget(worker->mctx, sock->nchildren,
 				      sizeof(sock->children[0]));
 
-	isc__nmsocket_barrier_init(sock);
+	isc__nm_stream_socket_barrier_init(sock);
 
 	sock->accept_cb = accept_cb;
 	sock->accept_cbarg = accept_cbarg;
@@ -542,7 +547,7 @@ isc_nm_listentcp(uint32_t workers, isc_sockaddr_t *iface,
 	if (result != ISC_R_SUCCESS) {
 		sock->active = false;
 		isc__nm_tcp_stoplistening(sock);
-		isc_nmsocket_close(&sock);
+		isc_nm_stream_socket_close(&sock);
 
 		return result;
 	}
@@ -555,7 +560,8 @@ isc_nm_listentcp(uint32_t workers, isc_sockaddr_t *iface,
 
 static void
 tcp_connection_cb(uv_stream_t *server, int status) {
-	isc_nmsocket_t *ssock = uv_handle_get_data((uv_handle_t *)server);
+	isc_nm_stream_socket_t *ssock =
+		uv_handle_get_data((uv_handle_t *)server);
 	isc_result_t result;
 
 	REQUIRE(ssock->accept_cb != NULL);
@@ -570,16 +576,17 @@ tcp_connection_cb(uv_stream_t *server, int status) {
 	REQUIRE(VALID_NMSOCK(ssock));
 	REQUIRE(ssock->tid == isc_tid());
 
-	if (isc__nmsocket_closing(ssock)) {
+	if (isc__nm_stream_socket_closing(ssock)) {
 		result = ISC_R_CANCELED;
 		goto done;
 	}
 
 	/* Prepare the child socket */
-	isc_nmsocket_t *csock = isc_mempool_get(ssock->worker->nmsocket_pool);
-	isc__nmsocket_init(csock, ssock->worker, isc_nm_tcpsocket,
-			   &ssock->iface, NULL);
-	isc__nmsocket_attach(ssock, &csock->server);
+	isc_nm_stream_socket_t *csock =
+		isc_mempool_get(ssock->worker->stream_socket_pool);
+	isc__nm_stream_socket_init(csock, ssock->worker, isc_nm_tcpsocket,
+				   &ssock->iface, NULL);
+	isc__nm_stream_socket_attach(ssock, &csock->server);
 
 	tcp_dbg_log(csock, ISC_R_SUCCESS, "TCP peer connection attempt");
 
@@ -589,19 +596,20 @@ tcp_connection_cb(uv_stream_t *server, int status) {
 					      csock);
 		if (result == ISC_R_QUOTA) {
 			csock->quota_accept_ts = isc_time_monotonic();
-			isc__nm_incstats(ssock, STATID_ACCEPTFAIL);
+			isc__nm_stream_incstats(ssock, STATID_ACCEPTFAIL);
 			goto done;
 		}
 	}
 
 	result = accept_connection(csock);
 done:
-	isc__nm_accept_connection_log(ssock, result, can_log_tcp_quota());
+	isc__nm_stream_accept_connection_log(ssock, result,
+					     can_log_tcp_quota());
 }
 
 static void
 stop_tcp_child_job(void *arg) {
-	isc_nmsocket_t *sock = arg;
+	isc_nm_stream_socket_t *sock = arg;
 
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->tid == isc_tid());
@@ -619,12 +627,12 @@ stop_tcp_child_job(void *arg) {
 	 */
 
 	/* 2. close the listening socket */
-	isc__nmsocket_clearcb(sock);
-	isc__nm_stop_reading(sock);
+	isc__nm_stream_socket_clearcb(sock);
+	isc__nm_stream_stop_reading(sock);
 	uv_close(&sock->uv_handle.handle, tcp_stop_cb);
 
 	/* 1. close the read timer */
-	isc__nmsocket_timer_stop(sock);
+	isc__nm_stream_socket_timer_stop(sock);
 	uv_close(&sock->read_timer, NULL);
 
 	REQUIRE(!sock->worker->loop->paused);
@@ -632,7 +640,7 @@ stop_tcp_child_job(void *arg) {
 }
 
 static void
-stop_tcp_child(isc_nmsocket_t *sock) {
+stop_tcp_child(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 
 	if (sock->tid == 0) {
@@ -643,7 +651,7 @@ stop_tcp_child(isc_nmsocket_t *sock) {
 }
 
 void
-isc__nm_tcp_stoplistening(isc_nmsocket_t *sock) {
+isc__nm_tcp_stoplistening(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_tcplistener);
 	REQUIRE(sock->tid == isc_tid());
@@ -666,12 +674,12 @@ isc__nm_tcp_stoplistening(isc_nmsocket_t *sock) {
 	/* Stop the parent */
 	sock->closed = true;
 
-	isc__nmsocket_prep_destroy(sock);
+	isc__nm_stream_socket_prep_destroy(sock);
 }
 
 static void
 tcp_stop_cb(uv_handle_t *handle) {
-	isc_nmsocket_t *sock = uv_handle_get_data(handle);
+	isc_nm_stream_socket_t *sock = uv_handle_get_data(handle);
 	uv_handle_set_data(handle, NULL);
 
 	REQUIRE(VALID_NMSOCK(sock));
@@ -682,33 +690,35 @@ tcp_stop_cb(uv_handle_t *handle) {
 
 	sock->closed = true;
 
-	isc__nm_incstats(sock, STATID_CLOSE);
+	isc__nm_stream_incstats(sock, STATID_CLOSE);
 
-	isc__nmsocket_detach(&sock);
+	isc__nm_stream_socket_detach(&sock);
 }
 
 void
-isc__nm_tcp_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
+isc__nm_tcp_failed_read_cb(isc_nm_stream_socket_t *sock, isc_result_t result,
 			   bool async) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(result != ISC_R_SUCCESS);
 
-	isc__nmsocket_timer_stop(sock);
-	isc__nm_stop_reading(sock);
+	isc__nm_stream_socket_timer_stop(sock);
+	isc__nm_stream_stop_reading(sock);
 	sock->reading = false;
 
 	if (sock->recv_cb != NULL) {
-		isc__nm_uvreq_t *req = isc__nm_get_read_req(sock, NULL);
-		isc__nmsocket_clearcb(sock);
-		isc__nm_readcb(sock, req, result, async);
+		isc__nm_stream_uvreq_t *req = isc__nm_stream_get_read_req(sock,
+									  NULL);
+		isc__nm_stream_socket_clearcb(sock);
+		isc__nm_stream_readcb(sock, req, result, async);
 	}
 
-	isc__nmsocket_prep_destroy(sock);
+	isc__nm_stream_socket_prep_destroy(sock);
 }
 
 void
-isc__nm_tcp_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg) {
-	isc_nmsocket_t *sock;
+isc__nm_tcp_read(isc_nm_stream_handle_t *handle, isc_nm_stream_recv_cb_t cb,
+		 void *cbarg) {
+	isc_nm_stream_socket_t *sock;
 	isc_result_t result;
 
 	REQUIRE(VALID_NMHANDLE(handle));
@@ -730,18 +740,18 @@ isc__nm_tcp_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg) {
 				: atomic_load_relaxed(&isc__netmgr->idle);
 	}
 
-	if (isc__nmsocket_closing(sock)) {
+	if (isc__nm_stream_socket_closing(sock)) {
 		CLEANUP(ISC_R_CANCELED);
 	}
 
 	if (!sock->reading_throttled) {
-		CHECK(isc__nm_start_reading(sock));
+		CHECK(isc__nm_stream_start_reading(sock));
 	}
 
 	sock->reading = true;
 
 	if (!sock->manual_read_timer) {
-		isc__nmsocket_timer_start(sock);
+		isc__nm_stream_socket_timer_start(sock);
 	}
 
 	return;
@@ -750,16 +760,16 @@ cleanup:
 }
 
 void
-isc__nm_tcp_read_stop(isc_nmhandle_t *handle) {
+isc__nm_tcp_read_stop(isc_nm_stream_handle_t *handle) {
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
 
-	isc_nmsocket_t *sock = handle->sock;
+	isc_nm_stream_socket_t *sock = handle->sock;
 
 	if (!sock->manual_read_timer) {
-		isc__nmsocket_timer_stop(sock);
+		isc__nm_stream_socket_timer_stop(sock);
 	}
-	isc__nm_stop_reading(sock);
+	isc__nm_stream_stop_reading(sock);
 	sock->reading = false;
 
 	return;
@@ -767,14 +777,15 @@ isc__nm_tcp_read_stop(isc_nmhandle_t *handle) {
 
 void
 isc__nm_tcp_read_cb(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
-	isc_nmsocket_t *sock = uv_handle_get_data((uv_handle_t *)stream);
-	isc__nm_uvreq_t *req = NULL;
+	isc_nm_stream_socket_t *sock =
+		uv_handle_get_data((uv_handle_t *)stream);
+	isc__nm_stream_uvreq_t *req = NULL;
 
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->tid == isc_tid());
 	REQUIRE(buf != NULL);
 
-	if (isc__nmsocket_closing(sock)) {
+	if (isc__nm_stream_socket_closing(sock)) {
 		isc__nm_tcp_failed_read_cb(sock, ISC_R_CANCELED, false);
 		goto free;
 	}
@@ -784,7 +795,7 @@ isc__nm_tcp_read_cb(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
 		goto free;
 	} else if (nread < 0) {
 		if (nread != UV_EOF) {
-			isc__nm_incstats(sock, STATID_RECVFAIL);
+			isc__nm_stream_incstats(sock, STATID_RECVFAIL);
 		}
 
 		isc__nm_tcp_failed_read_cb(sock, isc_uverr2result(nread),
@@ -793,7 +804,7 @@ isc__nm_tcp_read_cb(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
 		goto free;
 	}
 
-	req = isc__nm_get_read_req(sock, NULL);
+	req = isc__nm_stream_get_read_req(sock, NULL);
 
 	/*
 	 * The callback will be called synchronously because the
@@ -810,7 +821,7 @@ isc__nm_tcp_read_cb(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
 				: atomic_load_relaxed(&isc__netmgr->idle);
 	}
 
-	isc__nm_readcb(sock, req, ISC_R_SUCCESS, false);
+	isc__nm_stream_readcb(sock, req, ISC_R_SUCCESS, false);
 
 	if (!sock->client && sock->reading) {
 		/*
@@ -824,20 +835,20 @@ isc__nm_tcp_read_cb(uv_stream_t *stream, ssize_t nread, const uv_buf_t *buf) {
 			uv_stream_get_write_queue_size(&sock->uv_handle.stream);
 
 		if (write_queue_size >= ISC_NETMGR_TCP_SENDBUF_SIZE) {
-			isc__nmsocket_log(
+			isc__nm_stream_socket_log(
 				sock, ISC_LOG_DEBUG(3),
 				"throttling TCP connection, the other side is "
 				"not reading the data (%zu)",
 				write_queue_size);
 			sock->reading_throttled = true;
-			isc__nm_stop_reading(sock);
+			isc__nm_stream_stop_reading(sock);
 		}
 	} else if (uv_is_active(&sock->uv_handle.handle) &&
 		   !sock->manual_read_timer)
 	{
 		/* The readcb could have paused the reading */
 		/* The timer will be updated */
-		isc__nmsocket_timer_restart(sock);
+		isc__nm_stream_socket_timer_restart(sock);
 	}
 
 free:
@@ -850,7 +861,7 @@ free:
 		}
 	}
 
-	isc__nm_free_uvbuf(sock, buf);
+	isc__nm_stream_free_uvbuf(sock, buf);
 }
 
 /*
@@ -858,21 +869,22 @@ free:
  */
 static void
 tcpaccept_cb(void *arg) {
-	isc_nmsocket_t *csock = arg;
-	isc_nmsocket_t *ssock = csock->server;
+	isc_nm_stream_socket_t *csock = arg;
+	isc_nm_stream_socket_t *ssock = csock->server;
 
 	REQUIRE(VALID_NMSOCK(csock));
 	REQUIRE(csock->tid == isc_tid());
 
 	isc_result_t result = accept_connection(csock);
-	isc__nm_accept_connection_log(ssock, result, can_log_tcp_quota());
-	isc__nmsocket_detach(&csock);
+	isc__nm_stream_accept_connection_log(ssock, result,
+					     can_log_tcp_quota());
+	isc__nm_stream_socket_detach(&csock);
 }
 
 static void
 quota_accept_cb(void *arg) {
-	isc_nmsocket_t *csock = arg;
-	isc_nmsocket_t *ssock = csock->server;
+	isc_nm_stream_socket_t *csock = arg;
+	isc_nm_stream_socket_t *ssock = csock->server;
 
 	REQUIRE(VALID_NMSOCK(csock));
 
@@ -882,21 +894,22 @@ quota_accept_cb(void *arg) {
 	 */
 	if (csock->tid == isc_tid()) {
 		isc_result_t result = accept_connection(csock);
-		isc__nm_accept_connection_log(ssock, result,
-					      can_log_tcp_quota());
+		isc__nm_stream_accept_connection_log(ssock, result,
+						     can_log_tcp_quota());
 	} else {
-		isc__nmsocket_attach(csock, &(isc_nmsocket_t *){ NULL });
+		isc__nm_stream_socket_attach(
+			csock, &(isc_nm_stream_socket_t *){ NULL });
 		isc_async_run(csock->worker->loop, tcpaccept_cb, csock);
 	}
 }
 
 static isc_result_t
-accept_connection(isc_nmsocket_t *csock) {
+accept_connection(isc_nm_stream_socket_t *csock) {
 	int r;
 	isc_result_t result;
 	struct sockaddr_storage ss;
 	isc_sockaddr_t local;
-	isc_nmhandle_t *handle = NULL;
+	isc_nm_stream_handle_t *handle = NULL;
 
 	REQUIRE(VALID_NMSOCK(csock));
 	REQUIRE(VALID_NMSOCK(csock->server));
@@ -918,14 +931,14 @@ accept_connection(isc_nmsocket_t *csock) {
 	uv_handle_set_data((uv_handle_t *)&csock->read_timer, csock);
 
 	if (csock->server->pquota != NULL) {
-		isc__nm_incstats(csock, STATID_CLIENTS);
+		isc__nm_stream_incstats(csock, STATID_CLIENTS);
 	}
 
 	/*
 	 * We need to initialize the tcp and timer before failing because
 	 * isc__nm_tcp_close() can't handle uninitialized TCP nmsocket.
 	 */
-	if (isc__nmsocket_closing(csock)) {
+	if (isc__nm_stream_socket_closing(csock)) {
 		CLEANUP(ISC_R_CANCELED);
 	}
 
@@ -975,11 +988,11 @@ accept_connection(isc_nmsocket_t *csock) {
 
 	CHECK(isc_sockaddr_fromsockaddr(&local, (struct sockaddr *)&ss));
 
-	handle = isc__nmhandle_get(csock, NULL, &local);
+	handle = isc__nm_stream_handle_get(csock, NULL, &local);
 
 	result = csock->accept_cb(handle, ISC_R_SUCCESS, csock->accept_cbarg);
 	if (result != ISC_R_SUCCESS) {
-		isc_nmhandle_detach(&handle);
+		isc_nm_stream_handle_detach(&handle);
 		goto cleanup;
 	}
 
@@ -987,18 +1000,18 @@ accept_connection(isc_nmsocket_t *csock) {
 
 	tcp_dbg_log(csock, ISC_R_SUCCESS, "TCP connection has been accepted");
 
-	isc__nm_incstats(csock, STATID_ACCEPT);
+	isc__nm_stream_incstats(csock, STATID_ACCEPT);
 
 	/*
 	 * The acceptcb needs to attach to the handle if it wants to keep the
 	 * connection alive
 	 */
-	isc_nmhandle_detach(&handle);
+	isc_nm_stream_handle_detach(&handle);
 
 	/*
 	 * sock is now attached to the handle.
 	 */
-	isc__nmsocket_detach(&csock);
+	isc__nm_stream_socket_detach(&csock);
 
 	return ISC_R_SUCCESS;
 
@@ -1008,41 +1021,41 @@ cleanup:
 
 	if (result != ISC_R_NOTCONNECTED) {
 		/* IGNORE: The client disconnected before we could accept */
-		isc__nmsocket_log(csock, ISC_LOG_ERROR,
-				  "Accepting TCP connection failed: %s",
-				  isc_result_totext(result));
+		isc__nm_stream_socket_log(csock, ISC_LOG_ERROR,
+					  "Accepting TCP connection failed: %s",
+					  isc_result_totext(result));
 	}
 
 	tcp_dbg_log(csock, result, "TCP connection has NOT been accepted");
 
-	isc__nmsocket_prep_destroy(csock);
+	isc__nm_stream_socket_prep_destroy(csock);
 
-	isc__nmsocket_detach(&csock);
+	isc__nm_stream_socket_detach(&csock);
 
 	return result;
 }
 
 static void
-tcp_send(isc_nmhandle_t *handle, const isc_region_t *region, isc_nm_cb_t cb,
-	 void *cbarg, const bool dnsmsg) {
+tcp_send(isc_nm_stream_handle_t *handle, const isc_region_t *region,
+	 isc_nm_stream_cb_t cb, void *cbarg, const bool dnsmsg) {
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
 
-	isc_nmsocket_t *sock = handle->sock;
+	isc_nm_stream_socket_t *sock = handle->sock;
 	isc_result_t result;
-	isc__nm_uvreq_t *uvreq = NULL;
+	isc__nm_stream_uvreq_t *uvreq = NULL;
 
 	REQUIRE(sock->type == isc_nm_tcpsocket);
 	REQUIRE(sock->tid == isc_tid());
 
-	uvreq = isc__nm_uvreq_get(sock);
+	uvreq = isc__nm_stream_uvreq_get(sock);
 	if (dnsmsg) {
 		*(uint16_t *)uvreq->tcplen = htons(region->length);
 	}
 	uvreq->uvbuf.base = (char *)region->base;
 	uvreq->uvbuf.len = region->length;
 
-	isc_nmhandle_attach(handle, &uvreq->handle);
+	isc_nm_stream_handle_attach(handle, &uvreq->handle);
 
 	uvreq->cb.send = cb;
 	uvreq->cbarg = cbarg;
@@ -1056,27 +1069,27 @@ tcp_send(isc_nmhandle_t *handle, const isc_region_t *region, isc_nm_cb_t cb,
 
 	result = tcp_send_direct(sock, uvreq);
 	if (result != ISC_R_SUCCESS) {
-		isc__nm_incstats(sock, STATID_SENDFAIL);
-		isc__nm_failed_send_cb(sock, uvreq, result, true);
+		isc__nm_stream_incstats(sock, STATID_SENDFAIL);
+		isc__nm_stream_failed_send_cb(sock, uvreq, result, true);
 	}
 
 	return;
 }
 
 void
-isc__nm_tcp_send(isc_nmhandle_t *handle, const isc_region_t *region,
-		 isc_nm_cb_t cb, void *cbarg) {
+isc__nm_tcp_send(isc_nm_stream_handle_t *handle, const isc_region_t *region,
+		 isc_nm_stream_cb_t cb, void *cbarg) {
 	tcp_send(handle, region, cb, cbarg, false);
 }
 
 void
-isc__nm_tcp_senddns(isc_nmhandle_t *handle, const isc_region_t *region,
-		    isc_nm_cb_t cb, void *cbarg) {
+isc__nm_tcp_senddns(isc_nm_stream_handle_t *handle, const isc_region_t *region,
+		    isc_nm_stream_cb_t cb, void *cbarg) {
 	tcp_send(handle, region, cb, cbarg, true);
 }
 
 static void
-tcp_maybe_restart_reading(isc_nmsocket_t *sock) {
+tcp_maybe_restart_reading(isc_nm_stream_socket_t *sock) {
 	if (!sock->client && sock->reading &&
 	    !uv_is_active(&sock->uv_handle.handle))
 	{
@@ -1091,12 +1104,12 @@ tcp_maybe_restart_reading(isc_nmsocket_t *sock) {
 		size_t write_queue_size =
 			uv_stream_get_write_queue_size(&sock->uv_handle.stream);
 		if (write_queue_size < ISC_NETMGR_TCP_SENDBUF_SIZE) {
-			isc__nmsocket_log(
+			isc__nm_stream_socket_log(
 				sock, ISC_LOG_DEBUG(3),
 				"resuming TCP connection, the other side  "
 				"is reading the data again (%zu)",
 				write_queue_size);
-			isc__nm_start_reading(sock);
+			isc__nm_stream_start_reading(sock);
 			sock->reading_throttled = false;
 		}
 	}
@@ -1104,8 +1117,8 @@ tcp_maybe_restart_reading(isc_nmsocket_t *sock) {
 
 static void
 tcp_send_cb(uv_write_t *req, int status) {
-	isc__nm_uvreq_t *uvreq = (isc__nm_uvreq_t *)req->data;
-	isc_nmsocket_t *sock = NULL;
+	isc__nm_stream_uvreq_t *uvreq = (isc__nm_stream_uvreq_t *)req->data;
+	isc_nm_stream_socket_t *sock = NULL;
 
 	REQUIRE(VALID_UVREQ(uvreq));
 	REQUIRE(VALID_NMSOCK(uvreq->sock));
@@ -1116,27 +1129,27 @@ tcp_send_cb(uv_write_t *req, int status) {
 	isc_nm_timer_detach(&uvreq->timer);
 
 	if (status < 0) {
-		isc__nm_incstats(sock, STATID_SENDFAIL);
-		isc__nm_failed_send_cb(sock, uvreq, isc_uverr2result(status),
-				       false);
+		isc__nm_stream_incstats(sock, STATID_SENDFAIL);
+		isc__nm_stream_failed_send_cb(sock, uvreq,
+					      isc_uverr2result(status), false);
 		if (!sock->client && sock->reading) {
 			/*
 			 * As we are resuming reading, it is not throttled
 			 * anymore (technically).
 			 */
 			sock->reading_throttled = false;
-			isc__nm_start_reading(sock);
-			isc__nmsocket_reset(sock);
+			isc__nm_stream_start_reading(sock);
+			isc__nm_stream_socket_reset(sock);
 		}
 		return;
 	}
 
-	isc__nm_sendcb(sock, uvreq, ISC_R_SUCCESS, false);
+	isc__nm_stream_sendcb(sock, uvreq, ISC_R_SUCCESS, false);
 	tcp_maybe_restart_reading(sock);
 }
 
 static isc_result_t
-tcp_send_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
+tcp_send_direct(isc_nm_stream_socket_t *sock, isc__nm_stream_uvreq_t *req) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(VALID_UVREQ(req));
 	REQUIRE(sock->tid == isc_tid());
@@ -1147,7 +1160,7 @@ tcp_send_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 						versions */
 	size_t nbufs = 1;
 
-	if (isc__nmsocket_closing(sock)) {
+	if (isc__nm_stream_socket_closing(sock)) {
 		return ISC_R_CANCELED;
 	}
 
@@ -1160,7 +1173,7 @@ tcp_send_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 
 		if (r == (int)(bufs[0].len)) {
 			/* Wrote everything */
-			isc__nm_sendcb(sock, req, ISC_R_SUCCESS, true);
+			isc__nm_stream_sendcb(sock, req, ISC_R_SUCCESS, true);
 			tcp_maybe_restart_reading(sock);
 			return ISC_R_SUCCESS;
 		} else if (r > 0) {
@@ -1180,7 +1193,7 @@ tcp_send_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 
 		if (r == (int)(bufs[0].len + bufs[1].len)) {
 			/* Wrote everything */
-			isc__nm_sendcb(sock, req, ISC_R_SUCCESS, true);
+			isc__nm_stream_sendcb(sock, req, ISC_R_SUCCESS, true);
 			tcp_maybe_restart_reading(sock);
 			return ISC_R_SUCCESS;
 		} else if (r == 1) {
@@ -1199,15 +1212,15 @@ tcp_send_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 
 	if (!sock->client && sock->reading) {
 		sock->reading_throttled = true;
-		isc__nm_stop_reading(sock);
+		isc__nm_stream_stop_reading(sock);
 	}
 
-	isc__nmsocket_log(sock, ISC_LOG_DEBUG(3),
-			  "%sthe other side is not "
-			  "reading the data, switching to uv_write()",
-			  !sock->client && sock->reading
-				  ? "throttling TCP connection, "
-				  : "");
+	isc__nm_stream_socket_log(sock, ISC_LOG_DEBUG(3),
+				  "%sthe other side is not "
+				  "reading the data, switching to uv_write()",
+				  !sock->client && sock->reading
+					  ? "throttling TCP connection, "
+					  : "");
 
 	r = uv_write(&req->uv_req.write, &sock->uv_handle.stream, bufs, nbufs,
 		     tcp_send_cb);
@@ -1215,8 +1228,9 @@ tcp_send_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 		return isc_uverr2result(r);
 	}
 
-	isc_nm_timer_create(req->handle, isc__nmsocket_writetimeout_cb, req,
-			    &req->timer);
+	isc_nm_stream_timer_create(req->handle,
+				   isc__nm_stream_socket_writetimeout_cb, req,
+				   &req->timer);
 	if (sock->write_timeout > 0) {
 		isc_nm_timer_start(req->timer, sock->write_timeout);
 	}
@@ -1225,7 +1239,7 @@ tcp_send_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 }
 
 static void
-tcp_close_sock(isc_nmsocket_t *sock) {
+tcp_close_sock(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->tid == isc_tid());
 	REQUIRE(sock->closing);
@@ -1234,34 +1248,34 @@ tcp_close_sock(isc_nmsocket_t *sock) {
 	sock->closed = true;
 	sock->connected = false;
 
-	isc__nm_incstats(sock, STATID_CLOSE);
+	isc__nm_stream_incstats(sock, STATID_CLOSE);
 
 	if (sock->server != NULL) {
 		if (sock->server->pquota != NULL) {
-			isc__nm_decstats(sock, STATID_CLIENTS);
+			isc__nm_stream_decstats(sock, STATID_CLIENTS);
 			isc_quota_release(sock->server->pquota);
 		}
-		isc__nmsocket_detach(&sock->server);
+		isc__nm_stream_socket_detach(&sock->server);
 	}
 
 	tcp_dbg_log(sock, ISC_R_SUCCESS, "TCP connection closed");
 
-	isc__nmsocket_prep_destroy(sock);
+	isc__nm_stream_socket_prep_destroy(sock);
 }
 
 static void
 tcp_close_cb(uv_handle_t *handle) {
-	isc_nmsocket_t *sock = uv_handle_get_data(handle);
+	isc_nm_stream_socket_t *sock = uv_handle_get_data(handle);
 	uv_handle_set_data(handle, NULL);
 
 	tcp_close_sock(sock);
 }
 
 void
-isc__nm_tcp_close(isc_nmsocket_t *sock) {
+isc__nm_tcp_close(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_tcpsocket);
-	REQUIRE(!isc__nmsocket_active(sock));
+	REQUIRE(!isc__nm_stream_socket_active(sock));
 	REQUIRE(sock->tid == isc_tid());
 	REQUIRE(sock->parent == NULL);
 	REQUIRE(!sock->closing);
@@ -1278,19 +1292,19 @@ isc__nm_tcp_close(isc_nmsocket_t *sock) {
 		/* Normal order of operation */
 
 		/* 2. close the socket + destroy the socket in callback */
-		isc__nmsocket_clearcb(sock);
-		isc__nm_stop_reading(sock);
+		isc__nm_stream_socket_clearcb(sock);
+		isc__nm_stream_stop_reading(sock);
 		sock->reading = false;
 		uv_close(&sock->uv_handle.handle, tcp_close_cb);
 
 		/* 1. close the timer */
-		isc__nmsocket_timer_stop(sock);
+		isc__nm_stream_socket_timer_stop(sock);
 		uv_close((uv_handle_t *)&sock->read_timer, NULL);
 	} else {
 		/* The socket was already closed elsewhere */
 
 		/* 1. close the timer + destroy the socket in callback */
-		isc__nmsocket_timer_stop(sock);
+		isc__nm_stream_socket_timer_stop(sock);
 		uv_handle_set_data((uv_handle_t *)&sock->read_timer, sock);
 		uv_close((uv_handle_t *)&sock->read_timer, tcp_close_cb);
 	}
@@ -1298,18 +1312,18 @@ isc__nm_tcp_close(isc_nmsocket_t *sock) {
 
 static void
 tcp_close_connect_cb(uv_handle_t *handle) {
-	isc_nmsocket_t *sock = uv_handle_get_data(handle);
+	isc_nm_stream_socket_t *sock = uv_handle_get_data(handle);
 
 	REQUIRE(VALID_NMSOCK(sock));
 
 	REQUIRE(sock->tid == isc_tid());
 
-	isc__nmsocket_prep_destroy(sock);
-	isc__nmsocket_detach(&sock);
+	isc__nm_stream_socket_prep_destroy(sock);
+	isc__nm_stream_socket_detach(&sock);
 }
 
 void
-isc__nm_tcp_shutdown(isc_nmsocket_t *sock) {
+isc__nm_tcp_shutdown(isc_nm_stream_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->tid == isc_tid());
 	REQUIRE(sock->type == isc_nm_tcpsocket);
@@ -1326,33 +1340,34 @@ isc__nm_tcp_shutdown(isc_nmsocket_t *sock) {
 	INSIST(!sock->accepting);
 
 	if (sock->connecting) {
-		isc_nmsocket_t *tsock = NULL;
-		isc__nmsocket_attach(sock, &tsock);
+		isc_nm_stream_socket_t *tsock = NULL;
+		isc__nm_stream_socket_attach(sock, &tsock);
 		uv_close(&sock->uv_handle.handle, tcp_close_connect_cb);
 		return;
 	}
 
 	/* There's a handle attached to the socket (from accept or connect) */
 	if (sock->statichandle) {
-		isc__nm_failed_read_cb(sock, ISC_R_SHUTTINGDOWN, false);
+		isc__nm_stream_failed_read_cb(sock, ISC_R_SHUTTINGDOWN, false);
 		return;
 	}
 
 	/* Destroy the non-listening socket */
 	if (sock->parent == NULL) {
-		isc__nmsocket_prep_destroy(sock);
+		isc__nm_stream_socket_prep_destroy(sock);
 		return;
 	}
 
 	/* Destroy the listening socket if on the same loop */
 	if (sock->tid == sock->parent->tid) {
-		isc__nmsocket_prep_destroy(sock->parent);
+		isc__nm_stream_socket_prep_destroy(sock->parent);
 	}
 }
 
 void
-isc__nmhandle_tcp_set_manual_timer(isc_nmhandle_t *handle, const bool manual) {
-	isc_nmsocket_t *sock;
+isc__nmhandle_tcp_set_manual_timer(isc_nm_stream_handle_t *handle,
+				   const bool manual) {
+	isc_nm_stream_socket_t *sock;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	sock = handle->sock;

@@ -16,9 +16,9 @@
 #include "netmgr-int.h"
 
 typedef struct proxyudp_send_req {
-	isc_nm_cb_t cb;		     /* send callback */
-	void *cbarg;		     /* send callback argument */
-	isc_nmhandle_t *proxyhandle; /* socket handle */
+	isc_nm_datagram_cb_t cb;	       /* send callback */
+	void *cbarg;			       /* send callback argument */
+	isc_nm_datagram_handle_t *proxyhandle; /* socket handle */
 	isc_buffer_t *outbuf; /* PROXY header followed by data (client only) */
 } proxyudp_send_req_t;
 
@@ -36,7 +36,8 @@ struct isc_nm_proxyudplistener {
 
 	/* Per-worker PROXY socket wrappers */
 	uint32_t nproxy_sockets;
-	isc_nmsocket_t *proxy_sockets[] ISC_ATTR_COUNTED_BY(nproxy_sockets);
+	isc_nm_datagram_socket_t *proxy_sockets[]
+		ISC_ATTR_COUNTED_BY(nproxy_sockets);
 };
 
 typedef struct proxyudp_child_job {
@@ -45,10 +46,10 @@ typedef struct proxyudp_child_job {
 } proxyudp_child_job_t;
 
 static bool
-proxyudp_closing(isc_nmsocket_t *sock);
+proxyudp_closing(isc_nm_datagram_socket_t *sock);
 
 static void
-proxyudp_stop_reading(isc_nmsocket_t *sock);
+proxyudp_stop_reading(isc_nm_datagram_socket_t *sock);
 
 static void
 proxyudp_on_header_data_cb(const isc_result_t result,
@@ -58,31 +59,33 @@ proxyudp_on_header_data_cb(const isc_result_t result,
 			   const isc_region_t *restrict tlvs,
 			   const isc_region_t *restrict extra, void *cbarg);
 
-static isc_nmsocket_t *
+static isc_nm_datagram_socket_t *
 proxyudp_sock_new(isc__networker_t *worker, isc_sockaddr_t *addr,
 		  const bool is_server);
 
 static void
-proxyudp_listener_read_cb(isc_nmhandle_t *handle, isc_result_t result,
+proxyudp_listener_read_cb(isc_nm_datagram_handle_t *handle, isc_result_t result,
 			  isc_region_t *region, void *cbarg);
 
 static void
-proxyudp_socket_read_cb(isc_nmhandle_t *handle, isc_result_t result,
+proxyudp_socket_read_cb(isc_nm_datagram_handle_t *handle, isc_result_t result,
 			isc_region_t *region, void *cbarg);
 
 static void
-proxyudp_read(isc_nmsocket_t *proxysock, isc_nmhandle_t *handle,
-	      isc_result_t result, isc_region_t *region);
+proxyudp_read(isc_nm_datagram_socket_t *proxysock,
+	      isc_nm_datagram_handle_t *handle, isc_result_t result,
+	      isc_region_t *region);
 
 static void
-proxyudp_call_connect_cb(isc_nmsocket_t *sock, isc_nmhandle_t *handle,
-			 isc_result_t result);
+proxyudp_call_connect_cb(isc_nm_datagram_socket_t *sock,
+			 isc_nm_datagram_handle_t *handle, isc_result_t result);
 
 static void
-proxyudp_try_close_unused(isc_nmsocket_t *sock);
+proxyudp_try_close_unused(isc_nm_datagram_socket_t *sock);
 
 static void
-proxyudp_connect_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg);
+proxyudp_connect_cb(isc_nm_datagram_handle_t *handle, isc_result_t result,
+		    void *cbarg);
 
 static void
 stop_proxyudp_child_job(void *arg);
@@ -91,19 +94,21 @@ static void
 stop_proxyudp_child(isc_nm_proxyudplistener_t *listener, isc_tid_t tid);
 
 static void
-proxyudp_clear_proxy_header_data(isc_nmsocket_t *sock);
+proxyudp_clear_proxy_header_data(isc_nm_datagram_socket_t *sock);
 
 static proxyudp_send_req_t *
-proxyudp_get_send_req(isc_mem_t *mctx, isc_nmsocket_t *sock,
-		      isc_nmhandle_t *proxyhandle, isc_region_t *client_data,
-		      isc_nm_cb_t cb, void *cbarg);
+proxyudp_get_send_req(isc_mem_t *mctx, isc_nm_datagram_socket_t *sock,
+		      isc_nm_datagram_handle_t *proxyhandle,
+		      isc_region_t *client_data, isc_nm_datagram_cb_t cb,
+		      void *cbarg);
 
 static void
 proxyudp_put_send_req(isc_mem_t *mctx, proxyudp_send_req_t *send_req,
 		      const bool force_destroy);
 
 static void
-proxyudp_send_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg);
+proxyudp_send_cb(isc_nm_datagram_handle_t *handle, isc_result_t result,
+		 void *cbarg);
 
 static void
 proxyudp_listener_destroy(isc_nm_proxyudplistener_t *listener) {
@@ -126,24 +131,24 @@ proxyudp_listener_destroy(isc_nm_proxyudplistener_t *listener) {
 ISC_REFCOUNT_IMPL(isc_nm_proxyudplistener, proxyudp_listener_destroy);
 
 static bool
-proxyudp_closing(isc_nmsocket_t *sock) {
-	return isc__nmsocket_closing(sock) ||
+proxyudp_closing(isc_nm_datagram_socket_t *sock) {
+	return isc__nm_datagram_socket_closing(sock) ||
 	       (sock->client && sock->outerhandle == NULL) ||
 	       (sock->outerhandle != NULL &&
-		isc__nmsocket_closing(sock->outerhandle->sock));
+		isc__nm_datagram_socket_closing(sock->outerhandle->sock));
 }
 
 static void
-proxyudp_stop_reading(isc_nmsocket_t *sock) {
-	isc__nmsocket_timer_stop(sock);
+proxyudp_stop_reading(isc_nm_datagram_socket_t *sock) {
+	isc__nm_datagram_socket_timer_stop(sock);
 	if (sock->outerhandle != NULL) {
-		isc__nm_stop_reading(sock->outerhandle->sock);
+		isc__nm_datagram_stop_reading(sock->outerhandle->sock);
 	}
 }
 
 void
-isc__nm_proxyudp_failed_read_cb(isc_nmsocket_t *sock, const isc_result_t result,
-				const bool async) {
+isc__nm_proxyudp_failed_read_cb(isc_nm_datagram_socket_t *sock,
+				const isc_result_t result, const bool async) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(result != ISC_R_SUCCESS);
 	REQUIRE(sock->tid == isc_tid());
@@ -164,14 +169,15 @@ isc__nm_proxyudp_failed_read_cb(isc_nmsocket_t *sock, const isc_result_t result,
 		sock->reading = false;
 
 		if (sock->recv_cb != NULL) {
-			isc__nm_uvreq_t *req = isc__nm_get_read_req(sock, NULL);
-			isc__nm_readcb(sock, req, result, async);
+			isc__nm_datagram_uvreq_t *req =
+				isc__nm_datagram_get_read_req(sock, NULL);
+			isc__nm_datagram_readcb(sock, req, result, async);
 		}
 	}
 
 	if (sock->client) {
-		isc__nmsocket_clearcb(sock);
-		isc__nmsocket_prep_destroy(sock);
+		isc__nm_datagram_socket_clearcb(sock);
+		isc__nm_datagram_socket_prep_destroy(sock);
 	}
 }
 
@@ -182,8 +188,9 @@ proxyudp_on_header_data_cb(const isc_result_t result,
 			   const isc_sockaddr_t *restrict dst_addr,
 			   const isc_region_t *restrict tlvs,
 			   const isc_region_t *restrict extra, void *cbarg) {
-	isc_nmhandle_t *proxyhandle = (isc_nmhandle_t *)cbarg;
-	isc_nmsocket_t *proxysock = proxyhandle->sock;
+	isc_nm_datagram_handle_t *proxyhandle =
+		(isc_nm_datagram_handle_t *)cbarg;
+	isc_nm_datagram_socket_t *proxysock = proxyhandle->sock;
 
 	if (result != ISC_R_SUCCESS) {
 		isc__nm_proxyudp_failed_read_cb(proxysock, result, false);
@@ -242,8 +249,8 @@ proxyudp_on_header_data_cb(const isc_result_t result,
 		proxyhandle->peer = *src_addr;
 	}
 
-	isc__nm_received_proxy_header_log(proxyhandle, cmd, socktype, src_addr,
-					  dst_addr, tlvs);
+	isc__nm_datagram_received_proxy_header_log(proxyhandle, cmd, socktype,
+						   src_addr, dst_addr, tlvs);
 	proxysock->recv_cb(proxyhandle, result, (isc_region_t *)extra,
 			   proxysock->recv_cbarg);
 	return;
@@ -252,13 +259,13 @@ unexpected:
 	isc__nm_proxyudp_failed_read_cb(proxysock, ISC_R_UNEXPECTED, false);
 }
 
-static isc_nmsocket_t *
+static isc_nm_datagram_socket_t *
 proxyudp_sock_new(isc__networker_t *worker, isc_sockaddr_t *addr,
 		  const bool is_server) {
-	isc_nmsocket_t *sock;
+	isc_nm_datagram_socket_t *sock;
 
-	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_proxyudpsocket, addr, NULL);
+	sock = isc_mempool_get(worker->datagram_socket_pool);
+	isc__nm_datagram_socket_init(sock, worker, isc_nm_proxyudpsocket, addr);
 	sock->result = ISC_R_UNSET;
 	sock->read_timeout = isc_nm_getinitialtimeout();
 	sock->client = !is_server;
@@ -272,10 +279,10 @@ proxyudp_sock_new(isc__networker_t *worker, isc_sockaddr_t *addr,
 }
 
 static void
-proxyudp_listener_read_cb(isc_nmhandle_t *handle, isc_result_t result,
+proxyudp_listener_read_cb(isc_nm_datagram_handle_t *handle, isc_result_t result,
 			  isc_region_t *region, void *cbarg) {
 	isc_nm_proxyudplistener_t *listener = cbarg;
-	isc_nmsocket_t *proxysock = NULL;
+	isc_nm_datagram_socket_t *proxysock = NULL;
 
 	REQUIRE(VALID_PROXYUDP_LISTENER(listener));
 	REQUIRE(VALID_NMHANDLE(handle));
@@ -284,19 +291,19 @@ proxyudp_listener_read_cb(isc_nmhandle_t *handle, isc_result_t result,
 	INSIST((uint32_t)handle->sock->tid < listener->nproxy_sockets);
 	proxysock = listener->proxy_sockets[handle->sock->tid];
 	if (proxysock->outerhandle == NULL) {
-		isc_nmhandle_attach(handle, &proxysock->outerhandle);
+		isc_nm_datagram_handle_attach(handle, &proxysock->outerhandle);
 	}
 
-	proxysock->iface = isc_nmhandle_localaddr(handle);
-	proxysock->peer = isc_nmhandle_peeraddr(handle);
+	proxysock->iface = isc_nm_datagram_handle_localaddr(handle);
+	proxysock->peer = isc_nm_datagram_handle_peeraddr(handle);
 
 	proxyudp_read(proxysock, handle, result, region);
 }
 
 static void
-proxyudp_socket_read_cb(isc_nmhandle_t *handle, isc_result_t result,
+proxyudp_socket_read_cb(isc_nm_datagram_handle_t *handle, isc_result_t result,
 			isc_region_t *region, void *cbarg) {
-	isc_nmsocket_t *proxysock = cbarg;
+	isc_nm_datagram_socket_t *proxysock = cbarg;
 
 	REQUIRE(VALID_NMSOCK(proxysock));
 	REQUIRE(VALID_NMHANDLE(handle));
@@ -306,8 +313,9 @@ proxyudp_socket_read_cb(isc_nmhandle_t *handle, isc_result_t result,
 }
 
 static void
-proxyudp_read(isc_nmsocket_t *proxysock, isc_nmhandle_t *handle,
-	      isc_result_t result, isc_region_t *region) {
+proxyudp_read(isc_nm_datagram_socket_t *proxysock,
+	      isc_nm_datagram_handle_t *handle, isc_result_t result,
+	      isc_region_t *region) {
 	INSIST(proxysock->tid == isc_tid());
 
 	if (result != ISC_R_SUCCESS) {
@@ -330,16 +338,17 @@ proxyudp_read(isc_nmsocket_t *proxysock, isc_nmhandle_t *handle,
 
 	/* Handle initial PROXY header data */
 	if (!proxysock->client) {
-		isc_nmhandle_t *proxyhandle = NULL;
+		isc_nm_datagram_handle_t *proxyhandle = NULL;
 		proxysock->reading = false;
-		proxyhandle = isc__nmhandle_get(proxysock, &proxysock->peer,
-						&proxysock->iface);
-		isc_nmhandle_attach(handle, &proxyhandle->proxy_udphandle);
+		proxyhandle = isc__nm_datagram_handle_get(
+			proxysock, &proxysock->peer, &proxysock->iface);
+		isc_nm_datagram_handle_attach(handle,
+					      &proxyhandle->proxy_udphandle);
 		(void)isc_proxy2_header_handle_directly(
 			region, proxyudp_on_header_data_cb, proxyhandle);
-		isc_nmhandle_detach(&proxyhandle);
+		isc_nm_datagram_handle_detach(&proxyhandle);
 	} else {
-		isc_nm_recv_cb_t recv_cb = NULL;
+		isc_nm_datagram_recv_cb_t recv_cb = NULL;
 		void *recv_cbarg = NULL;
 
 		recv_cb = proxysock->recv_cb;
@@ -352,10 +361,10 @@ proxyudp_read(isc_nmsocket_t *proxysock, isc_nmhandle_t *handle,
 		recv_cb(proxysock->statichandle, result, region, recv_cbarg);
 
 		if (result == ISC_R_TIMEDOUT &&
-		    !isc__nmsocket_timer_running(proxysock))
+		    !isc__nm_datagram_socket_timer_running(proxysock))
 
 		{
-			isc__nmsocket_clearcb(proxysock);
+			isc__nm_datagram_socket_clearcb(proxysock);
 			goto failed;
 		}
 	}
@@ -371,7 +380,7 @@ failed:
 
 isc_result_t
 isc_nm_listenproxyudp(uint32_t workers, isc_sockaddr_t *iface,
-		      isc_nm_recv_cb_t cb, void *cbarg,
+		      isc_nm_datagram_recv_cb_t cb, void *cbarg,
 		      isc_nm_proxyudplistener_t **listenerp) {
 	isc_result_t result;
 	isc_nm_proxyudplistener_t *listener = NULL;
@@ -424,7 +433,8 @@ isc_nm_listenproxyudp(uint32_t workers, isc_sockaddr_t *iface,
 }
 
 static void
-proxyudp_call_connect_cb(isc_nmsocket_t *sock, isc_nmhandle_t *handle,
+proxyudp_call_connect_cb(isc_nm_datagram_socket_t *sock,
+			 isc_nm_datagram_handle_t *handle,
 			 isc_result_t result) {
 	sock->connecting = false;
 	if (sock->connect_cb == NULL) {
@@ -433,28 +443,29 @@ proxyudp_call_connect_cb(isc_nmsocket_t *sock, isc_nmhandle_t *handle,
 
 	sock->connect_cb(handle, result, sock->connect_cbarg);
 	if (result != ISC_R_SUCCESS) {
-		isc__nmsocket_clearcb(handle->sock);
+		isc__nm_datagram_socket_clearcb(handle->sock);
 	} else {
 		sock->connected = true;
 	}
 }
 
 static void
-proxyudp_try_close_unused(isc_nmsocket_t *sock) {
+proxyudp_try_close_unused(isc_nm_datagram_socket_t *sock) {
 	/* try to close unused socket */
 	if (sock->statichandle == NULL && sock->proxy.nsending == 0) {
 		if (sock->client) {
-			isc__nmsocket_prep_destroy(sock);
+			isc__nm_datagram_socket_prep_destroy(sock);
 		} else if (sock->outerhandle) {
-			isc_nmhandle_detach(&sock->outerhandle);
+			isc_nm_datagram_handle_detach(&sock->outerhandle);
 		}
 	}
 }
 
 static void
-proxyudp_connect_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
-	isc_nmsocket_t *sock = (isc_nmsocket_t *)cbarg;
-	isc_nmhandle_t *proxyhandle = NULL;
+proxyudp_connect_cb(isc_nm_datagram_handle_t *handle, isc_result_t result,
+		    void *cbarg) {
+	isc_nm_datagram_socket_t *sock = (isc_nm_datagram_socket_t *)cbarg;
+	isc_nm_datagram_handle_t *proxyhandle = NULL;
 
 	REQUIRE(VALID_NMSOCK(sock));
 
@@ -466,37 +477,39 @@ proxyudp_connect_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 
 	INSIST(VALID_NMHANDLE(handle));
 
-	sock->iface = isc_nmhandle_localaddr(handle);
-	sock->peer = isc_nmhandle_peeraddr(handle);
-	isc_nmhandle_attach(handle, &sock->outerhandle);
+	sock->iface = isc_nm_datagram_handle_localaddr(handle);
+	sock->peer = isc_nm_datagram_handle_peeraddr(handle);
+	isc_nm_datagram_handle_attach(handle, &sock->outerhandle);
 	handle->sock->proxy.sock = sock;
 	sock->active = true;
 	sock->connected = true;
 	sock->connecting = false;
 
-	proxyhandle = isc__nmhandle_get(sock, &sock->peer, &sock->iface);
+	proxyhandle = isc__nm_datagram_handle_get(sock, &sock->peer,
+						  &sock->iface);
 	proxyudp_call_connect_cb(sock, proxyhandle, ISC_R_SUCCESS);
-	isc_nmhandle_detach(&proxyhandle);
+	isc_nm_datagram_handle_detach(&proxyhandle);
 
 	proxyudp_try_close_unused(sock);
 
-	isc__nmsocket_detach(&handle->sock->proxy.sock);
+	isc__nm_datagram_socket_detach(&handle->sock->proxy.sock);
 
 	return;
 error:
-	proxyhandle = isc__nmhandle_get(sock, NULL, NULL);
+	proxyhandle = isc__nm_datagram_handle_get(sock, NULL, NULL);
 	sock->closed = true;
 	proxyudp_call_connect_cb(sock, proxyhandle, result);
-	isc_nmhandle_detach(&proxyhandle);
-	isc__nmsocket_detach(&sock);
+	isc_nm_datagram_handle_detach(&proxyhandle);
+	isc__nm_datagram_socket_detach(&sock);
 }
 
 void
 isc_nm_proxyudpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
-		       isc_nm_cb_t cb, void *cbarg, unsigned int timeout,
+		       isc_nm_datagram_cb_t cb, void *cbarg,
+		       unsigned int timeout,
 		       isc_nm_proxyheader_info_t *proxy_info) {
 	isc_result_t result = ISC_R_FAILURE;
-	isc_nmsocket_t *nsock = NULL;
+	isc_nm_datagram_socket_t *nsock = NULL;
 	isc__networker_t *worker = isc__networker_current();
 
 	if (isc__nm_closing(worker)) {
@@ -538,7 +551,7 @@ static void
 stop_proxyudp_child_job(void *arg) {
 	proxyudp_child_job_t *job = arg;
 	isc_nm_proxyudplistener_t *listener = job->listener;
-	isc_nmsocket_t *sock = listener->proxy_sockets[job->tid];
+	isc_nm_datagram_socket_t *sock = listener->proxy_sockets[job->tid];
 	isc_mem_t *mctx = listener->mctx;
 
 	INSIST(VALID_PROXYUDP_LISTENER(listener));
@@ -548,18 +561,18 @@ stop_proxyudp_child_job(void *arg) {
 
 	if (sock->outerhandle != NULL) {
 		proxyudp_stop_reading(sock);
-		isc_nmhandle_detach(&sock->outerhandle);
+		isc_nm_datagram_handle_detach(&sock->outerhandle);
 	}
 
-	isc__nmsocket_prep_destroy(sock);
-	isc__nmsocket_detach(&listener->proxy_sockets[job->tid]);
+	isc__nm_datagram_socket_prep_destroy(sock);
+	isc__nm_datagram_socket_detach(&listener->proxy_sockets[job->tid]);
 	isc_mem_put(mctx, job, sizeof(*job));
 	isc_nm_proxyudplistener_detach(&listener);
 }
 
 static void
 stop_proxyudp_child(isc_nm_proxyudplistener_t *listener, isc_tid_t tid) {
-	isc_nmsocket_t *sock = NULL;
+	isc_nm_datagram_socket_t *sock = NULL;
 	proxyudp_child_job_t *job = NULL;
 
 	REQUIRE(VALID_PROXYUDP_LISTENER(listener));
@@ -597,14 +610,14 @@ isc_nm_proxyudplistener_stop(isc_nm_proxyudplistener_t *listener) {
 }
 
 static void
-proxyudp_clear_proxy_header_data(isc_nmsocket_t *sock) {
+proxyudp_clear_proxy_header_data(isc_nm_datagram_socket_t *sock) {
 	if (sock->client && sock->proxy.proxy2.outbuf != NULL) {
 		isc_buffer_free(&sock->proxy.proxy2.outbuf);
 	}
 }
 
 void
-isc__nm_proxyudp_cleanup_data(isc_nmsocket_t *sock) {
+isc__nm_proxyudp_cleanup_data(isc_nm_datagram_socket_t *sock) {
 	switch (sock->type) {
 	case isc_nm_proxyudpsocket:
 		if (sock->proxy.send_req != NULL) {
@@ -623,8 +636,8 @@ isc__nm_proxyudp_cleanup_data(isc_nmsocket_t *sock) {
 }
 
 void
-isc__nmhandle_proxyudp_cleartimeout(isc_nmhandle_t *handle) {
-	isc_nmsocket_t *sock = NULL;
+isc__nmhandle_proxyudp_cleartimeout(isc_nm_datagram_handle_t *handle) {
+	isc_nm_datagram_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -633,13 +646,14 @@ isc__nmhandle_proxyudp_cleartimeout(isc_nmhandle_t *handle) {
 	sock = handle->sock;
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
-		isc_nmhandle_cleartimeout(sock->outerhandle);
+		isc_nm_datagram_handle_cleartimeout(sock->outerhandle);
 	}
 }
 
 void
-isc__nmhandle_proxyudp_settimeout(isc_nmhandle_t *handle, uint32_t timeout) {
-	isc_nmsocket_t *sock = NULL;
+isc__nmhandle_proxyudp_settimeout(isc_nm_datagram_handle_t *handle,
+				  uint32_t timeout) {
+	isc_nm_datagram_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -648,14 +662,14 @@ isc__nmhandle_proxyudp_settimeout(isc_nmhandle_t *handle, uint32_t timeout) {
 	sock = handle->sock;
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
-		isc_nmhandle_settimeout(sock->outerhandle, timeout);
+		isc_nm_datagram_handle_settimeout(sock->outerhandle, timeout);
 	}
 }
 
 void
-isc__nmhandle_proxyudp_setwritetimeout(isc_nmhandle_t *handle,
+isc__nmhandle_proxyudp_setwritetimeout(isc_nm_datagram_handle_t *handle,
 				       uint64_t write_timeout) {
-	isc_nmsocket_t *sock = NULL;
+	isc_nm_datagram_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
@@ -665,50 +679,52 @@ isc__nmhandle_proxyudp_setwritetimeout(isc_nmhandle_t *handle,
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 
-		isc_nmhandle_setwritetimeout(sock->outerhandle, write_timeout);
+		isc_nm_datagram_handle_setwritetimeout(sock->outerhandle,
+						       write_timeout);
 	}
 }
 
 bool
-isc__nmsocket_proxyudp_timer_running(isc_nmsocket_t *sock) {
+isc__nmsocket_proxyudp_timer_running(isc_nm_datagram_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_proxyudpsocket);
 
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 		REQUIRE(VALID_NMSOCK(sock->outerhandle->sock));
-		return isc__nmsocket_timer_running(sock->outerhandle->sock);
+		return isc__nm_datagram_socket_timer_running(
+			sock->outerhandle->sock);
 	}
 
 	return false;
 }
 
 void
-isc__nmsocket_proxyudp_timer_restart(isc_nmsocket_t *sock) {
+isc__nmsocket_proxyudp_timer_restart(isc_nm_datagram_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_proxyudpsocket);
 
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 		REQUIRE(VALID_NMSOCK(sock->outerhandle->sock));
-		isc__nmsocket_timer_restart(sock->outerhandle->sock);
+		isc__nm_datagram_socket_timer_restart(sock->outerhandle->sock);
 	}
 }
 
 void
-isc__nmsocket_proxyudp_timer_stop(isc_nmsocket_t *sock) {
+isc__nmsocket_proxyudp_timer_stop(isc_nm_datagram_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_proxyudpsocket);
 
 	if (sock->outerhandle != NULL) {
 		INSIST(VALID_NMHANDLE(sock->outerhandle));
 		REQUIRE(VALID_NMSOCK(sock->outerhandle->sock));
-		isc__nmsocket_timer_stop(sock->outerhandle->sock);
+		isc__nm_datagram_socket_timer_stop(sock->outerhandle->sock);
 	}
 }
 
 void
-isc__nm_proxyudp_close(isc_nmsocket_t *sock) {
+isc__nm_proxyudp_close(isc_nm_datagram_socket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_proxyudpsocket);
 	REQUIRE(sock->tid == isc_tid());
@@ -722,12 +738,12 @@ isc__nm_proxyudp_close(isc_nmsocket_t *sock) {
 	proxyudp_stop_reading(sock);
 	sock->reading = false;
 	if (sock->outerhandle != NULL) {
-		isc_nmhandle_close(sock->outerhandle);
-		isc_nmhandle_detach(&sock->outerhandle);
+		isc_nm_datagram_handle_close(sock->outerhandle);
+		isc_nm_datagram_handle_detach(&sock->outerhandle);
 	}
 
 	if (sock->proxy.sock != NULL) {
-		isc__nmsocket_detach(&sock->proxy.sock);
+		isc__nm_datagram_socket_detach(&sock->proxy.sock);
 	}
 
 	/* Further cleanup performed in isc__nm_proxyudp_cleanup_data() */
@@ -736,14 +752,13 @@ isc__nm_proxyudp_close(isc_nmsocket_t *sock) {
 }
 
 void
-isc__nm_proxyudp_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb,
-		      void *cbarg) {
-	isc_nmsocket_t *sock = NULL;
+isc__nm_proxyudp_read(isc_nm_datagram_handle_t *handle,
+		      isc_nm_datagram_recv_cb_t cb, void *cbarg) {
+	isc_nm_datagram_socket_t *sock = NULL;
 	REQUIRE(VALID_NMHANDLE(handle));
 	sock = handle->sock;
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->type == isc_nm_proxyudpsocket);
-	REQUIRE(sock->recv_handle == NULL);
 	REQUIRE(sock->tid == isc_tid());
 
 	sock->recv_cb = cb;
@@ -759,13 +774,14 @@ isc__nm_proxyudp_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb,
 		return;
 	}
 
-	isc_nm_read(sock->outerhandle, proxyudp_socket_read_cb, sock);
+	isc_nm_datagram_read(sock->outerhandle, proxyudp_socket_read_cb, sock);
 }
 
 static proxyudp_send_req_t *
-proxyudp_get_send_req(isc_mem_t *mctx, isc_nmsocket_t *sock,
-		      isc_nmhandle_t *proxyhandle, isc_region_t *client_data,
-		      isc_nm_cb_t cb, void *cbarg) {
+proxyudp_get_send_req(isc_mem_t *mctx, isc_nm_datagram_socket_t *sock,
+		      isc_nm_datagram_handle_t *proxyhandle,
+		      isc_region_t *client_data, isc_nm_datagram_cb_t cb,
+		      void *cbarg) {
 	proxyudp_send_req_t *send_req = NULL;
 
 	if (sock->proxy.send_req != NULL) {
@@ -784,7 +800,7 @@ proxyudp_get_send_req(isc_mem_t *mctx, isc_nmsocket_t *sock,
 	/* Initialise the send request object */
 	send_req->cb = cb;
 	send_req->cbarg = cbarg;
-	isc_nmhandle_attach(proxyhandle, &send_req->proxyhandle);
+	isc_nm_datagram_handle_attach(proxyhandle, &send_req->proxyhandle);
 
 	if (client_data != NULL) {
 		isc_region_t header_region = { 0 };
@@ -826,9 +842,9 @@ proxyudp_put_send_req(isc_mem_t *mctx, proxyudp_send_req_t *send_req,
 	 * wrapping up.
 	 */
 	if (!force_destroy) {
-		isc_nmsocket_t *sock = send_req->proxyhandle->sock;
+		isc_nm_datagram_socket_t *sock = send_req->proxyhandle->sock;
 		sock->proxy.nsending--;
-		isc_nmhandle_detach(&send_req->proxyhandle);
+		isc_nm_datagram_handle_detach(&send_req->proxyhandle);
 		if (sock->proxy.send_req == NULL) {
 			sock->proxy.send_req = send_req;
 			/*
@@ -847,13 +863,14 @@ proxyudp_put_send_req(isc_mem_t *mctx, proxyudp_send_req_t *send_req,
 }
 
 static void
-proxyudp_send_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
+proxyudp_send_cb(isc_nm_datagram_handle_t *handle, isc_result_t result,
+		 void *cbarg) {
 	proxyudp_send_req_t *send_req = (proxyudp_send_req_t *)cbarg;
 	isc_mem_t *mctx;
-	isc_nm_cb_t cb;
+	isc_nm_datagram_cb_t cb;
 	void *send_cbarg;
-	isc_nmhandle_t *proxyhandle = NULL;
-	isc_nmsocket_t *sock = NULL;
+	isc_nm_datagram_handle_t *proxyhandle = NULL;
+	isc_nm_datagram_socket_t *sock = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMHANDLE(send_req->proxyhandle));
@@ -864,13 +881,13 @@ proxyudp_send_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 	cb = send_req->cb;
 	send_cbarg = send_req->cbarg;
 
-	isc_nmhandle_attach(send_req->proxyhandle, &proxyhandle);
-	isc__nmsocket_attach(proxyhandle->sock, &sock);
+	isc_nm_datagram_handle_attach(send_req->proxyhandle, &proxyhandle);
+	isc__nm_datagram_socket_attach(proxyhandle->sock, &sock);
 
 	/* try to keep the send request object for reuse */
 	proxyudp_put_send_req(mctx, send_req, false);
 	cb(proxyhandle, result, send_cbarg);
-	isc_nmhandle_detach(&proxyhandle);
+	isc_nm_datagram_handle_detach(&proxyhandle);
 
 	/*
 	 * Try to close the client socket when we do not need it
@@ -878,13 +895,13 @@ proxyudp_send_cb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 	 * (UDP) handle when the socket is not being used anymore.
 	 */
 	proxyudp_try_close_unused(sock);
-	isc__nmsocket_detach(&sock);
+	isc__nm_datagram_socket_detach(&sock);
 }
 
 void
-isc__nm_proxyudp_send(isc_nmhandle_t *handle, isc_region_t *region,
-		      isc_nm_cb_t cb, void *cbarg) {
-	isc_nmsocket_t *sock = NULL;
+isc__nm_proxyudp_send(isc_nm_datagram_handle_t *handle, isc_region_t *region,
+		      isc_nm_datagram_cb_t cb, void *cbarg) {
+	isc_nm_datagram_socket_t *sock = NULL;
 	proxyudp_send_req_t *send_req = NULL;
 	isc_result_t result = ISC_R_SUCCESS;
 
@@ -902,12 +919,13 @@ isc__nm_proxyudp_send(isc_nmhandle_t *handle, isc_region_t *region,
 	}
 
 	if (result != ISC_R_SUCCESS) {
-		isc__nm_uvreq_t *uvreq = isc__nm_uvreq_get(sock);
-		isc_nmhandle_attach(handle, &uvreq->handle);
+		isc__nm_datagram_uvreq_t *uvreq =
+			isc__nm_datagram_uvreq_get(sock);
+		isc_nm_datagram_handle_attach(handle, &uvreq->handle);
 		uvreq->cb.send = cb;
 		uvreq->cbarg = cbarg;
 
-		isc__nm_failed_send_cb(sock, uvreq, result, true);
+		isc__nm_datagram_failed_send_cb(sock, uvreq, result, true);
 		return;
 	}
 
@@ -917,10 +935,10 @@ isc__nm_proxyudp_send(isc_nmhandle_t *handle, isc_region_t *region,
 	if (sock->client) {
 		isc_region_t send_data = { 0 };
 		isc_buffer_usedregion(send_req->outbuf, &send_data);
-		isc_nm_send(sock->outerhandle, &send_data, proxyudp_send_cb,
-			    send_req);
+		isc_nm_datagram_send(sock->outerhandle, &send_data,
+				     proxyudp_send_cb, send_req);
 	} else {
-		isc_nm_send(handle->proxy_udphandle, region, proxyudp_send_cb,
-			    send_req);
+		isc_nm_datagram_send(handle->proxy_udphandle, region,
+				     proxyudp_send_cb, send_req);
 	}
 }

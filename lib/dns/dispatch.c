@@ -93,7 +93,8 @@ struct dns_dispentry {
 	isc_mem_t *mctx;
 	dns_dispatch_t *disp;
 	isc_loop_t *loop;
-	isc_nmhandle_t *handle; /*%< netmgr handle for UDP connection */
+	isc_nm_datagram_handle_t *handle; /*%< netmgr handle for UDP connection
+					   */
 	dns_dispatchstate_t state;
 	dns_transport_t *transport;
 	isc_tlsctx_cache_t *tlsctx_cache;
@@ -126,11 +127,11 @@ struct dns_dispatch {
 	isc_socktype_t socktype;
 	isc_refcount_t references;
 	isc_mem_t *mctx;
-	dns_dispatchmgr_t *mgr;	    /*%< dispatch manager */
-	isc_nmhandle_t *handle;	    /*%< netmgr handle for TCP connection */
-	isc_sockaddr_t local;	    /*%< local address */
-	isc_sockaddr_t peer;	    /*%< peer address (TCP) */
-	dns_transport_t *transport; /*%< TCP transport parameters */
+	dns_dispatchmgr_t *mgr;		/*%< dispatch manager */
+	isc_nm_stream_handle_t *handle; /*%< netmgr handle for TCP connection */
+	isc_sockaddr_t local;		/*%< local address */
+	isc_sockaddr_t peer;		/*%< peer address (TCP) */
+	dns_transport_t *transport;	/*%< TCP transport parameters */
 
 	dns_dispatchopt_t options;
 	dns_dispatchstate_t state;
@@ -192,18 +193,18 @@ static void
 dispatchmgr_destroy(dns_dispatchmgr_t *mgr);
 
 static void
-udp_recv(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
-	 void *arg);
+udp_recv(isc_nm_datagram_handle_t *handle, isc_result_t eresult,
+	 isc_region_t *region, void *arg);
 static void
-tcp_recv(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
-	 void *arg);
+tcp_recv(isc_nm_stream_handle_t *handle, isc_result_t eresult,
+	 isc_region_t *region, void *arg);
 static void
 dispentry_cancel(dns_dispentry_t *resp, isc_result_t result);
 static isc_result_t
 dispatch_createudp(dns_dispatchmgr_t *mgr, const isc_sockaddr_t *localaddr,
 		   isc_tid_t tid, dns_dispatch_t **dispp);
 static void
-udp_startrecv(isc_nmhandle_t *handle, dns_dispentry_t *resp);
+udp_startrecv(isc_nm_datagram_handle_t *handle, dns_dispentry_t *resp);
 static void
 udp_dispatch_connect(dns_dispatch_t *disp, dns_dispentry_t *resp);
 static void
@@ -443,7 +444,7 @@ dispentry_destroy(dns_dispentry_t *resp) {
 		dispentry_log(resp, ISC_LOG_DEBUG(90),
 			      "detaching handle %p from %p", resp->handle,
 			      &resp->handle);
-		isc_nmhandle_detach(&resp->handle);
+		isc_nm_datagram_handle_detach(&resp->handle);
 	}
 
 	if (resp->tlsctx_cache != NULL) {
@@ -493,8 +494,8 @@ dispentry_runtime(dns_dispentry_t *resp, const isc_time_t *now) {
  *	restart.
  */
 static void
-udp_recv(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
-	 void *arg) {
+udp_recv(isc_nm_datagram_handle_t *handle, isc_result_t eresult,
+	 isc_region_t *region, void *arg) {
 	dns_dispentry_t *resp = (dns_dispentry_t *)arg;
 	dns_dispatch_t *disp = NULL;
 	dns_messageid_t id;
@@ -541,7 +542,7 @@ udp_recv(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 		goto done;
 	}
 
-	peer = isc_nmhandle_peeraddr(handle);
+	peer = isc_nm_datagram_handle_peeraddr(handle);
 	isc_netaddr_fromsockaddr(&netaddr, &peer);
 
 	/*
@@ -745,7 +746,7 @@ tcp_recv_shutdown(dns_dispatch_t *disp, dns_displist_t *resps,
 
 	/* Close now so the socket doesn't linger in CLOSE-WAIT. */
 	if (disp->handle != NULL) {
-		isc_nmhandle_close(disp->handle);
+		isc_nm_stream_handle_close(disp->handle);
 	}
 }
 
@@ -772,8 +773,8 @@ tcp_startrecv_idle(dns_dispatch_t *disp) {
 	 * otherwise the socket would linger in CLOSE-WAIT and be handed
 	 * out again as a dead reused connection.
 	 */
-	isc_nmhandle_cleartimeout(disp->handle);
-	isc_nmhandle_settimeout(disp->handle, disp->mgr->reuse_timeout);
+	isc_nm_stream_handle_cleartimeout(disp->handle);
+	isc_nm_stream_handle_settimeout(disp->handle, disp->mgr->reuse_timeout);
 	if (!disp->reading) {
 		dispatch_log(disp, ISC_LOG_DEBUG(90), "keeping idle read on %p",
 			     disp->handle);
@@ -795,8 +796,8 @@ tcp_startrecv_idle(dns_dispatch_t *disp) {
  *	restart.
  */
 static void
-tcp_recv(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
-	 void *arg) {
+tcp_recv(isc_nm_stream_handle_t *handle, isc_result_t eresult,
+	 isc_region_t *region, void *arg) {
 	dns_dispatch_t *disp = (dns_dispatch_t *)arg;
 	dns_dispentry_t *resp = NULL;
 	char buf[ISC_SOCKADDR_FORMATSIZE];
@@ -816,7 +817,7 @@ tcp_recv(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 		     "TCP read:%s:requests %" PRIuFAST32,
 		     isc_result_totext(eresult), disp->requests);
 
-	peer = isc_nmhandle_peeraddr(handle);
+	peer = isc_nm_stream_handle_peeraddr(handle);
 
 	rcu_read_lock();
 	/*
@@ -924,7 +925,7 @@ tcp_recv(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 		}
 		tcp_startrecv(disp, resp);
 		if (timeout > 0) {
-			isc_nmhandle_settimeout(handle, timeout);
+			isc_nm_stream_handle_settimeout(handle, timeout);
 		}
 	}
 
@@ -1483,7 +1484,7 @@ dispatch_destroy(dns_dispatch_t *disp) {
 		dispatch_log(disp, ISC_LOG_DEBUG(90),
 			     "detaching TCP handle %p from %p", disp->handle,
 			     &disp->handle);
-		isc_nmhandle_detach(&disp->handle);
+		isc_nm_stream_handle_detach(&disp->handle);
 	}
 	if (disp->transport != NULL) {
 		dns_transport_detach(&disp->transport);
@@ -1723,7 +1724,7 @@ udp_dispentry_cancel(dns_dispentry_t *resp, isc_result_t result) {
 			respond = true;
 			dispentry_log(resp, ISC_LOG_DEBUG(90),
 				      "canceling read on %p", resp->handle);
-			isc_nm_cancelread(resp->handle);
+			isc_nm_datagram_cancelread(resp->handle);
 		}
 		break;
 
@@ -1805,7 +1806,7 @@ tcp_dispentry_cancel(dns_dispentry_t *resp, isc_result_t result) {
 				dispentry_log(resp, ISC_LOG_DEBUG(90),
 					      "canceling read on %p",
 					      disp->handle);
-				isc_nm_cancelread(disp->handle);
+				isc_nm_stream_cancelread(disp->handle);
 			}
 		}
 		break;
@@ -1867,15 +1868,15 @@ dns_dispatch_done(dns_dispentry_t **respp) {
 }
 
 static void
-udp_startrecv(isc_nmhandle_t *handle, dns_dispentry_t *resp) {
+udp_startrecv(isc_nm_datagram_handle_t *handle, dns_dispentry_t *resp) {
 	REQUIRE(VALID_RESPONSE(resp));
 
 	dispentry_log(resp, ISC_LOG_DEBUG(90), "attaching handle %p to %p",
 		      handle, &resp->handle);
-	isc_nmhandle_attach(handle, &resp->handle);
+	isc_nm_datagram_handle_attach(handle, &resp->handle);
 	dns_dispentry_ref(resp); /* DISPENTRY003 */
 	dispentry_log(resp, ISC_LOG_DEBUG(90), "reading");
-	isc_nm_read(resp->handle, udp_recv, resp);
+	isc_nm_datagram_read(resp->handle, udp_recv, resp);
 	resp->reading = true;
 }
 
@@ -1898,7 +1899,7 @@ tcp_startrecv(dns_dispatch_t *disp, dns_dispentry_t *resp) {
 			     "TCP reading without response from %p",
 			     disp->handle);
 	}
-	isc_nm_read(disp->handle, tcp_recv, disp);
+	isc_nm_stream_read(disp->handle, tcp_recv, disp);
 	disp->reading = true;
 }
 
@@ -1913,7 +1914,7 @@ resp_connected(void *arg) {
 }
 
 static void
-tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
+tcp_connected(isc_nm_stream_handle_t *handle, isc_result_t eresult, void *arg) {
 	dns_dispatch_t *disp = (dns_dispatch_t *)arg;
 	dns_displist_t resps = ISC_LIST_INITIALIZER;
 
@@ -1921,8 +1922,10 @@ tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 		char localbuf[ISC_SOCKADDR_FORMATSIZE];
 		char peerbuf[ISC_SOCKADDR_FORMATSIZE];
 		if (handle != NULL) {
-			isc_sockaddr_t local = isc_nmhandle_localaddr(handle);
-			isc_sockaddr_t peer = isc_nmhandle_peeraddr(handle);
+			isc_sockaddr_t local =
+				isc_nm_stream_handle_localaddr(handle);
+			isc_sockaddr_t peer =
+				isc_nm_stream_handle_peeraddr(handle);
 
 			isc_sockaddr_format(&local, localbuf,
 					    ISC_SOCKADDR_FORMATSIZE);
@@ -1971,10 +1974,11 @@ tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 		disp->state = DNS_DISPATCHSTATE_CANCELED;
 	} else if (eresult == ISC_R_SUCCESS) {
 		disp->state = DNS_DISPATCHSTATE_CONNECTED;
-		isc_nmhandle_attach(handle, &disp->handle);
-		isc_nmhandle_cleartimeout(disp->handle);
+		isc_nm_stream_handle_attach(handle, &disp->handle);
+		isc_nm_stream_handle_cleartimeout(disp->handle);
 		if (oldest->timeout != 0) {
-			isc_nmhandle_settimeout(disp->handle, oldest->timeout);
+			isc_nm_stream_handle_settimeout(disp->handle,
+							oldest->timeout);
 		}
 		tcp_startrecv(disp, oldest);
 	} else {
@@ -1991,7 +1995,8 @@ tcp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 }
 
 static void
-udp_connected(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
+udp_connected(isc_nm_datagram_handle_t *handle, isc_result_t eresult,
+	      void *arg) {
 	dns_dispentry_t *resp = (dns_dispentry_t *)arg;
 	dns_dispatch_t *disp = resp->disp;
 
@@ -2150,9 +2155,10 @@ tcp_dispatch_connect(dns_dispatch_t *disp, dns_dispentry_t *resp) {
 		 * idle timeout applied), so update the handle timeout even when
 		 * a read is already pending.
 		 */
-		isc_nmhandle_cleartimeout(disp->handle);
+		isc_nm_stream_handle_cleartimeout(disp->handle);
 		if (resp->timeout != 0) {
-			isc_nmhandle_settimeout(disp->handle, resp->timeout);
+			isc_nm_stream_handle_settimeout(disp->handle,
+							resp->timeout);
 		}
 
 		if (!disp->reading) {
@@ -2193,7 +2199,7 @@ dns_dispatch_connect(dns_dispentry_t *resp) {
 }
 
 static void
-send_done(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
+send_done(isc_result_t result, void *cbarg) {
 	dns_dispentry_t *resp = (dns_dispentry_t *)cbarg;
 
 	REQUIRE(VALID_RESPONSE(resp));
@@ -2212,7 +2218,20 @@ send_done(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 	}
 
 	dns_dispentry_detach(&resp); /* DISPENTRY007 */
-	isc_nmhandle_detach(&handle);
+}
+
+static void
+stream_send_done(isc_nm_stream_handle_t *handle, isc_result_t result,
+		 void *arg) {
+	send_done(result, arg);
+	isc_nm_stream_handle_detach(&handle);
+}
+
+static void
+datagram_send_done(isc_nm_datagram_handle_t *handle, isc_result_t result,
+		   void *arg) {
+	send_done(result, arg);
+	isc_nm_datagram_handle_detach(&handle);
 }
 
 static void
@@ -2231,11 +2250,11 @@ tcp_dispatch_getnext(dns_dispatch_t *disp, dns_dispentry_t *resp,
 
 	if (timeout != 0) {
 		INSIST(timeout > 0 && timeout <= UINT32_MAX);
-		isc_nmhandle_settimeout(disp->handle, timeout);
+		isc_nm_stream_handle_settimeout(disp->handle, timeout);
 	}
 
 	dns_dispatch_ref(disp); /* DISPATCH002 */
-	isc_nm_read(disp->handle, tcp_recv, disp);
+	isc_nm_stream_read(disp->handle, tcp_recv, disp);
 	disp->reading = true;
 }
 
@@ -2247,13 +2266,13 @@ udp_dispatch_getnext(dns_dispentry_t *resp, int64_t timeout) {
 
 	if (timeout != 0) {
 		INSIST(timeout > 0 && timeout <= UINT32_MAX);
-		isc_nmhandle_settimeout(resp->handle, timeout);
+		isc_nm_datagram_handle_settimeout(resp->handle, timeout);
 	}
 
 	dispentry_log(resp, ISC_LOG_DEBUG(90), "continue reading");
 
 	dns_dispentry_ref(resp); /* DISPENTRY003 */
-	isc_nm_read(resp->handle, udp_recv, resp);
+	isc_nm_datagram_read(resp->handle, udp_recv, resp);
 	resp->reading = true;
 }
 
@@ -2288,21 +2307,21 @@ dns_dispatch_send(dns_dispentry_t *resp, isc_region_t *r) {
 	REQUIRE(VALID_DISPATCH(resp->disp));
 
 	dns_dispatch_t *disp = resp->disp;
-	isc_nmhandle_t *sendhandle = NULL;
 
 	dispentry_log(resp, ISC_LOG_DEBUG(90), "sending");
+	dns_dispentry_ref(resp); /* DISPENTRY007 */
 	switch (disp->socktype) {
 	case isc_socktype_udp:
-		isc_nmhandle_attach(resp->handle, &sendhandle);
+		isc_nm_datagram_handle_ref(resp->handle);
+		isc_nm_datagram_send(resp->handle, r, datagram_send_done, resp);
 		break;
 	case isc_socktype_tcp:
-		isc_nmhandle_attach(disp->handle, &sendhandle);
+		isc_nm_stream_handle_ref(disp->handle);
+		isc_nm_stream_send(disp->handle, r, stream_send_done, resp);
 		break;
 	default:
 		UNREACHABLE();
 	}
-	dns_dispentry_ref(resp); /* DISPENTRY007 */
-	isc_nm_send(sendhandle, r, send_done, resp);
 }
 
 isc_result_t
@@ -2327,10 +2346,10 @@ dns_dispentry_getlocaladdress(dns_dispentry_t *resp, isc_sockaddr_t *addrp) {
 
 	switch (disp->socktype) {
 	case isc_socktype_tcp:
-		*addrp = isc_nmhandle_localaddr(disp->handle);
+		*addrp = isc_nm_stream_handle_localaddr(disp->handle);
 		return ISC_R_SUCCESS;
 	case isc_socktype_udp:
-		*addrp = isc_nmhandle_localaddr(resp->handle);
+		*addrp = isc_nm_datagram_handle_localaddr(resp->handle);
 		return ISC_R_SUCCESS;
 	default:
 		UNREACHABLE();
@@ -2422,5 +2441,5 @@ dns_dispatch_checkperm(dns_dispatch_t *disp) {
 		return ISC_R_NOPERM;
 	}
 
-	return isc_nm_xfr_checkperm(disp->handle);
+	return isc_nm_stream_xfr_checkperm(disp->handle);
 }

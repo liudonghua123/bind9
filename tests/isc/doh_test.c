@@ -133,14 +133,14 @@ get_proxy_type(void) {
 }
 
 static void
-proxy_verify_unspec_endpoint(isc_nmhandle_t *handle) {
+proxy_verify_unspec_endpoint(isc_nm_stream_handle_t *handle) {
 	isc_sockaddr_t real_local, real_peer, local, peer;
 
-	if (isc_nm_is_proxy_unspec(handle)) {
-		peer = isc_nmhandle_peeraddr(handle);
-		local = isc_nmhandle_localaddr(handle);
-		real_peer = isc_nmhandle_real_peeraddr(handle);
-		real_local = isc_nmhandle_real_localaddr(handle);
+	if (isc_nm_stream_is_proxy_unspec(handle)) {
+		peer = isc_nm_stream_handle_peeraddr(handle);
+		local = isc_nm_stream_handle_localaddr(handle);
+		real_peer = isc_nm_stream_handle_real_peeraddr(handle);
+		real_local = isc_nm_stream_handle_real_localaddr(handle);
 
 		assert_true(isc_sockaddr_equal(&peer, &real_peer));
 		assert_true(isc_sockaddr_equal(&local, &real_local));
@@ -148,13 +148,14 @@ proxy_verify_unspec_endpoint(isc_nmhandle_t *handle) {
 }
 
 typedef struct csdata {
-	isc_nm_recv_cb_t reply_cb;
+	isc_nm_stream_recv_cb_t reply_cb;
 	void *cb_arg;
 	isc_region_t region;
 } csdata_t;
 
 static void
-connect_send_cb(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
+connect_send_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
+		void *arg) {
 	csdata_t data;
 
 	(void)atomic_fetch_sub(&active_cconnects, 1);
@@ -181,7 +182,7 @@ error:
 
 static void
 connect_send_request(const char *uri, bool post, isc_region_t *region,
-		     isc_nm_recv_cb_t cb, void *cbarg, bool tls,
+		     isc_nm_stream_recv_cb_t cb, void *cbarg, bool tls,
 		     unsigned int timeout) {
 	isc_region_t copy;
 	csdata_t *data = NULL;
@@ -267,8 +268,8 @@ setup_ephemeral_port(isc_sockaddr_t *addr, sa_family_t family) {
 /* Generic */
 
 static void
-noop_read_cb(isc_nmhandle_t *handle, isc_result_t result, isc_region_t *region,
-	     void *cbarg) {
+noop_read_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
+	     isc_region_t *region, void *cbarg) {
 	UNUSED(handle);
 	UNUSED(result);
 	UNUSED(region);
@@ -387,7 +388,7 @@ init_listener_quota(size_t nthreads) {
 }
 
 static void
-doh_receive_reply_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+doh_receive_reply_cb(isc_nm_stream_handle_t *handle, isc_result_t eresult,
 		     isc_region_t *region, void *cbarg) {
 	assert_non_null(handle);
 	UNUSED(cbarg);
@@ -395,7 +396,7 @@ doh_receive_reply_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 	if (eresult == ISC_R_SUCCESS) {
 		if (atomic_load(&use_PROXY)) {
-			assert_true(isc_nm_is_proxy_handle(handle));
+			assert_true(isc_nm_stream_is_proxy_handle(handle));
 		}
 		(void)atomic_fetch_sub(&nsends, 1);
 		if (have_expected_csends(atomic_fetch_add(&csends, 1) + 1) ||
@@ -409,7 +410,8 @@ doh_receive_reply_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 }
 
 static void
-doh_reply_sent_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
+doh_reply_sent_cb(isc_nm_stream_handle_t *handle, isc_result_t eresult,
+		  void *cbarg) {
 	UNUSED(eresult);
 	UNUSED(cbarg);
 
@@ -421,7 +423,7 @@ doh_reply_sent_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 }
 
 static void
-doh_receive_request_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+doh_receive_request_cb(isc_nm_stream_handle_t *handle, isc_result_t eresult,
 		       isc_region_t *region, void *cbarg) {
 	uint64_t magic = 0;
 
@@ -433,7 +435,7 @@ doh_receive_request_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 	}
 
 	if (atomic_load(&use_PROXY)) {
-		assert_true(isc_nm_is_proxy_handle(handle));
+		assert_true(isc_nm_stream_is_proxy_handle(handle));
 		proxy_verify_unspec_endpoint(handle);
 	}
 
@@ -453,8 +455,8 @@ doh_receive_request_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 		if (magic == send_magic) {
 			if (!noanswer) {
-				isc_nm_send(handle, region, doh_reply_sent_cb,
-					    NULL);
+				isc_nm_stream_send(handle, region,
+						   doh_reply_sent_cb, NULL);
 			}
 			return;
 		} else if (magic == stop_magic) {
@@ -469,7 +471,7 @@ doh_receive_request_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 
 ISC_LOOP_TEST_IMPL(mock_doh_uv_tcp_bind) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_stream_socket_t *listen_sock = NULL;
 
 	WILL_RETURN(uv_tcp_bind, UV_EADDRINUSE);
 
@@ -488,17 +490,17 @@ ISC_LOOP_TEST_IMPL(mock_doh_uv_tcp_bind) {
 
 static void
 listen_sock_close(void *arg) {
-	isc_nmsocket_t *listen_sock = arg;
+	isc_nm_stream_socket_t *listen_sock = arg;
 
-	isc_nm_stoplistening(listen_sock);
-	isc_nmsocket_close(&listen_sock);
+	isc_nm_stream_stoplistening(listen_sock);
+	isc_nm_stream_socket_close(&listen_sock);
 	assert_null(listen_sock);
 }
 
 static void
 doh_noop(void *arg ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_stream_socket_t *listen_sock = NULL;
 	char req_url[256];
 
 	result = isc_nm_http_endpoints_add(endpoints, ISC_NM_HTTP_DEFAULT_PATH,
@@ -539,7 +541,7 @@ ISC_LOOP_TEST_IMPL(doh_noop_GET) {
 static void
 doh_noresponse(void *arg ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_stream_socket_t *listen_sock = NULL;
 	char req_url[256];
 
 	result = isc_nm_http_endpoints_add(endpoints, ISC_NM_HTTP_DEFAULT_PATH,
@@ -573,7 +575,7 @@ ISC_LOOP_TEST_IMPL(doh_noresponse_GET) {
 }
 
 static void
-timeout_query_sent_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+timeout_query_sent_cb(isc_nm_stream_handle_t *handle, isc_result_t eresult,
 		      void *cbarg) {
 	UNUSED(eresult);
 	UNUSED(cbarg);
@@ -584,11 +586,11 @@ timeout_query_sent_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 		atomic_fetch_add(&csends, 1);
 	}
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_stream_handle_detach(&handle);
 }
 
 static void
-timeout_retry_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+timeout_retry_cb(isc_nm_stream_handle_t *handle, isc_result_t eresult,
 		 isc_region_t *region ISC_ATTR_UNUSED,
 		 void *arg ISC_ATTR_UNUSED) {
 	assert_non_null(handle);
@@ -596,18 +598,19 @@ timeout_retry_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 	atomic_fetch_add(&ctimeouts, 1);
 
 	if (eresult == ISC_R_TIMEDOUT && atomic_load(&ctimeouts) < 5) {
-		isc_nmhandle_settimeout(handle, T_SOFT);
+		isc_nm_stream_handle_settimeout(handle, T_SOFT);
 		return;
 	}
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_stream_handle_detach(&handle);
 	isc_loopmgr_shutdown();
 }
 
 static void
-timeout_request_cb(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
-	isc_nmhandle_t *sendhandle = NULL;
-	isc_nmhandle_t *readhandle = NULL;
+timeout_request_cb(isc_nm_stream_handle_t *handle, isc_result_t result,
+		   void *arg) {
+	isc_nm_stream_handle_t *sendhandle = NULL;
+	isc_nm_stream_handle_t *readhandle = NULL;
 
 	REQUIRE(VALID_NMHANDLE(handle));
 
@@ -615,20 +618,20 @@ timeout_request_cb(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
 		return;
 	}
 
-	isc_nmhandle_attach(handle, &sendhandle);
-	isc_nm_send(handle,
-		    &(isc_region_t){ .base = (uint8_t *)send_msg.base,
-				     .length = send_msg.len },
-		    timeout_query_sent_cb, arg);
+	isc_nm_stream_handle_attach(handle, &sendhandle);
+	isc_nm_stream_send(handle,
+			   &(isc_region_t){ .base = (uint8_t *)send_msg.base,
+					    .length = send_msg.len },
+			   timeout_query_sent_cb, arg);
 
-	isc_nmhandle_attach(handle, &readhandle);
-	isc_nmhandle_settimeout(handle, T_SOFT);
-	isc_nm_read(handle, timeout_retry_cb, NULL);
+	isc_nm_stream_handle_attach(handle, &readhandle);
+	isc_nm_stream_handle_settimeout(handle, T_SOFT);
+	isc_nm_stream_read(handle, timeout_retry_cb, NULL);
 }
 
 static void
 doh_timeout_recovery(void *arg ISC_ATTR_UNUSED) {
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_stream_socket_t *listen_sock = NULL;
 	isc_result_t result = ISC_R_SUCCESS;
 	isc_tlsctx_t *ctx = atomic_load(&use_TLS) ? server_tlsctx : NULL;
 	char req_url[256];
@@ -680,7 +683,7 @@ static void
 doh_connect_thread(void *arg);
 
 static void
-doh_receive_send_reply_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+doh_receive_send_reply_cb(isc_nm_stream_handle_t *handle, isc_result_t eresult,
 			  isc_region_t *region, void *cbarg ISC_ATTR_UNUSED) {
 	if (eresult != ISC_R_SUCCESS) {
 		return;
@@ -745,7 +748,7 @@ doh_connect_thread(void *arg ISC_ATTR_UNUSED) {
 static void
 doh_recv_one(void *arg ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_stream_socket_t *listen_sock = NULL;
 	char req_url[256];
 	isc_quota_t *quotap = init_listener_quota(workers);
 
@@ -840,8 +843,8 @@ ISC_LOOP_TEST_IMPL(doh_recv_one_GET_TLS_quota) {
 }
 
 static void
-doh_connect_send_two_requests_cb(isc_nmhandle_t *handle, isc_result_t result,
-				 void *arg) {
+doh_connect_send_two_requests_cb(isc_nm_stream_handle_t *handle,
+				 isc_result_t result, void *arg) {
 	REQUIRE(VALID_NMHANDLE(handle));
 	if (result != ISC_R_SUCCESS) {
 		return;
@@ -869,7 +872,7 @@ doh_connect_send_two_requests_cb(isc_nmhandle_t *handle, isc_result_t result,
 static void
 doh_recv_two(void *arg ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_stream_socket_t *listen_sock = NULL;
 	char req_url[256];
 	isc_tlsctx_t *ctx = NULL;
 	isc_quota_t *quotap = init_listener_quota(workers);
@@ -970,7 +973,7 @@ ISC_LOOP_TEST_IMPL(doh_recv_two_GET_TLS_quota) {
 static void
 doh_recv_send(void *arg ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_stream_socket_t *listen_sock = NULL;
 	size_t nthreads = isc_loopmgr_nloops();
 	isc_quota_t *quotap = init_listener_quota(workers);
 
@@ -1080,7 +1083,7 @@ doh_bad_connect_uri_teardown(void **state) {
 /* See: GL #2858, !5319 */
 ISC_LOOP_TEST_IMPL(doh_bad_connect_uri) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_stream_socket_t *listen_sock = NULL;
 	char req_url[256];
 	isc_quota_t *quotap = init_listener_quota(workers);
 

@@ -884,8 +884,8 @@ run_hookasync_test(const ns__query_hookasync_test_params_t *test) {
 	    test->do_cancel)
 	{
 		expect_servfail = true;
-		isc_nmhandle_attach(qctx->client->inner.handle,
-				    &qctx->client->inner.reqhandle);
+		isc_nm_handle_attach(qctx->client->inner.handle,
+				     &qctx->client->inner.reqhandle);
 	}
 
 	/*
@@ -1342,8 +1342,8 @@ run_hookasync_e2e_test(const ns__query_hookasync_e2e_test_params_t *test) {
 	 * We expect to have a response sent all cases, so we need to
 	 * setup reqhandle (which will be detached on the send).
 	 */
-	isc_nmhandle_attach(qctx->client->inner.handle,
-			    &qctx->client->inner.reqhandle);
+	isc_nm_handle_attach(qctx->client->inner.handle,
+			     &qctx->client->inner.reqhandle);
 
 	/* Handle the query.  hook-based async event will be triggered. */
 	qctx->client->inner.state = NS_CLIENTSTATE_WORKING;
@@ -1588,8 +1588,8 @@ ns__query_test_run_hookchain_test(const ns__query_hook_test_params_t *test) {
 	 * Handling the response
 	 */
 	qctx->client->inner.sendcb = send_noop;
-	isc_nmhandle_attach(qctx->client->inner.handle,
-			    &qctx->client->inner.reqhandle);
+	isc_nm_handle_attach(qctx->client->inner.handle,
+			     &qctx->client->inner.reqhandle);
 
 	/*
 	 * Run the query

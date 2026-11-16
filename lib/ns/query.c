@@ -654,7 +654,7 @@ query_send(ns_client_t *client) {
 		log_response(client, client->message->rcode);
 	}
 
-	isc_nmhandle_detach(&client->inner.reqhandle);
+	isc_nm_handle_detach(&client->inner.reqhandle);
 }
 
 static void
@@ -690,7 +690,7 @@ query_error(ns_client_t *client, isc_result_t result, int line) {
 		log_response(client, rcode);
 	}
 
-	isc_nmhandle_detach(&client->inner.reqhandle);
+	isc_nm_handle_detach(&client->inner.reqhandle);
 }
 
 static void
@@ -703,7 +703,7 @@ query_next(ns_client_t *client, isc_result_t result) {
 		inc_stats(client, ns_statscounter_failure);
 	}
 	ns_client_drop(client, result);
-	isc_nmhandle_detach(&client->inner.reqhandle);
+	isc_nm_handle_detach(&client->inner.reqhandle);
 }
 
 static void
@@ -2515,7 +2515,7 @@ static void
 cleanup_after_fetch(dns_fetchresponse_t *resp, const char *ctracestr,
 		    ns_query_rectype_t recursion_type) {
 	ns_client_t *client = resp->arg;
-	isc_nmhandle_t **handlep = NULL;
+	isc_nm_handle_t **handlep = NULL;
 	dns_fetch_t **fetchp = NULL;
 	isc_result_t result;
 
@@ -2541,7 +2541,7 @@ cleanup_after_fetch(dns_fetchresponse_t *resp, const char *ctracestr,
 
 	recursionquotatype_detach(client);
 	free_fresp(client, &resp);
-	isc_nmhandle_detach(handlep);
+	isc_nm_handle_detach(handlep);
 }
 
 static void
@@ -2574,7 +2574,7 @@ fetch_and_forget(ns_client_t *client, dns_name_t *qname, dns_rdatatype_t qtype,
 	isc_sockaddr_t *peeraddr;
 	unsigned int options;
 	isc_job_cb cb;
-	isc_nmhandle_t **handlep;
+	isc_nm_handle_t **handlep;
 	dns_fetch_t **fetchp;
 	isc_result_t result;
 
@@ -2611,7 +2611,7 @@ fetch_and_forget(ns_client_t *client, dns_name_t *qname, dns_rdatatype_t qtype,
 	handlep = &client->query.recursions[recursion_type].handle;
 	fetchp = &client->query.recursions[recursion_type].fetch;
 
-	isc_nmhandle_attach(client->inner.handle, handlep);
+	isc_nm_handle_attach(client->inner.handle, handlep);
 	maybe_init_fetch_counter(client);
 	result = dns_resolver_createfetch(
 		client->inner.view->resolver, qname, qtype, NULL, NULL, NULL,
@@ -2620,7 +2620,7 @@ fetch_and_forget(ns_client_t *client, dns_name_t *qname, dns_rdatatype_t qtype,
 		tmprdataset, NULL, fetchp);
 	if (result != ISC_R_SUCCESS) {
 		ns_client_putrdataset(client, &tmprdataset);
-		isc_nmhandle_detach(handlep);
+		isc_nm_handle_detach(handlep);
 		recursionquotatype_detach(client);
 	}
 }
@@ -5373,12 +5373,12 @@ ns__query_start(query_ctx_t *qctx) {
 							? (uintptr_t)qctx->db
 							: NS_QUERY_AUTHDB_NONE;
 
-		isc_nmhandle_t *handle = qctx->client->inner.handle;
+		isc_nm_handle_t *handle = qctx->client->inner.handle;
 
 		/* Track protocol stats per zone */
 		switch (isc_nm_socket_type(handle)) {
 		case isc_nm_httpsocket:
-			switch (isc_nmhandle_proxy_type(handle)) {
+			switch (isc_nm_handle_proxy_type(handle)) {
 			case ISC_NM_PROXY_ENCRYPTED:
 				/* Encrypted PROXYv2 cannot carry plain DoH */
 				INSIST(isc_nm_has_encryption(handle));
@@ -5407,7 +5407,7 @@ ns__query_start(query_ctx_t *qctx) {
 			}
 			break;
 		case isc_nm_streamdnssocket:
-			switch (isc_nmhandle_proxy_type(handle)) {
+			switch (isc_nm_handle_proxy_type(handle)) {
 			case ISC_NM_PROXY_ENCRYPTED:
 				inc_stats(qctx->client,
 					  ns_statscounter_encryptedproxydot);
@@ -5480,7 +5480,7 @@ static void
 async_restart(void *arg) {
 	query_ctx_t *qctx = arg;
 	ns_client_t *client = qctx->client;
-	isc_nmhandle_t *handle = client->inner.restarthandle;
+	isc_nm_handle_t *handle = client->inner.restarthandle;
 
 	client->inner.restarthandle = NULL;
 
@@ -5490,7 +5490,7 @@ async_restart(void *arg) {
 	qctx_freedata(qctx);
 	qctx_deinit(qctx);
 	qctx_destroy(&qctx);
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
 }
 
 /*
@@ -5880,7 +5880,7 @@ fetch_callback(void *arg) {
 	 */
 	release_recursionquota(client);
 
-	isc_nmhandle_detach(&HANDLE_RECTYPE_NORMAL(client));
+	isc_nm_handle_detach(&HANDLE_RECTYPE_NORMAL(client));
 
 	client->query.recursing = false;
 	client->inner.state = NS_CLIENTSTATE_WORKING;
@@ -6032,8 +6032,8 @@ ns_query_recurse(ns_client_t *client, dns_rdatatype_t qtype, dns_name_t *qname,
 		peeraddr = &client->inner.peeraddr;
 	}
 
-	isc_nmhandle_attach(client->inner.handle,
-			    &HANDLE_RECTYPE_NORMAL(client));
+	isc_nm_handle_attach(client->inner.handle,
+			     &HANDLE_RECTYPE_NORMAL(client));
 	maybe_init_fetch_counter(client);
 	result = dns_resolver_createfetch(
 		client->inner.view->resolver, qname, qtype, NULL, NULL, NULL,
@@ -6049,7 +6049,7 @@ ns_query_recurse(ns_client_t *client, dns_rdatatype_t qtype, dns_name_t *qname,
 			ns_client_putrdataset(client, &sigrdataset);
 		}
 
-		isc_nmhandle_detach(&HANDLE_RECTYPE_NORMAL(client));
+		isc_nm_handle_detach(&HANDLE_RECTYPE_NORMAL(client));
 	}
 
 	/*
@@ -6294,7 +6294,7 @@ query_hookresume(void *arg) {
 	 * below, since that may trigger another recursion or asynchronous hook
 	 * event.
 	 */
-	isc_nmhandle_detach(&HANDLE_RECTYPE_HOOK(client));
+	isc_nm_handle_detach(&HANDLE_RECTYPE_HOOK(client));
 
 	client->inner.state = NS_CLIENTSTATE_WORKING;
 
@@ -6422,7 +6422,8 @@ ns_query_hookasync(query_ctx_t *qctx, ns_query_starthookasync_t runasync,
 	 * only if 'runasync' succeeds. It should be safe since we're either in
 	 * the client task or pausing it.
 	 */
-	isc_nmhandle_attach(client->inner.handle, &HANDLE_RECTYPE_HOOK(client));
+	isc_nm_handle_attach(client->inner.handle,
+			     &HANDLE_RECTYPE_HOOK(client));
 	return ISC_R_SUCCESS;
 
 cleanup_and_detach_from_quota:
@@ -10941,8 +10942,9 @@ ns_query_done(query_ctx_t *qctx) {
 			query_ctx_t *saved_qctx = NULL;
 			qctx->client->query.restarts++;
 			qctx_save(qctx, &saved_qctx);
-			isc_nmhandle_attach(qctx->client->inner.handle,
-					    &qctx->client->inner.restarthandle);
+			isc_nm_handle_attach(
+				qctx->client->inner.handle,
+				&qctx->client->inner.restarthandle);
 			isc_async_run(qctx->client->manager->loop,
 				      async_restart, saved_qctx);
 			return DNS_R_CONTINUE;
@@ -11191,7 +11193,7 @@ log_queryerror(ns_client_t *client, isc_result_t result, int line, int level) {
 }
 
 void
-ns_query_start(ns_client_t *client, isc_nmhandle_t *handle) {
+ns_query_start(ns_client_t *client, isc_nm_handle_t *handle) {
 	isc_result_t result;
 	dns_message_t *message;
 	dns_rdataset_t *rdataset;
@@ -11204,7 +11206,7 @@ ns_query_start(ns_client_t *client, isc_nmhandle_t *handle) {
 	/*
 	 * Attach to the request handle
 	 */
-	isc_nmhandle_attach(handle, &client->inner.reqhandle);
+	isc_nm_handle_attach(handle, &client->inner.reqhandle);
 
 	message = client->message;
 	saved_extflags = client->inner.extflags;

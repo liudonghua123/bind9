@@ -2050,7 +2050,7 @@ cleanup:
 }
 
 static isc_result_t
-accept_cb(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
+accept_cb(isc_nm_stream_handle_t *handle, isc_result_t result, void *arg) {
 	UNUSED(handle);
 	UNUSED(arg);
 
@@ -2059,8 +2059,8 @@ accept_cb(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
 
 static void
 sendquery(void *arg) {
-	isc_nmsocket_t *sock = (isc_nmsocket_t *)arg;
-	isc_sockaddr_t peer = isc_nmsocket_getaddr(sock);
+	isc_nm_stream_socket_t *sock = (isc_nm_stream_socket_t *)arg;
+	isc_sockaddr_t peer = isc_nm_stream_socket_getaddr(sock);
 	isc_result_t result;
 	dns_message_t *message = NULL;
 	dns_name_t *query_name = NULL;
@@ -2199,9 +2199,10 @@ run_server(void *arg) {
 
 	ns_interface_create(interfacemgr, &addr, NULL, &ifp);
 
-	CHECK(isc_nm_listenstreamdns(
-		ISC_NM_LISTEN_ONE, &addr, ns_client_request, ifp, accept_cb,
-		ifp, 10, NULL, NULL, ISC_NM_PROXY_NONE, &ifp->tcplistensocket));
+	CHECK(isc_nm_listenstreamdns(ISC_NM_LISTEN_ONE, &addr,
+				     ns_client_stream_request, ifp, accept_cb,
+				     ifp, 10, NULL, NULL, ISC_NM_PROXY_NONE,
+				     &ifp->tcplistensocket));
 	ifp->flags |= NS_INTERFACEFLAG_LISTENING;
 	isc_async_current(sendquery, ifp->tcplistensocket);
 

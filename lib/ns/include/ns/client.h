@@ -204,15 +204,15 @@ struct ns_client {
 							     zoneversion */
 			};
 		};
-		dns_view_t     *view;
-		dns_dispatch_t *dispatch;
-		isc_nmhandle_t *handle;	       /* Permanent pointer to handle */
-		isc_nmhandle_t *sendhandle;    /* Waiting for send callback */
-		isc_nmhandle_t *reqhandle;     /* Waiting for request callback
-						  (query, update, notify) */
-		isc_nmhandle_t *updatehandle;  /* Waiting for update callback */
-		isc_nmhandle_t *restarthandle; /* Waiting for restart callback
-						*/
+		dns_view_t	*view;
+		dns_dispatch_t	*dispatch;
+		isc_nm_handle_t *handle;       /* Permanent pointer to handle */
+		isc_nm_handle_t *sendhandle;   /* Waiting for send callback */
+		isc_nm_handle_t *reqhandle;    /* Waiting for request callback
+						 (query, update, notify) */
+		isc_nm_handle_t *updatehandle; /* Waiting for update callback */
+		isc_nm_handle_t *restarthandle; /* Waiting for restart callback
+						 */
 		unsigned char *tcpbuf;
 		size_t	       tcpbuf_size;
 		uint16_t       udpsize;
@@ -483,7 +483,7 @@ ns_client_addopt(ns_client_t *client, dns_message_t *message);
  */
 
 void
-ns_client_request(isc_nmhandle_t *handle, isc_result_t eresult,
+ns_client_request(isc_nm_handle_t *handle, isc_result_t eresult,
 		  isc_region_t *region, void *arg);
 
 /*%<
@@ -492,7 +492,8 @@ ns_client_request(isc_nmhandle_t *handle, isc_result_t eresult,
  */
 
 isc_result_t
-ns__client_tcpconn(isc_nmhandle_t *handle, isc_result_t result, void *arg);
+ns__client_tcpconn(isc_nm_stream_handle_t *handle, isc_result_t result,
+		   void *arg);
 
 /*%<
  * Called every time a TCP connection is establish.  This is used for
@@ -603,3 +604,12 @@ ns__client_put_cb(void *client0);
  * Free all resources allocated to this client object, so that
  * it can be freed.
  */
+
+void
+ns_client_stream_request(isc_nm_stream_handle_t *handle, isc_result_t result,
+			 isc_region_t *region, void *arg);
+
+void
+ns_client_datagram_request(isc_nm_datagram_handle_t *handle,
+			   isc_result_t result, isc_region_t *region,
+			   void *arg);

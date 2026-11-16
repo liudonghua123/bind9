@@ -303,7 +303,7 @@ ns_client_drop(ns_client_t *client, isc_result_t result) {
 }
 
 static void
-client_senddone(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
+client_senddone(isc_nm_handle_t *handle, isc_result_t result, void *cbarg) {
 	ns_client_t *client = cbarg;
 
 	REQUIRE(client->inner.sendhandle == handle);
@@ -343,7 +343,19 @@ client_senddone(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 		isc_nm_bad_request(handle);
 	}
 
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&handle);
+}
+
+static void
+client_stream_senddone(isc_nm_stream_handle_t *handle, isc_result_t result,
+		       void *arg) {
+	client_senddone(isc_nm_handle_from_stream(handle), result, arg);
+}
+
+static void
+client_datagram_senddone(isc_nm_datagram_handle_t *handle, isc_result_t result,
+			 void *arg) {
+	client_senddone(isc_nm_handle_from_datagram(handle), result, arg);
 }
 
 static void
@@ -460,7 +472,7 @@ client_sendpkg(ns_client_t *client, isc_buffer_t *buffer) {
 	} else {
 		isc_buffer_usedregion(buffer, &r);
 	}
-	isc_nmhandle_attach(client->inner.handle, &client->inner.sendhandle);
+	isc_nm_handle_attach(client->inner.handle, &client->inner.sendhandle);
 
 	if (isc_nm_is_http_handle(client->inner.handle)) {
 		result = dns_message_response_minttl(client->message, &min_ttl);
@@ -468,7 +480,15 @@ client_sendpkg(ns_client_t *client, isc_buffer_t *buffer) {
 			isc_nm_set_maxage(client->inner.handle, min_ttl);
 		}
 	}
-	isc_nm_send(client->inner.handle, &r, client_senddone, client);
+	if (isc_nm_handle_is_stream(client->inner.handle)) {
+		isc_nm_stream_send(
+			isc_nm_handle_as_stream(client->inner.handle), &r,
+			client_stream_senddone, client);
+	} else {
+		isc_nm_datagram_send(
+			isc_nm_handle_as_datagram(client->inner.handle), &r,
+			client_datagram_senddone, client);
+	}
 }
 
 void
@@ -1581,8 +1601,8 @@ process_opt(ns_client_t *client, dns_rdataset_t *opt) {
 						ns_statscounter_keepaliveopt);
 				}
 				client->inner.usekeepalive = true;
-				isc_nmhandle_keepalive(client->inner.handle,
-						       true);
+				isc_nm_handle_keepalive(client->inner.handle,
+							true);
 				isc_buffer_forward(&optbuf, optlen);
 				break;
 			case DNS_OPT_PAD:
@@ -1654,7 +1674,7 @@ ns_client_async_reset(ns_client_t *client) {
 	if (client->inner.async) {
 		client->inner.async = false;
 		if (client->inner.handle != NULL) {
-			isc_nmhandle_unref(client->inner.handle);
+			isc_nm_handle_unref(client->inner.handle);
 		}
 	}
 }
@@ -1747,7 +1767,7 @@ ns_client_setup_view(ns_client_t *client, isc_netaddr_t *netaddr) {
 	client->inner.sigresult = client->inner.viewmatchresult = ISC_R_UNSET;
 
 	if (client->inner.async) {
-		isc_nmhandle_ref(client->inner.handle);
+		isc_nm_handle_ref(client->inner.handle);
 	}
 
 	result = client->manager->sctx->matchingview(
@@ -1781,7 +1801,7 @@ ns_client_setup_view(ns_client_t *client, isc_netaddr_t *netaddr) {
  * or tcpmsg (TCP case).
  */
 void
-ns_client_request(isc_nmhandle_t *handle, isc_result_t eresult,
+ns_client_request(isc_nm_handle_t *handle, isc_result_t eresult,
 		  isc_region_t *region, void *arg) {
 	ns_client_t *client = NULL;
 	isc_result_t result;
@@ -1798,7 +1818,7 @@ ns_client_request(isc_nmhandle_t *handle, isc_result_t eresult,
 		return;
 	}
 
-	client = isc_nmhandle_getdata(handle);
+	client = isc_nm_handle_getdata(handle);
 	if (client == NULL) {
 		ns_interface_t *ifp = (ns_interface_t *)arg;
 		ns_clientmgr_t *clientmgr =
@@ -1821,12 +1841,12 @@ ns_client_request(isc_nmhandle_t *handle, isc_result_t eresult,
 	client->inner.state = NS_CLIENTSTATE_READY;
 
 	if (client->inner.handle == NULL) {
-		isc_nmhandle_setdata(handle, client, ns__client_reset_cb,
-				     ns__client_put_cb);
+		isc_nm_handle_setdata(handle, client, ns__client_reset_cb,
+				      ns__client_put_cb);
 		client->inner.handle = handle;
 	}
 
-	if (isc_nmhandle_is_stream(handle)) {
+	if (isc_nm_handle_is_stream(handle)) {
 		client->inner.tcp = true;
 	}
 
@@ -1838,7 +1858,7 @@ ns_client_request(isc_nmhandle_t *handle, isc_result_t eresult,
 	isc_buffer_add(&client->inner.tbuffer, region->length);
 	client->inner.buffer = &client->inner.tbuffer;
 
-	client->inner.peeraddr = isc_nmhandle_peeraddr(handle);
+	client->inner.peeraddr = isc_nm_handle_peeraddr(handle);
 	client->inner.peeraddr_valid = true;
 
 	reqsize = isc_buffer_usedlength(client->inner.buffer);
@@ -2112,7 +2132,7 @@ ns_client_request(isc_nmhandle_t *handle, isc_result_t eresult,
 		return;
 	}
 
-	client->inner.destsockaddr = isc_nmhandle_localaddr(handle);
+	client->inner.destsockaddr = isc_nm_handle_localaddr(handle);
 	isc_netaddr_fromsockaddr(&client->inner.destaddr,
 				 &client->inner.destsockaddr);
 
@@ -2244,9 +2264,9 @@ ns_client_request_continue(void *arg) {
 		isc_sockaddr_t real_local, real_peer;
 		int log_level = ISC_LOG_DEBUG(10);
 
-		real_peer = isc_nmhandle_real_peeraddr(client->inner.handle);
+		real_peer = isc_nm_handle_real_peeraddr(client->inner.handle);
 		isc_netaddr_fromsockaddr(&real_peer_addr, &real_peer);
-		real_local = isc_nmhandle_real_localaddr(client->inner.handle);
+		real_local = isc_nm_handle_real_localaddr(client->inner.handle);
 		isc_netaddr_fromsockaddr(&real_local_addr, &real_local);
 
 		/* do not allow by default */
@@ -2517,7 +2537,8 @@ cleanup:
 }
 
 isc_result_t
-ns__client_tcpconn(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
+ns__client_tcpconn(isc_nm_stream_handle_t *handle, isc_result_t result,
+		   void *arg) {
 	ns_interface_t *ifp = (ns_interface_t *)arg;
 	dns_aclenv_t *env = ns_interfacemgr_getaclenv(ifp->mgr);
 	ns_server_t *sctx = ns_interfacemgr_getserver(ifp->mgr);
@@ -2531,7 +2552,7 @@ ns__client_tcpconn(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
 	}
 
 	if (handle != NULL) {
-		peeraddr = isc_nmhandle_peeraddr(handle);
+		peeraddr = isc_nm_stream_handle_peeraddr(handle);
 		isc_netaddr_fromsockaddr(&netaddr, &peeraddr);
 
 		if (sctx->blackholeacl != NULL &&
@@ -2717,7 +2738,7 @@ ns_client_checkaclsilent(ns_client_t *client, isc_netaddr_t *netaddr,
 		netaddr = &tmpnetaddr;
 	}
 
-	local = isc_nmhandle_localaddr(client->inner.handle);
+	local = isc_nm_handle_localaddr(client->inner.handle);
 	result = dns_acl_match_port_transport(
 		netaddr, isc_sockaddr_getport(&local),
 		isc_nm_socket_type(client->inner.handle),
@@ -3185,4 +3206,19 @@ ns_client_findversion(ns_client_t *client, dns_db_t *db) {
 	dbversion->queryok = false;
 	ISC_LIST_APPEND(client->query.activeversions, dbversion, link);
 	return dbversion;
+}
+
+void
+ns_client_stream_request(isc_nm_stream_handle_t *handle, isc_result_t result,
+			 isc_region_t *region, void *arg) {
+	ns_client_request(isc_nm_handle_from_stream(handle), result, region,
+			  arg);
+}
+
+void
+ns_client_datagram_request(isc_nm_datagram_handle_t *handle,
+			   isc_result_t result, isc_region_t *region,
+			   void *arg) {
+	ns_client_request(isc_nm_handle_from_datagram(handle), result, region,
+			  arg);
 }

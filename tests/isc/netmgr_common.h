@@ -123,7 +123,7 @@ extern isc_refcount_t active_creads;
 extern isc_refcount_t active_ssends;
 extern isc_refcount_t active_sreads;
 
-extern isc_nmsocket_t *listen_sock;
+extern isc_nm_stream_socket_t *listen_sock;
 extern isc_nm_udplistener_t *udp_listen_sock;
 extern isc_nm_proxyudplistener_t *proxyudp_listen_sock;
 
@@ -241,43 +241,43 @@ int
 teardown_netmgr_test(void **state ISC_ATTR_UNUSED);
 
 void
-noop_recv_cb(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
-	     void *cbarg);
+noop_recv_cb(isc_nm_handle_t *handle, isc_result_t eresult,
+	     isc_region_t *region, void *cbarg);
 
 isc_result_t
-noop_accept_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED, isc_result_t result,
+noop_accept_cb(isc_nm_handle_t *handle ISC_ATTR_UNUSED, isc_result_t result,
 	       void *cbarg ISC_ATTR_UNUSED);
 
 void
-connect_send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg);
+connect_send_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg);
 
 void
-connect_send(isc_nmhandle_t *handle);
+connect_send(isc_nm_handle_t *handle);
 
 void
-connect_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+connect_read_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 		isc_region_t *region, void *cbarg);
 
 void
-connect_connect_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg);
+connect_connect_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg);
 void
-connect_success_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg);
+connect_success_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg);
 
 void
-listen_send_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg);
+listen_send_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg);
 
 void
-listen_read_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+listen_read_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 	       isc_region_t *region, void *cbarg);
 
 isc_result_t
-listen_accept_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg);
+listen_accept_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg);
 
 isc_result_t
-stream_accept_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg);
+stream_accept_cb(isc_nm_handle_t *handle, isc_result_t eresult, void *cbarg);
 
 void
-timeout_retry_cb(isc_nmhandle_t *handle, isc_result_t eresult,
+timeout_retry_cb(isc_nm_handle_t *handle, isc_result_t eresult,
 		 isc_region_t *region, void *cbarg);
 
 isc_quota_t *
@@ -287,11 +287,11 @@ stream_connect_function
 get_stream_connect_function(void);
 
 isc_result_t
-stream_listen(isc_nm_accept_cb_t accept_cb, void *accept_cbarg, int backlog,
-	      isc_quota_t *quota, isc_nmsocket_t **sockp);
+stream_listen(isc_nm_stream_accept_cb_t accept_cb, void *accept_cbarg,
+	      int backlog, isc_quota_t *quota, isc_nm_stream_socket_t **sockp);
 
 void
-stream_connect(isc_nm_cb_t cb, void *cbarg, unsigned int timeout);
+stream_connect(isc_nm_stream_cb_t cb, void *cbarg, unsigned int timeout);
 
 void
 set_proxyheader_info(isc_nm_proxyheader_info_t *pi);
@@ -303,7 +303,7 @@ isc_nm_proxy_type_t
 get_proxy_type(void);
 
 void
-proxy_verify_endpoints(isc_nmhandle_t *handle);
+proxy_verify_endpoints(isc_nm_handle_t *handle);
 
 int
 stream_noop_setup(void **state ISC_ATTR_UNUSED);

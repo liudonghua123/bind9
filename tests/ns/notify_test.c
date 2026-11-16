@@ -64,7 +64,7 @@ check_response(isc_buffer_t *buf) {
 ISC_LOOP_TEST_IMPL(notify_start) {
 	isc_result_t result;
 	ns_client_t *client = NULL;
-	isc_nmhandle_t *handle = NULL;
+	isc_nm_handle_t *handle = NULL;
 	dns_message_t *nmsg = NULL;
 	unsigned char ndata[4096];
 	isc_buffer_t nbuf;
@@ -115,8 +115,8 @@ ISC_LOOP_TEST_IMPL(notify_start) {
 	ns_test_cleanup_zone();
 
 	handle = client->inner.handle;
-	isc_nmhandle_detach(&client->inner.handle);
-	isc_nmhandle_detach(&handle);
+	isc_nm_handle_detach(&client->inner.handle);
+	isc_nm_handle_detach(&handle);
 
 	isc_loop_teardown(isc_loop_main(), shutdown_interfacemgr, NULL);
 	isc_loopmgr_shutdown();
