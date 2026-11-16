@@ -108,13 +108,13 @@ addipdeleg(unsigned int af, const char *addrstr, dns_delegset_t *delegset,
 
 static void
 writedb(dns_delegdb_t *db, const char *zonecutstr, dns_ttl_t expire,
-	dns_delegset_t **delegsetp, bool expectsuccess) {
+	dns_delegset_t **delegsetp, bool pending, bool expectsuccess) {
 	dns_fixedname_t fzonecut;
 	dns_name_t *zonecut = dns_fixedname_initname(&fzonecut);
 	isc_result_t result;
 
 	dns_name_fromstring(zonecut, zonecutstr, NULL, 0, NULL);
-	result = dns_delegset_insert(db, zonecut, expire, *delegsetp);
+	result = dns_delegset_insert(db, zonecut, expire, *delegsetp, pending);
 
 	dns_delegset_detach(delegsetp);
 	assert_null(*delegsetp);
@@ -204,7 +204,7 @@ basictests(ISC_ATTR_UNUSED void *arg) {
 	assert_non_null(deleg);
 	addnamedeleg("ns.example.", delegset, deleg);
 	deleg = NULL;
-	writedb(db, "foo.", 30, &delegset, true);
+	writedb(db, "foo.", 30, &delegset, false, true);
 
 	result = lookupdb(db, "baz.bar.gee.", 0, 0, "", &delegset);
 	assert_int_equal(result, ISC_R_NOTFOUND);
@@ -240,7 +240,7 @@ basictests(ISC_ATTR_UNUSED void *arg) {
 	addnamedeleg("delegns2.gee.", delegset, deleg);
 	deleg = NULL;
 
-	writedb(db, "bar.foo.", 25, &delegset, true);
+	writedb(db, "bar.foo.", 25, &delegset, false, true);
 
 	result = lookupdb(db, "baz.bar.gee.", 0, 0, "", &delegset);
 	assert_int_equal(result, ISC_R_NOTFOUND);
@@ -262,7 +262,7 @@ basictests(ISC_ATTR_UNUSED void *arg) {
 	addipdeleg(AF_INET6, "1111::2222", delegset, deleg);
 	deleg = NULL;
 
-	writedb(db, "bar.stuff.", 10, &delegset, true);
+	writedb(db, "bar.stuff.", 10, &delegset, false, true);
 	deleg = NULL;
 
 	result = lookupdb(db, "baz.bar.stuff.", now + 10, 0, "", &delegset);
@@ -293,7 +293,7 @@ basictests(ISC_ATTR_UNUSED void *arg) {
 	addipdeleg(AF_INET6, "1111::3333", delegset, deleg);
 	deleg = NULL;
 
-	writedb(db, "bar.stuff.", 2, &delegset, true);
+	writedb(db, "bar.stuff.", 2, &delegset, false, true);
 
 	/*
 	 * Attempt to override bar.stuff. even though the existing delegation is
@@ -310,7 +310,7 @@ basictests(ISC_ATTR_UNUSED void *arg) {
 	addipdeleg(AF_INET6, "acdc::acdc", delegset, deleg);
 	deleg = NULL;
 
-	writedb(db, "bar.stuff.", 2, &delegset, false);
+	writedb(db, "bar.stuff.", 2, &delegset, false, false);
 	deleg = NULL;
 
 	result = lookupdb(db, "stuff.", 0, 0, "", &delegset);
@@ -393,7 +393,7 @@ ttltests(ISC_ATTR_UNUSED void *arg) {
 	addipdeleg(AF_INET6, "1111::2222", delegset, deleg);
 	deleg = NULL;
 
-	writedb(db, "bar.stuff.", 0, &delegset, true);
+	writedb(db, "bar.stuff.", 0, &delegset, false, true);
 	deleg = NULL;
 
 	/*
@@ -420,7 +420,7 @@ ttltests(ISC_ATTR_UNUSED void *arg) {
 	addipdeleg(AF_INET6, "3333::2222", delegset, deleg);
 	deleg = NULL;
 
-	writedb(db, "gee.bar.stuff.", 2, &delegset, true);
+	writedb(db, "gee.bar.stuff.", 2, &delegset, false, true);
 	deleg = NULL;
 
 	result = lookupdb(db, "gee.bar.stuff.", now + 59, 0, "gee.bar.stuff.",
@@ -443,7 +443,7 @@ ttltests(ISC_ATTR_UNUSED void *arg) {
 	addipdeleg(AF_INET6, "4444::2222", delegset, deleg);
 	deleg = NULL;
 
-	writedb(db, "gee.", 200, &delegset, true);
+	writedb(db, "gee.", 200, &delegset, false, true);
 	deleg = NULL;
 
 	result = lookupdb(db, "gee.", now + 159, 0, "gee.", &delegset);
@@ -497,7 +497,8 @@ noexacttests(ISC_ATTR_UNUSED void *arg) {
 		dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_NS_GLUES,
 					&deleg);
 		addipdeleg(AF_INET6, "1111::1111", delegset, deleg);
-		writedb(db, zonecuts[i].name, zonecuts[i].ttl, &delegset, true);
+		writedb(db, zonecuts[i].name, zonecuts[i].ttl, &delegset, false,
+			true);
 		deleg = NULL;
 	}
 
@@ -540,28 +541,28 @@ deletetests(ISC_ATTR_UNUSED void *arg) {
 	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_DELEG_ADDRESSES,
 				&deleg);
 	addipdeleg(AF_INET6, "1111::2222", delegset, deleg);
-	writedb(db, "stuff.", 10, &delegset, true);
+	writedb(db, "stuff.", 10, &delegset, false, true);
 	deleg = NULL;
 
 	dns_delegset_allocset(db, &delegset);
 	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_DELEG_ADDRESSES,
 				&deleg);
 	addipdeleg(AF_INET6, "1111::2222", delegset, deleg);
-	writedb(db, "baz.stuff.", 10, &delegset, true);
+	writedb(db, "baz.stuff.", 10, &delegset, false, true);
 	deleg = NULL;
 
 	dns_delegset_allocset(db, &delegset);
 	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_DELEG_ADDRESSES,
 				&deleg);
 	addipdeleg(AF_INET6, "1111::2222", delegset, deleg);
-	writedb(db, "bar.baz.stuff.", 10, &delegset, true);
+	writedb(db, "bar.baz.stuff.", 10, &delegset, false, true);
 	deleg = NULL;
 
 	dns_delegset_allocset(db, &delegset);
 	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_DELEG_ADDRESSES,
 				&deleg);
 	addipdeleg(AF_INET6, "1111::2222", delegset, deleg);
-	writedb(db, "foo.bar.baz.stuff.", 10, &delegset, true);
+	writedb(db, "foo.bar.baz.stuff.", 10, &delegset, false, true);
 	deleg = NULL;
 
 	dns_name_fromstring(name, "foo.", NULL, 0, NULL);
@@ -615,7 +616,7 @@ deletetests(ISC_ATTR_UNUSED void *arg) {
 	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_DELEG_ADDRESSES,
 				&deleg);
 	addipdeleg(AF_INET6, "1111::2222", delegset, deleg);
-	writedb(db, "stuff.", 10, &delegset, true);
+	writedb(db, "stuff.", 10, &delegset, false, true);
 	deleg = NULL;
 
 	result = lookupdb(db, "bar.baz.stuff.", 5, 0, "stuff.", &delegset);
@@ -653,7 +654,7 @@ cleanuptests(ISC_ATTR_UNUSED void *arg) {
 	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_DELEG_ADDRESSES,
 				&deleg);
 	addipdeleg(AF_INET6, "1111::2222", delegset, deleg);
-	writedb(db, "baz.", 300, &delegset, true);
+	writedb(db, "baz.", 300, &delegset, false, true);
 	deleg = NULL;
 
 	/*
@@ -673,7 +674,7 @@ cleanuptests(ISC_ATTR_UNUSED void *arg) {
 	assert_int_in_range(isc_mem_inuse(db->mctx), ENTRIES_MEM(NENTRIES),
 			    ENTRIES_MEM(NENTRIES) + 100000);
 
-	writedb(db, "stuff.", 10, &delegset, true);
+	writedb(db, "stuff.", 10, &delegset, false, true);
 	deleg = NULL;
 	stdtime_now += 10;
 
@@ -695,7 +696,7 @@ cleanuptests(ISC_ATTR_UNUSED void *arg) {
 	 */
 	assert_int_in_range(isc_mem_inuse(db->mctx), ENTRIES_MEM(2 * NENTRIES),
 			    ENTRIES_MEM(2 * NENTRIES) + 100000);
-	writedb(db, "bar.", 30, &delegset, true);
+	writedb(db, "bar.", 30, &delegset, false, true);
 	deleg = NULL;
 
 	/*
@@ -725,7 +726,7 @@ cleanuptests(ISC_ATTR_UNUSED void *arg) {
 	}
 	assert_int_in_range(isc_mem_inuse(db->mctx), ENTRIES_MEM(2 * NENTRIES),
 			    ENTRIES_MEM(2 * NENTRIES) + 100000);
-	writedb(db, "baz.", 30, &delegset, true);
+	writedb(db, "baz.", 30, &delegset, false, true);
 	deleg = NULL;
 
 	/*
@@ -793,7 +794,7 @@ longnametests(ISC_ATTR_UNUSED void *arg) {
 		"\037\037\037\037\037\037\037\037\037\037\037\037\037\037"
 		"\037\037\037\037\037\037\037\037\037\037\037\037\037\037"
 		"\037\037\037\037\037.",
-		10, &delegset, true);
+		10, &delegset, false, true);
 
 	/*
 	 * `dns_name_totext()` doesn't seems to apply the master zone escape
@@ -848,7 +849,7 @@ roothintstests(ISC_ATTR_UNUSED void *arg) {
 	dns_delegset_allocset(db, &delegset);
 	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_NS_GLUES, &deleg);
 	addipdeleg(AF_INET, "1.2.3.4", delegset, deleg);
-	writedb(db, ".", 0, &delegset, true);
+	writedb(db, ".", 0, &delegset, false, true);
 	deleg = NULL;
 
 	result = lookupdb_roothints(db, "foo.", 0, ".");
@@ -863,7 +864,7 @@ roothintstests(ISC_ATTR_UNUSED void *arg) {
 	dns_delegset_allocset(db, &delegset);
 	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_NS_GLUES, &deleg);
 	addipdeleg(AF_INET, "1.2.3.4", delegset, deleg);
-	writedb(db, ".", isc_stdtime_now() + 3000, &delegset, true);
+	writedb(db, ".", isc_stdtime_now() + 3000, &delegset, false, true);
 	deleg = NULL;
 
 	result = lookupdb_roothints(db, ".", 0, ".");
@@ -875,7 +876,7 @@ roothintstests(ISC_ATTR_UNUSED void *arg) {
 	dns_delegset_allocset(db, &delegset);
 	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_NS_GLUES, &deleg);
 	addipdeleg(AF_INET, "1.2.3.4", delegset, deleg);
-	writedb(db, ".", 0, &delegset, true);
+	writedb(db, ".", 0, &delegset, false, true);
 	deleg = NULL;
 
 	result = lookupdb_roothints(db, "foo.", 0, ".");
@@ -1012,6 +1013,80 @@ roothintsloadfailtests(ISC_ATTR_UNUSED void *arg) {
 	shutdowntest(&db);
 }
 
+static void
+pendingtests(ISC_ATTR_UNUSED void *arg) {
+	dns_delegdb_t *db = NULL;
+	dns_delegset_t *delegset = NULL;
+	dns_deleg_t *deleg = NULL;
+	isc_result_t result;
+
+	dns_delegdb_create(&db);
+	assert_non_null(db);
+
+	/*
+	 * Cannot insert pending root
+	 */
+	dns_delegset_allocset(db, &delegset);
+	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_NS_GLUES, &deleg);
+	addipdeleg(AF_INET, "1.2.3.4", delegset, deleg);
+	expect_assert_failure(writedb(db, ".", isc_stdtime_now() + 200,
+				      &delegset, true, false));
+
+	/*
+	 * Writing a pending entry, can't be looked up except with
+	 * DNS_DBFIND_PENDINGOK flag, if not expired.
+	 */
+	writedb(db, "foo.", 200, &delegset, true, true);
+
+	result = lookupdb(db, "foo.", 200, 0, NULL, &delegset);
+	assert_int_equal(result, ISC_R_NOTFOUND);
+	assert_null(delegset);
+
+	result = lookupdb(db, "foo.", 200, DNS_DBFIND_PENDINGOK, "foo.",
+			  &delegset);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_non_null(delegset);
+	dns_delegset_detach(&delegset);
+
+	result = lookupdb(db, "foo.", stdtime_now + 200 + 1,
+			  DNS_DBFIND_PENDINGOK, NULL, &delegset);
+	assert_int_equal(result, ISC_R_NOTFOUND);
+	assert_null(delegset);
+
+	/*
+	 * A non-expired pending entry can be overriden (no matter by a pending
+	 * or non pending).
+	 */
+	deleg = NULL;
+	dns_delegset_allocset(db, &delegset);
+	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_NS_GLUES, &deleg);
+	addipdeleg(AF_INET, "8.9.10.11", delegset, deleg);
+	writedb(db, "foo.", 200, &delegset, true, true);
+
+	deleg = NULL;
+	dns_delegset_allocset(db, &delegset);
+	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_NS_GLUES, &deleg);
+	addipdeleg(AF_INET, "4.5.6.7", delegset, deleg);
+	writedb(db, "foo.", 200, &delegset, false, true);
+
+	/*
+	 * Cannot override a non-pending entry (no matter the new entry is
+	 * pending or not).
+	 */
+	deleg = NULL;
+	dns_delegset_allocset(db, &delegset);
+	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_NS_GLUES, &deleg);
+	addipdeleg(AF_INET, "4.5.6.7", delegset, deleg);
+	writedb(db, "foo.", 200, &delegset, false, false);
+	deleg = NULL;
+	dns_delegset_allocset(db, &delegset);
+	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_NS_GLUES, &deleg);
+	addipdeleg(AF_INET, "8.9.10.11", delegset, deleg);
+	writedb(db, "foo.", 200, &delegset, true, false);
+
+	shutdowntest(&db);
+}
+
 ISC_RUN_TEST_IMPL(dns_deleg_basictests) { rundelegtest(basictests); }
 ISC_RUN_TEST_IMPL(dns_deleg_ttltests) { rundelegtest(ttltests); }
 ISC_RUN_TEST_IMPL(dns_deleg_noexacttests) { rundelegtest(noexacttests); }
@@ -1023,6 +1098,7 @@ ISC_RUN_TEST_IMPL(dns_deleg_roothintsload) { rundelegtest(roothintsloadtests); }
 ISC_RUN_TEST_IMPL(dns_deleg_roothintsloadfail) {
 	rundelegtest(roothintsloadfailtests);
 }
+ISC_RUN_TEST_IMPL(dns_deleg_pending) { rundelegtest(pendingtests); }
 
 ISC_TEST_LIST_START
 ISC_TEST_ENTRY(dns_deleg_basictests)
@@ -1034,6 +1110,7 @@ ISC_TEST_ENTRY(dns_deleg_longnametests)
 ISC_TEST_ENTRY(dns_deleg_roothints)
 ISC_TEST_ENTRY(dns_deleg_roothintsload)
 ISC_TEST_ENTRY(dns_deleg_roothintsloadfail)
+ISC_TEST_ENTRY(dns_deleg_pending)
 ISC_TEST_LIST_END
 
 ISC_TEST_MAIN

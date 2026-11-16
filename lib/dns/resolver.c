@@ -7182,7 +7182,8 @@ cache_delegns(fetchctx_t *fctx, const dns_name_t *name, dns_rdataset_t *nsset,
 	if (ISC_LIST_EMPTY(delegset->delegs)) {
 		result = ISC_R_FAILURE;
 	} else {
-		result = dns_delegset_insert(delegdb, name, ttl, delegset);
+		result = dns_delegset_insert(delegdb, name, ttl, delegset,
+					     false);
 	}
 	dns_delegset_detach(&delegset);
 
@@ -7205,7 +7206,7 @@ cache_deleg(respctx_t *rctx) {
 				  max_servers, &delegset);
 	if (!ISC_LIST_EMPTY(delegset->delegs)) {
 		result = dns_delegset_insert(delegdb, dns_name(rctx->apex_name),
-					     ttl, delegset);
+					     ttl, delegset, false);
 	}
 	dns_delegset_detach(&delegset);
 

@@ -11460,7 +11460,7 @@ flush_delegdb(dns_view_t *view) {
 		 * used.
 		 */
 		result = dns_delegset_insert(view->deleg, dns_rootname, 0,
-					     roothints);
+					     roothints, false);
 		INSIST(result == ISC_R_SUCCESS);
 		dns_delegset_detach(&roothints);
 	}

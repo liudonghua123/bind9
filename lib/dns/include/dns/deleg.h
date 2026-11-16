@@ -155,6 +155,9 @@ dns_delegdb_getconfig(dns_delegdb_t *delegdb);
  * found, the first non-expired parent delegation is returned, up to the root,
  * which is still returned even if expired.
  *
+ * If `options` has `DNS_DBFIND_PENDINGOK` a `pending` node can be returned,
+ * otherwise it is ignored.
+ *
  * Finally, if `includes_hint` is false, the DB acts as if there was no root
  * hints.
  */
@@ -222,12 +225,14 @@ dns_delegset_addname(dns_delegset_t *delegset, dns_deleg_t *deleg,
  * This function also cleanup least recently used delegation is the database in
  * an overmemory conditions (See dns_deleg_setsize()).
  *
- * TODO: once DELEG is supported, attempting to add a delegation from NS
- * where a delegation from DELEG already exists would be rejected too.
+ * If `pending` it set, the node is returned by the `_lookup()` API only if
+ * `options` has `DNS_DBFIND_PENDINGOK` flag. An existing `pending` node can be
+ * overriden even if not expired. This is used to store a delegation from CD=1
+ * queries.
  */
 isc_result_t
 dns_delegset_insert(dns_delegdb_t *db, const dns_name_t *zonecut, dns_ttl_t ttl,
-		    dns_delegset_t *delegset);
+		    dns_delegset_t *delegset, bool pending);
 
 /*
  * Dump the database in a textual format for a given name. If `expired` is
