@@ -7079,27 +7079,22 @@ cache_delegglue6(fetchctx_t *fctx, dns_message_t *message,
 	return naddrs;
 }
 
-/*
- * Cache the parent-side NS RRset in a delegation.
- *
- * Maybe the simplest way to enforce it could be to pass a boolean flag
- * `nooverride` to `dns_deleg_writeset()` so it simply detaches the
- * `delegset` if there is already a `delegset` at this zonecut in the DB.
- * And the flag would be true only from `cache_delegns()`.
- */
-static isc_result_t
-cache_delegns(fetchctx_t *fctx, const dns_name_t *name, dns_rdataset_t *nsset,
-	      dns_message_t *message) {
+static void
+delegset_from_nsreferral(fetchctx_t *fctx, const dns_name_t *name,
+			 dns_rdataset_t *nsset, dns_message_t *message,
+			 dns_ttl_t *ttl, dns_delegset_t **delegsetp) {
 	dns_delegdb_t *delegdb = fctx->res->view->deleg;
 	dns_delegset_t *delegset = NULL;
-	dns_ttl_t ttl = nsset->ttl;
 	size_t labels;
 	size_t ns_count = 0;
 	size_t max_servers = fctx->res->view->max_delegation_servers;
-	isc_result_t result;
+
+	REQUIRE(ttl != NULL);
+	REQUIRE(delegsetp != NULL && *delegsetp == NULL);
 
 	FCTXTRACE("cache_delegns");
 
+	*ttl = nsset->ttl;
 	dns_delegset_allocset(delegdb, &delegset);
 
 	DNS_RDATASET_FOREACH(nsset) {
@@ -7130,9 +7125,9 @@ cache_delegns(fetchctx_t *fctx, const dns_name_t *name, dns_rdataset_t *nsset,
 		/* in-domain GLUE */
 		if (dns_name_issubdomain(&ns.name, name)) {
 			naddrs += cache_delegglue(fctx, message, delegset,
-						  deleg, &ttl, &ns.name);
+						  deleg, ttl, &ns.name);
 			naddrs += cache_delegglue6(fctx, message, delegset,
-						   deleg, &ttl, &ns.name);
+						   deleg, ttl, &ns.name);
 			if (naddrs == 0) {
 				INSIST(ISC_LIST_EMPTY(deleg->addresses));
 				char namebuf[DNS_NAME_FORMATSIZE];
@@ -7166,11 +7161,11 @@ cache_delegns(fetchctx_t *fctx, const dns_name_t *name, dns_rdataset_t *nsset,
 
 			if (dns_name_issubdomain(&ns.name, parent)) {
 				naddrs += cache_delegglue(fctx, message,
-							  delegset, deleg, &ttl,
+							  delegset, deleg, ttl,
 							  &ns.name);
 				naddrs += cache_delegglue6(fctx, message,
-							   delegset, deleg,
-							   &ttl, &ns.name);
+							   delegset, deleg, ttl,
+							   &ns.name);
 			}
 		}
 
@@ -7185,38 +7180,8 @@ cache_delegns(fetchctx_t *fctx, const dns_name_t *name, dns_rdataset_t *nsset,
 		}
 	}
 
-	if (ISC_LIST_EMPTY(delegset->delegs)) {
-		result = ISC_R_FAILURE;
-	} else {
-		result = dns_delegset_insert(delegdb, name, ttl, delegset,
-					     false);
-	}
+	dns_delegset_attach(delegset, delegsetp);
 	dns_delegset_detach(&delegset);
-
-	return result;
-}
-
-static isc_result_t
-cache_deleg(respctx_t *rctx) {
-	isc_result_t result = ISC_R_SUCCESS;
-	fetchctx_t *fctx = rctx->fctx;
-	dns_delegdb_t *delegdb = fctx->res->view->deleg;
-	dns_delegset_t *delegset = NULL;
-	dns_ttl_t ttl = rctx->deleg_rdataset->ttl;
-	dns_view_t *view = fctx->res->view;
-	size_t max_servers = view->max_delegation_servers;
-
-	FCTXTRACE("cache_deleg");
-
-	dns_delegset_fromrdataset(view->deleg, rctx->deleg_rdataset,
-				  max_servers, &delegset);
-	if (!ISC_LIST_EMPTY(delegset->delegs)) {
-		result = dns_delegset_insert(delegdb, dns_name(rctx->apex_name),
-					     ttl, delegset, false);
-	}
-	dns_delegset_detach(&delegset);
-
-	return result;
 }
 
 static isc_result_t
@@ -8386,8 +8351,23 @@ resquery_response_continue(void *arg, isc_result_t result) {
 				dns_rootname, dns_rdatatype_ns, 0, NULL,
 				&nsset);
 			if (tresult == ISC_R_SUCCESS) {
-				result = cache_delegns(fctx, dns_rootname,
-						       nsset, query->rmessage);
+				dns_delegset_t *delegset = NULL;
+				dns_ttl_t ttl;
+
+				delegset_from_nsreferral(fctx, dns_rootname,
+							 nsset, query->rmessage,
+							 &ttl, &delegset);
+
+				if (ISC_LIST_EMPTY(delegset->delegs)) {
+					result = ISC_R_FAILURE;
+				} else {
+					result = dns_delegset_insert(
+						fctx->res->view->deleg,
+						dns_rootname, ttl, delegset,
+						false);
+				}
+
+				dns_delegset_detach(&delegset);
 
 				if (result != ISC_R_SUCCESS) {
 					FCTXTRACE3("failed to cache priming "
@@ -9677,6 +9657,10 @@ static isc_result_t
 rctx_referral(respctx_t *rctx) {
 	isc_result_t result;
 	fetchctx_t *fctx = rctx->fctx;
+	dns_delegset_t *delegset = NULL;
+	dns_ttl_t ttl;
+	dns_delegdb_t *delegdb = fctx->res->view->deleg;
+	size_t max_delegs = fctx->res->view->max_delegation_servers;
 
 	if (rctx->negative || rctx->apex_name == NULL) {
 		return ISC_R_SUCCESS;
@@ -9726,17 +9710,16 @@ rctx_referral(respctx_t *rctx) {
 	}
 
 	/*
-	 * TODO: Add DNSSEC-validation support for DELEG-based delegation.
-	 *
-	 * An NS-based delegation can be cached immediately (i.e. there is no
-	 * DNSSEC validation).
+	 * Prepare the delegset from the referral.
 	 */
 	if (rctx->deleg_rdataset != NULL) {
-		result = cache_deleg(rctx);
+		ttl = rctx->deleg_rdataset->ttl;
+		dns_delegset_fromrdataset(delegdb, rctx->deleg_rdataset,
+					  max_delegs, &delegset);
 	} else if (rctx->ns_rdataset != NULL) {
-		result = cache_delegns(rctx->fctx, dns_name(rctx->apex_name),
-				       rctx->ns_rdataset,
-				       rctx->query->rmessage);
+		delegset_from_nsreferral(
+			fctx, dns_name(rctx->apex_name), rctx->ns_rdataset,
+			rctx->query->rmessage, &ttl, &delegset);
 	} else {
 		/*
 		 * It shouldn't be possible to fall there, an assert could also
@@ -9749,6 +9732,13 @@ rctx_referral(respctx_t *rctx) {
 		rctx->result = DNS_R_FORMERR;
 		return ISC_R_COMPLETE;
 	}
+
+	/*
+	 * Then add the delegset in the delegdb.
+	 */
+	result = dns_delegset_insert(delegdb, dns_name(rctx->apex_name), ttl,
+				     delegset, false);
+	dns_delegset_detach(&delegset);
 
 	/*
 	 * The delegation already exists and is not expired, it is ignored.
