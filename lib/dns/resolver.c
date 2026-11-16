@@ -573,6 +573,10 @@ enum {
 typedef struct {
 	dns_adbaddrinfo_t *addrinfo;
 	fetchctx_t *fctx;
+
+	/* Used for referral valdation */
+	dns_delegset_t *delegset;
+	dns_ttl_t ttl;
 } dns_valarg_t;
 
 struct dns_fetch {
@@ -1122,19 +1126,20 @@ set_stats(dns_resolver_t *res, isc_statscounter_t counter, uint64_t val) {
 
 static void
 valcreate(fetchctx_t *fctx, dns_message_t *message, dns_adbaddrinfo_t *addrinfo,
-	  dns_linkedname_t *name, dns_rdatatype_t type,
-	  dns_rdataset_t *rdataset, dns_rdataset_t *sigrdataset) {
+	  dns_linkedname_t *name, dns_rdatatype_t type, isc_job_cb cb,
+	  dns_valarg_t *valarg, dns_rdataset_t *rdataset,
+	  dns_rdataset_t *sigrdataset) {
 	dns_validator_t *validator = NULL;
-	dns_valarg_t *valarg = NULL;
 	unsigned int valoptions = 0;
 	isc_result_t result;
 
-	valarg = isc_mem_get(fctx->mctx, sizeof(*valarg));
-	*valarg = (dns_valarg_t){
-		.addrinfo = addrinfo,
-	};
-
-	fetchctx_attach(fctx, &valarg->fctx);
+	if (valarg == NULL) {
+		valarg = isc_mem_get(fctx->mctx, sizeof(*valarg));
+		*valarg = (dns_valarg_t){
+			.addrinfo = addrinfo,
+		};
+		fetchctx_attach(fctx, &valarg->fctx);
+	}
 
 	/* Set up validator options */
 	if ((fctx->options & DNS_FETCHOPT_NOCDFLAG) != 0) {
@@ -1151,7 +1156,7 @@ valcreate(fetchctx_t *fctx, dns_message_t *message, dns_adbaddrinfo_t *addrinfo,
 
 	result = dns_validator_create(
 		fctx->res->view, name, type, rdataset, sigrdataset, message,
-		valoptions, fctx->loop, validated, valarg, fctx->nvalidations,
+		valoptions, fctx->loop, cb, valarg, fctx->nvalidations,
 		fctx->nfails, fctx->qc, fctx->gqc, fctx, &fctx->edectx,
 		&validator);
 	RUNTIME_CHECK(result == ISC_R_SUCCESS);
@@ -6478,7 +6483,8 @@ rctx_cache_secure(respctx_t *rctx, dns_message_t *message,
 			 * rdatasets needed validation.
 			 */
 			valcreate(fctx, message, query->addrinfo, name,
-				  rdataset->type, rdataset, sigrdataset);
+				  rdataset->type, validated, NULL, rdataset,
+				  sigrdataset);
 		}
 	} else {
 		if (ANSWER(rdataset)) {
@@ -6632,7 +6638,7 @@ rctx_cachename(respctx_t *rctx, dns_message_t *message,
 		}
 
 		valcreate(fctx, message, query->addrinfo, name, vtype,
-			  rctx->vrdataset, rctx->vsigrdataset);
+			  validated, NULL, rctx->vrdataset, rctx->vsigrdataset);
 		rctx->vrdataset = NULL;
 		rctx->vsigrdataset = NULL;
 		goto cleanup;
@@ -6838,7 +6844,7 @@ rctx_ncache(respctx_t *rctx) {
 		 * negative answers will be done then.
 		 */
 		valcreate(fctx, message, addrinfo, &fctx->fname.name_wl,
-			  fctx->type, NULL, NULL);
+			  fctx->type, validated, NULL, NULL, NULL);
 		goto done;
 	}
 
