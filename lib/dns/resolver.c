@@ -56,6 +56,7 @@
 #include <dns/edns.h>
 #include <dns/forward.h>
 #include <dns/keytable.h>
+#include <dns/keyvalues.h>
 #include <dns/message.h>
 #include <dns/name.h>
 #include <dns/nametree.h>
@@ -345,6 +346,18 @@ struct delegparam_fetch {
 	ISC_LINK(delegparam_fetch_t) link;
 };
 
+typedef struct valreferralns_fetch valreferralns_fetch_t;
+struct valreferralns_fetch {
+	dns_fetch_t *fetch;
+	dns_rdataset_t rdataset;
+	dns_name_t parent; /* could this be avoided by moving fctx->domain after
+			      referral validation? */
+	dns_linkedname_t *zonecut;
+	dns_message_t *rmessage;
+	dns_delegset_t *delegset;
+	dns_ttl_t ttl;
+};
+
 struct fetchctx {
 	/*% Not locked. */
 	unsigned int magic;
@@ -534,6 +547,11 @@ struct fetchctx {
 	 * Keep track of parallel pending fetches for include-delegparam.
 	 */
 	delegparam_fetchlist_t delegparamfetches;
+
+	/*
+	 * Keep track of parent's DNSKEY fetch for NS validation.
+	 */
+	valreferralns_fetch_t *valreferralnsfetch;
 
 	struct cds_lfht_node ht_node;
 	struct rcu_head rcu_head;
@@ -968,6 +986,7 @@ typedef struct respctx {
 				  * */
 	isc_result_t broken_server;
 
+	bool valreferral;     /* do referral needs validation? */
 	bool get_nameservers; /* get a new NS rrset at
 			       * zone cut? */
 	bool resend;	      /* resend this query? */
@@ -996,9 +1015,11 @@ typedef struct respctx {
 	dns_linkedname_t *dname;   /* DNAME name */
 	dns_rdataset_t *drdataset; /* DNAME rdataset */
 
-	dns_linkedname_t *apex_name; /* APEX name of the child zone */
-	dns_rdataset_t *ns_rdataset; /* NS rdataset */
-	dns_rdataset_t *deleg_rdataset;
+	dns_linkedname_t *apex_name;	   /* APEX name of the child zone */
+	dns_rdataset_t *ns_rdataset;	   /* NS rdataset */
+	dns_rdataset_t *deleg_rdataset;	   /* DELEG rdataset (exclusive with NS
+					      one) */
+	dns_rdataset_t *deleg_sigrdataset; /* TODO: use vsigrdataset instead? */
 
 	dns_name_t *soa_name; /* SOA name in a negative answer */
 
@@ -1907,6 +1928,10 @@ fctx__done(fetchctx_t *fctx, isc_result_t result, const char *func,
 
 	ISC_LIST_FOREACH(fctx->delegparamfetches, dpfetch, link) {
 		dns_resolver_cancelfetch(dpfetch->fetch);
+	}
+
+	if (fctx->valreferralnsfetch != NULL) {
+		dns_resolver_cancelfetch(fctx->valreferralnsfetch->fetch);
 	}
 
 	if (fctx->nsfetch != NULL) {
@@ -4883,15 +4908,22 @@ resume_qmin(void *arg) {
 	if (dns_rdatatype_atparent(fctx->type)) {
 		findoptions |= DNS_DBFIND_ABOVE;
 	}
+
+	if ((fctx->options & DNS_FETCHOPT_NOVALIDATE) != 0) {
+		findoptions |= DNS_DBFIND_PENDINGOK;
+	}
+
 	result = dns_view_bestzonecut(res->view, fctx->name, fname, dcname,
 				      fctx->now, findoptions, true, true,
 				      &fctx->delegset);
-	FCTXTRACEN("resume_qmin findzonecut", fname, result);
 
 	if (result != ISC_R_SUCCESS) {
 		result = DNS_R_SERVFAIL;
 		goto cleanup;
 	}
+
+	FCTXTRACEN("resume_qmin findzonecut", fname, result);
+
 	fcount_decr(fctx);
 	dns_name_copy(fname, fctx->domain);
 
@@ -5322,6 +5354,9 @@ fctx__create(dns_resolver_t *res, isc_loop_t *loop, const dns_name_t *name,
 			 */
 			if (dns_rdatatype_atparent(fctx->type)) {
 				findoptions |= DNS_DBFIND_ABOVE;
+			}
+			if ((fctx->options & DNS_FETCHOPT_NOVALIDATE) != 0) {
+				findoptions |= DNS_DBFIND_PENDINGOK;
 			}
 			result = dns_view_bestzonecut(
 				res->view, name, fctx->fwdname, dcname,
@@ -8288,12 +8323,11 @@ resquery_response_continue(void *arg, isc_result_t result) {
 		case ISC_R_SUCCESS:
 		case DNS_R_CHASEPARENTSERVERS:
 			break;
-		case DNS_R_DELEGATION:
-			/*
-			 * With NOFOLLOW we want to pass return
-			 * DNS_R_DELEGATION to resume_qmin.
-			 */
-			if ((fctx->options & DNS_FETCHOPT_NOFOLLOW) == 0) {
+		case DNS_R_DELEGATION:;
+			bool qmin = (fctx->options & DNS_FETCHOPT_NOFOLLOW) !=
+				    0;
+
+			if (rctx->valreferral || !qmin) {
 				result = ISC_R_SUCCESS;
 			}
 			break;
@@ -8458,6 +8492,8 @@ rctx_answer_init(respctx_t *rctx) {
 
 	rctx->apex_name = NULL;
 	rctx->ns_rdataset = NULL;
+	rctx->deleg_rdataset = NULL;
+	rctx->deleg_sigrdataset = NULL;
 
 	rctx->soa_name = NULL;
 	rctx->found_name = NULL;
@@ -9434,14 +9470,31 @@ authority_deleg_ns(respctx_t *rctx, dns_linkedname_t *zonecut,
 
 	switch (type) {
 	case dns_rdatatype_ns:
-		INSIST(rctx->ns_rdataset == NULL);
-		rctx->ns_rdataset = rdataset;
-		rctx->apex_name = zonecut;
+		if (rdataset->type == dns_rdatatype_ns) {
+			rctx->ns_rdataset = rdataset;
+			rctx->apex_name = zonecut;
+		}
 		break;
 	case dns_rdatatype_deleg:
-		INSIST(rctx->deleg_rdataset == NULL);
-		rctx->deleg_rdataset = rdataset;
-		rctx->apex_name = zonecut;
+		if (rdataset->type == dns_rdatatype_deleg) {
+			rctx->deleg_rdataset = rdataset;
+			rctx->apex_name = zonecut;
+		} else if (rdataset->type == dns_rdatatype_rrsig) {
+			rctx->deleg_sigrdataset = rdataset;
+		} else {
+			UNREACHABLE();
+		}
+
+		dns_name(zonecut)->attributes.cache = true;
+		rdataset->attributes.cache = true;
+
+		if (rctx->aa) {
+			rdataset->trust = dns_trust_authauthority;
+		} else if (ISFORWARDER(fctx->addrinfo)) {
+			rdataset->trust = dns_trust_answer;
+		} else {
+			rdataset->trust = dns_trust_additional;
+		}
 		break;
 	default:
 		UNREACHABLE();
@@ -9476,6 +9529,7 @@ rctx_authority_negative(respctx_t *rctx) {
 				type = rdataset->covers;
 			}
 			if ((type == dns_rdatatype_ns ||
+			     type == dns_rdatatype_deleg ||
 			     type == dns_rdatatype_soa) &&
 			    !dns_name_issubdomain(fctx->name, name))
 			{
@@ -9648,6 +9702,339 @@ rctx_authority_dnssec(respctx_t *rctx) {
 	return ISC_R_SUCCESS;
 }
 
+static void
+valreferral_done(fetchctx_t *fctx, isc_result_t result, dns_name_t *zonecut) {
+	if (result != ISC_R_SUCCESS) {
+		fctx_failure_unref(fctx, result);
+	} else if ((fctx->options & DNS_FETCHOPT_NOFOLLOW) != 0) {
+		/*
+		 * `resume_qmin()` expects DNS_R_DELEGATION as a successful
+		 * parent zone referral fetch.
+		 */
+		fctx_failure_unref(fctx, DNS_R_DELEGATION);
+	} else {
+		dns_fixedname_t fname;
+		dns_name_t *foundname = dns_fixedname_initname(&fname);
+		unsigned int findoptions = 0;
+
+		if (dns_rdatatype_atparent(fctx->type)) {
+			findoptions |= DNS_DBFIND_ABOVE;
+		}
+
+		INSIST(fctx->delegset == NULL);
+		result = dns_view_bestzonecut(
+			fctx->res->view, zonecut, foundname, NULL, fctx->now,
+			findoptions, true, true, &fctx->delegset);
+		if (result != ISC_R_SUCCESS) {
+			FCTXTRACE("couldn't find a zonecut after referral "
+				  "validation");
+			fctx_failure_unref(fctx, DNS_R_SERVFAIL);
+		} else if (!dns_name_equal(foundname, fctx->domain)) {
+			/*
+			 * This shouldn't be possible, since the resolver is
+			 * serialized, but let's fails the whole resolution
+			 * instead of asserting if a nasty hidden way to get
+			 * there exists.
+			 */
+			FCTXTRACE("found zonecut/domain mismatch");
+			fctx_failure_unref(fctx, DNS_R_SERVFAIL);
+		} else {
+			fctx_try(fctx, true);
+		}
+	}
+}
+
+static void
+valreferral_validated(void *arg) {
+	dns_validator_t *val = (dns_validator_t *)arg;
+	dns_valarg_t *valarg = val->arg;
+	fetchctx_t *fctx = valarg->fctx;
+	isc_result_t result = val->result;
+	dns_name_t *zonecut = dns_name(val->name);
+
+	REQUIRE(VALID_FCTX(fctx));
+	REQUIRE(fctx->tid == isc_tid());
+	FCTXTRACE3(__func__, result);
+
+	LOCK(&fctx->lock);
+	if (SHUTTINGDOWN(fctx)) {
+		result = ISC_R_SHUTTINGDOWN;
+	}
+	UNLOCK(&fctx->lock);
+
+	if (result == ISC_R_SUCCESS) {
+		dns_delegset_insert(fctx->res->view->deleg, zonecut,
+				    valarg->ttl, valarg->delegset, false);
+	}
+	ISC_LIST_UNLINK(fctx->validators, val, link);
+	valreferral_done(fctx, result, zonecut);
+	dns_delegset_detach(&valarg->delegset);
+
+	isc_mem_put(fctx->mctx, valarg, sizeof(*valarg));
+	dns_validator_shutdown(val);
+	dns_validator_detach(&val);
+	fetchctx_detach(&fctx);
+}
+
+static void
+valreferral_valcreate(fetchctx_t *fctx, dns_message_t *message,
+		      dns_linkedname_t *name, dns_rdataset_t *rdataset,
+		      dns_rdataset_t *sigrdataset, dns_ttl_t ttl,
+		      dns_delegset_t *delegset) {
+	dns_valarg_t *valarg = NULL;
+
+	valarg = isc_mem_get(fctx->mctx, sizeof(*valarg));
+	*valarg = (dns_valarg_t){ .ttl = ttl };
+	dns_delegset_attach(delegset, &valarg->delegset);
+	fetchctx_attach(fctx, &valarg->fctx);
+
+	valcreate(fctx, message, NULL, name, dns_rdatatype_deleg,
+		  valreferral_validated, valarg, rdataset, sigrdataset);
+}
+
+static bool
+dnskey_hasadt(dns_rdataset_t *rdataset) {
+	REQUIRE(dns_rdataset_isassociated(rdataset));
+	REQUIRE(rdataset->type == dns_rdatatype_dnskey);
+
+	DNS_RDATASET_FOREACH(rdataset) {
+		isc_result_t result;
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		dns_rdata_dnskey_t key;
+
+		dns_rdataset_current(rdataset, &rdata);
+		result = dns_rdata_tostruct(&rdata, &key);
+		RUNTIME_CHECK(result == ISC_R_SUCCESS);
+		if ((key.flags & DNS_KEYFLAG_ADT) != 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static void
+free_valreferralnsfetch(fetchctx_t *fctx) {
+	if (fctx->valreferralnsfetch->fetch != NULL) {
+		dns_resolver_destroyfetch(&fctx->valreferralnsfetch->fetch);
+	}
+	dns_message_detach(&fctx->valreferralnsfetch->rmessage);
+	dns_name_free(&fctx->valreferralnsfetch->parent, fctx->mctx);
+	dns_rdataset_cleanup(&fctx->valreferralnsfetch->rdataset);
+	dns_delegset_detach(&fctx->valreferralnsfetch->delegset);
+	isc_mem_put(fctx->mctx, fctx->valreferralnsfetch,
+		    sizeof(*fctx->valreferralnsfetch));
+}
+
+static void
+resume_valreferral_ns_fetchdnskey(void *arg) {
+	dns_fetchresponse_t *resp = (dns_fetchresponse_t *)arg;
+	fetchctx_t *fctx = resp->arg;
+	isc_result_t result;
+
+	REQUIRE(VALID_FCTX(fctx));
+	REQUIRE(fctx->tid == isc_tid());
+
+	result = resp->result;
+	LOCK(&fctx->lock);
+	if (SHUTTINGDOWN(fctx)) {
+		result = ISC_R_SHUTTINGDOWN;
+	}
+	UNLOCK(&fctx->lock);
+	FCTXTRACE3(__func__, result);
+
+	/*
+	 * Those are case of "success" in the sense that must not fail the
+	 * resolution: it just means the parent DNSKEY does not exists and is
+	 * not bogus. The parent is insecure.
+	 */
+	if (result == DNS_R_CNAME || result == DNS_R_DNAME ||
+	    result == DNS_R_NCACHENXRRSET)
+	{
+		result = ISC_R_SUCCESS;
+	}
+	CHECK(result);
+
+	if (resp->rdataset != NULL &&
+	    dns_rdataset_isassociated(resp->rdataset) &&
+	    resp->rdataset->type == dns_rdatatype_dnskey &&
+	    dnskey_hasadt(resp->rdataset))
+	{
+		valreferral_valcreate(fctx, fctx->valreferralnsfetch->rmessage,
+				      fctx->valreferralnsfetch->zonecut, NULL,
+				      NULL, fctx->valreferralnsfetch->ttl,
+				      fctx->valreferralnsfetch->delegset);
+	} else {
+		dns_delegset_insert(fctx->res->view->deleg,
+				    dns_name(fctx->valreferralnsfetch->zonecut),
+				    fctx->valreferralnsfetch->ttl,
+				    fctx->valreferralnsfetch->delegset, false);
+		valreferral_done(fctx, ISC_R_SUCCESS,
+				 dns_name(fctx->valreferralnsfetch->zonecut));
+	}
+
+cleanup:
+	clear_resp(&resp);
+	if (result != ISC_R_SUCCESS) {
+		/*
+		 * Override the result, especially to avoid tricking the query
+		 * if the result is a CNAME or a DNAME. In any case, the
+		 * resolution has to stop.
+		 */
+		result = DNS_R_SERVFAIL;
+		fctx_failure_unref(fctx, result);
+	}
+	free_valreferralnsfetch(fctx);
+	fetchctx_detach(&fctx);
+}
+
+static void
+valreferral_ns_fetchdnskey(respctx_t *rctx, dns_ttl_t ttl,
+			   dns_delegset_t *delegset) {
+	fetchctx_t *fctx = rctx->fctx;
+	isc_result_t result;
+
+	FCTXTRACE(__func__);
+
+	/*
+	 * `rctx->query->rmessage` owns `rctx_apex_name`.
+	 */
+	fctx->valreferralnsfetch =
+		isc_mem_get(fctx->mctx, sizeof(*fctx->valreferralnsfetch));
+	*fctx->valreferralnsfetch =
+		(valreferralns_fetch_t){ .rdataset = DNS_RDATASET_INIT,
+					 .zonecut = rctx->apex_name,
+					 .parent = DNS_NAME_INITEMPTY,
+					 .ttl = ttl };
+	dns_message_attach(rctx->query->rmessage,
+			   &fctx->valreferralnsfetch->rmessage);
+	dns_name_dup(fctx->domain, fctx->mctx,
+		     &fctx->valreferralnsfetch->parent);
+	dns_delegset_attach(delegset, &fctx->valreferralnsfetch->delegset);
+
+	fetchctx_ref(fctx);
+	result = dns_resolver_createfetch(
+		fctx->res, fctx->domain, dns_rdatatype_dnskey, fctx->domain,
+		fctx->delegset, NULL, NULL, 0, fctx->options, 0, fctx->qc,
+		fctx->gqc, fctx, fctx->loop, resume_valreferral_ns_fetchdnskey,
+		fctx, &fctx->edectx, &fctx->valreferralnsfetch->rdataset, NULL,
+		&fctx->valreferralnsfetch->fetch);
+
+	if (result != ISC_R_SUCCESS) {
+		FCTXTRACE("cannot start DNSKEY fetch");
+		free_valreferralnsfetch(fctx);
+		fctx_failure_unref(fctx, result);
+		fetchctx_unref(fctx);
+	}
+}
+
+static bool
+valreferral_ns_fromcache(fetchctx_t *fctx, dns_name_t *parent, bool *hasadt) {
+	isc_result_t result;
+	dns_fixedname_t fixedname;
+	dns_name_t *fname = dns_fixedname_initname(&fixedname);
+	dns_rdataset_t rdataset = DNS_RDATASET_INIT;
+	bool cached;
+
+	/*
+	 * Two contextes: either called from rctx_referral() flow, with a
+	 * delegset. Or it can be called back from the ns fetch, in which case
+	 * it doesn't have a delegset anymore (its been detached) and it's about
+	 * a non-local zone, so staticstub can only be false.
+	 */
+	bool staticstub = fctx->delegset != NULL ? fctx->delegset->staticstub
+						 : false;
+
+	/*
+	 * Are the parent DNSKEY cached and trusted?
+	 */
+	result = dns_view_find(fctx->res->view, parent, dns_rdatatype_dnskey,
+			       fctx->now, 0, staticstub, NULL, fname, &rdataset,
+			       NULL);
+	switch (result) {
+	case ISC_R_SUCCESS:
+		/*
+		 * Yes, we know the ADT value.
+		 */
+		FCTXTRACE3(__func__, result);
+		*hasadt = dnskey_hasadt(&rdataset);
+		cached = true;
+		break;
+	case DNS_R_NCACHENXRRSET:
+		/*
+		 * Negative cache, the parent is not secure.
+		 */
+		FCTXTRACE3(__func__, result);
+		*hasadt = false;
+		cached = true;
+		break;
+	default:
+		/*
+		 * We don't know anything about the parent, we'll have to fetch.
+		 */
+		FCTXTRACE3(__func__, result);
+		*hasadt = false;
+		cached = false;
+		break;
+	}
+
+	dns_rdataset_cleanup(&rdataset);
+	return cached;
+}
+
+static void
+valreferral_ns(respctx_t *rctx, bool *validate, dns_ttl_t ttl,
+	       dns_delegset_t *delegset) {
+	dns_name_t *parent = rctx->fctx->domain;
+	bool hasadt;
+
+	REQUIRE(*validate);
+
+	/*
+	 * Parent is insecure, no need to go further.
+	 */
+	if (!issecuredomain(rctx->fctx, parent, dns_rdatatype_dnskey,
+			    rctx->fctx->now))
+	{
+		*validate = false;
+		return;
+	}
+
+	/*
+	 * Check if parent is secure by checking its DNSKEY RR in cache.
+	 */
+	if (valreferral_ns_fromcache(rctx->fctx, parent, &hasadt)) {
+		if (hasadt) {
+			valreferral_valcreate(rctx->fctx, rctx->query->rmessage,
+					      rctx->apex_name, NULL, NULL, ttl,
+					      delegset);
+		} else {
+			*validate = false;
+		}
+		return;
+	}
+
+	/*
+	 * Not enough cached information, let's fetch and validate parent's
+	 * DNSKEY first.
+	 */
+	valreferral_ns_fetchdnskey(rctx, ttl, delegset);
+}
+
+static void
+valreferral_start(respctx_t *rctx, bool *validate, dns_ttl_t ttl,
+		  dns_delegset_t *delegset) {
+	if (rctx->deleg_rdataset != NULL) {
+		valreferral_valcreate(rctx->fctx, rctx->query->rmessage,
+				      rctx->apex_name, rctx->deleg_rdataset,
+				      rctx->deleg_sigrdataset, ttl, delegset);
+	} else if (rctx->ns_rdataset != NULL) {
+		valreferral_ns(rctx, validate, ttl, delegset);
+	} else {
+		UNREACHABLE();
+	}
+}
+
 /*
  * rctx_referral():
  * Handles referral responses. Check for sanity, find glue as needed,
@@ -9661,6 +10048,13 @@ rctx_referral(respctx_t *rctx) {
 	dns_ttl_t ttl;
 	dns_delegdb_t *delegdb = fctx->res->view->deleg;
 	size_t max_delegs = fctx->res->view->max_delegation_servers;
+	bool checkingdisabled = (fctx->options & DNS_FETCHOPT_NOVALIDATE) != 0;
+
+	/*
+	 * Validation is enabled only if DNSSEC is enabled and CD=0.
+	 */
+	rctx->valreferral = fctx->res->view->enablevalidation &&
+			    !checkingdisabled;
 
 	if (rctx->negative || rctx->apex_name == NULL) {
 		return ISC_R_SUCCESS;
@@ -9734,19 +10128,53 @@ rctx_referral(respctx_t *rctx) {
 	}
 
 	/*
-	 * Then add the delegset in the delegdb.
+	 * If the delegset is empty, something is wrong in the referral and the
+	 * fetch must fail.
 	 */
-	result = dns_delegset_insert(delegdb, dns_name(rctx->apex_name), ttl,
-				     delegset, false);
-	dns_delegset_detach(&delegset);
+	if (ISC_LIST_EMPTY(delegset->delegs)) {
+		dns_delegset_detach(&delegset);
+		rctx->result = ISC_R_FAILURE;
+		return ISC_R_COMPLETE;
+	}
 
 	/*
-	 * The delegation already exists and is not expired, it is ignored.
+	 * Validate the referral if required.
+	 *
+	 * Note there are some situations (in particular, with qmin disabled)
+	 * where is it possible to have concurrent queries which are not joined
+	 * (since the qname is different) which gets the same referral. In this
+	 * case, we might start two validations for the same referral.
+	 *
+	 * Worst case, the second validation terminate later and the attempt of
+	 * add the validated node will fails (as already existing and
+	 * non-pending from the first validation).
+	 *
+	 * This could be impoved with:
+	 *
+	 * - a map of current validation referral <name, *fctx>
+	 * - `valreferral_start()` would check this map. If an entry is found
+	 *   for the name of the referral, it would simply join to it using
+	 *   `fctx_add_event()` API and "waits".
+	 * - If not entry is found, it adds itself, and so the validation. The
+	 *   fetch ctx event mechanism would callback all "subscribers" to
+	 *   continue their resolution once it's validated.
 	 */
-	if (result != ISC_R_SUCCESS) {
-		FCTXTRACE2("Ignoring delegation %s.",
-			   isc_result_totext(result));
+	if (rctx->valreferral) {
+		valreferral_start(rctx, &rctx->valreferral, ttl, delegset);
 	}
+
+	/*
+	 * If validation is not required, or if it has been done synchronously,
+	 * add the delegset into the database.
+	 */
+	if (!rctx->valreferral) {
+		bool pending = fctx->res->view->enablevalidation &&
+			       checkingdisabled;
+		dns_delegset_insert(delegdb, dns_name(rctx->apex_name), ttl,
+				    delegset, pending);
+	}
+
+	dns_delegset_detach(&delegset);
 
 	/*
 	 * Set the current query domain to the referral name.
@@ -9796,10 +10224,14 @@ rctx_referral(respctx_t *rctx) {
 	/*
 	 * Reinitialize 'rctx' to prepare for following the delegation:
 	 * set the get_nameservers and next_server flags appropriately
-	 * and reset the fetch context counters.
+	 * and reset the fetch context counters. However, if we validate the
+	 * referral, all of this is done once the validation is done with
+	 * success.
 	 *
 	 */
-	if ((rctx->fctx->options & DNS_FETCHOPT_NOFOLLOW) == 0) {
+	if ((rctx->fctx->options & DNS_FETCHOPT_NOFOLLOW) == 0 &&
+	    !rctx->valreferral)
+	{
 		rctx->get_nameservers = true;
 		rctx->next_server = true;
 		rctx->fctx->restarts = 0;
@@ -9889,6 +10321,9 @@ rctx_nextserver(respctx_t *rctx, dns_message_t *message,
 		}
 		if (dns_rdatatype_atparent(fctx->type)) {
 			findoptions |= DNS_DBFIND_ABOVE;
+		}
+		if ((fctx->options & DNS_FETCHOPT_NOVALIDATE) != 0) {
+			findoptions |= DNS_DBFIND_PENDINGOK;
 		}
 		/* FIXME: Why??? */
 		if ((rctx->retryopts & DNS_FETCHOPT_UNSHARED) == 0) {
