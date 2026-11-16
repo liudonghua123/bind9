@@ -692,8 +692,8 @@ isc_quic_conn_open_bidi_stream(isc_quic_conn_t *conn, int64_t *stream_idp,
 
 isc_result_t
 isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
-			       void *dataarg, const uint8_t *data, size_t len)
-	ISC_ATTR_ACCESS(read_only, 4, 5);
+			       void *dataarg, bool fin, const uint8_t *data,
+			       size_t len) ISC_ATTR_ACCESS(read_only, 5, 6);
 /**<
  * \brief
  * Push stream data to the QUIC connection state machine.

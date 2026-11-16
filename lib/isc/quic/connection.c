@@ -956,6 +956,10 @@ pull_packet_connected(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
 			flags = NGTCP2_WRITE_STREAM_FLAG_NONE;
 		}
 
+		if (data->finish) {
+			flags |= NGTCP2_WRITE_STREAM_FLAG_FIN;
+		}
+
 		stream_id = data->stream_id;
 		r = ngtcp2_conn_write_stream(conn->inner, &ps.path, NULL,
 					     out.base, out.length, &single,
@@ -2892,7 +2896,8 @@ isc_quic_conn_open_bidi_stream(isc_quic_conn_t *conn, int64_t *stream_idp,
 
 isc_result_t
 isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
-			       void *dataarg, const uint8_t *data, size_t len) {
+			       void *dataarg, bool fin, const uint8_t *data,
+			       size_t len) {
 	isc__quic_stream_data_t *outgoing;
 
 	REQUIRE(VALID_CONNECTION(conn));
@@ -2911,6 +2916,7 @@ isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
 	outgoing = isc_mem_get(conn->mem.user_data,
 			       STRUCT_FLEX_SIZE(outgoing, bytes, len));
 	*outgoing = (isc__quic_stream_data_t){
+		.finish = fin,
 		.stream_id = stream_id,
 		.length = len,
 		.dataarg = dataarg,
