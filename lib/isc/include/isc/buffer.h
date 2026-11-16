@@ -980,6 +980,35 @@ isc_buffer_putuint48(isc_buffer_t *restrict b, const uint64_t val) {
 	ISC_U48TO8_BE(cp, val);
 }
 
+static inline isc_result_t
+isc_buffer_peekuint64(const isc_buffer_t *restrict b, uint64_t *valp) {
+	ISC_BUFFER_PEEK_CHECK(b, sizeof(*valp));
+
+	uint8_t *cp = isc_buffer_current(b);
+
+	SET_IF_NOT_NULL(valp, ISC_U8TO64_BE(cp));
+	return ISC_R_SUCCESS;
+}
+
+static inline uint64_t
+isc_buffer_getuint64(isc_buffer_t *restrict b) {
+	uint64_t     val = 0;
+	isc_result_t result = isc_buffer_peekuint64(b, &val);
+	ENSURE(result == ISC_R_SUCCESS);
+	b->current += sizeof(val);
+	return val;
+}
+
+static inline void
+isc_buffer_putuint64(isc_buffer_t *restrict b, const uint64_t val) {
+	ISC_BUFFER_PUT_RESERVE(b, val, sizeof(val));
+
+	uint8_t *cp = isc_buffer_used(b);
+	b->used += sizeof(val);
+
+	ISC_U64TO8_BE(cp, val);
+}
+
 static inline void
 isc_buffer_putmem(isc_buffer_t *restrict b, const unsigned char *restrict base,
 		  const unsigned int length) {
