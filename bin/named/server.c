@@ -6006,11 +6006,9 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 	dns_zone_t *dupzone = NULL;
 	const cfg_obj_t *zoptions = NULL;
 	const cfg_obj_t *toptions = NULL;
-	const cfg_obj_t *typeobj = NULL;
 	const cfg_obj_t *forwarders = NULL;
 	const cfg_obj_t *forwardtype = NULL;
 	const cfg_obj_t *ixfrfromdiffs = NULL;
-	const cfg_obj_t *viewobj = NULL;
 	isc_result_t result = ISC_R_SUCCESS;
 	isc_result_t tresult;
 	isc_buffer_t buffer;
@@ -6050,9 +6048,9 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 		CLEANUP(ISC_R_FAILURE);
 	}
 
-	(void)cfg_map_get(zoptions, CFG_CLAUSE_IN_VIEW, &viewobj);
-	if (viewobj != NULL) {
-		const char *inview = cfg_obj_asstring(viewobj);
+	const char *inview = cfg_map_get_with_default_string(
+		zoptions, CFG_CLAUSE_IN_VIEW, NULL);
+	if (inview != NULL) {
 		dns_view_t *otherview = NULL;
 
 		if (viewlist == NULL) {
@@ -6088,13 +6086,11 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 		 * selective forwarding.  Note: this is not inherited from the
 		 * other view.
 		 */
-		forwarders = NULL;
-		result = cfg_map_get(zoptions, CFG_CLAUSE_FORWARDERS,
-				     &forwarders);
-		if (result == ISC_R_SUCCESS) {
-			forwardtype = NULL;
-			(void)cfg_map_get(zoptions, CFG_CLAUSE_FORWARD,
-					  &forwardtype);
+		forwarders = cfg_map_get_with_default_obj(
+			zoptions, CFG_CLAUSE_FORWARDERS, NULL);
+		if (forwarders != NULL) {
+			forwardtype = cfg_map_get_with_default_obj(
+				zoptions, CFG_CLAUSE_FORWARD, NULL);
 			CHECK(configure_forward(config, view, origin,
 						forwarders, forwardtype));
 		}
@@ -6102,31 +6098,29 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 		goto cleanup;
 	}
 
-	(void)named_config_findopt(zoptions, toptions, CFG_CLAUSE_TYPE,
-				   &typeobj);
-	if (typeobj == NULL) {
+	ztypestr = cfg_map_get2_with_default_string(zoptions, toptions,
+						    CFG_CLAUSE_TYPE, NULL);
+	if (ztypestr == NULL) {
 		cfg_obj_log(zconfig, ISC_LOG_ERROR,
 			    "zone '%s' 'type' not specified", zname);
 		CLEANUP(ISC_R_FAILURE);
 	}
-	ztypestr = cfg_obj_asstring(typeobj);
 
 	/*
 	 * "hints zones" aren't zones.	If we've got one,
 	 * configure it and return.
 	 */
 	if (strcasecmp(ztypestr, "hint") == 0) {
-		const cfg_obj_t *fileobj = NULL;
-		(void)named_config_findopt(zoptions, toptions, CFG_CLAUSE_FILE,
-					   &fileobj);
-		if (fileobj == NULL) {
+		const char *file = cfg_map_get2_with_default_string(
+			zoptions, toptions, CFG_CLAUSE_FILE, NULL);
+		if (file == NULL) {
 			isc_log_write(NAMED_LOGCATEGORY_GENERAL,
 				      NAMED_LOGMODULE_SERVER, ISC_LOG_ERROR,
 				      "zone '%s': 'file' not specified", zname);
 			CLEANUP(ISC_R_FAILURE);
 		}
 		if (dns_name_isroot(origin)) {
-			*hintsfilename = cfg_obj_asstring(fileobj);
+			*hintsfilename = file;
 		} else {
 			isc_log_write(NAMED_LOGCATEGORY_GENERAL,
 				      NAMED_LOGMODULE_SERVER, ISC_LOG_WARNING,
@@ -6143,13 +6137,10 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 	 * the appropriate selective forwarding configuration and return.
 	 */
 	if (strcasecmp(ztypestr, "forward") == 0) {
-		forwardtype = NULL;
-		forwarders = NULL;
-
-		(void)named_config_findopt(zoptions, toptions,
-					   CFG_CLAUSE_FORWARD, &forwardtype);
-		(void)named_config_findopt(zoptions, toptions,
-					   CFG_CLAUSE_FORWARDERS, &forwarders);
+		forwardtype = cfg_map_get2_with_default_obj(
+			zoptions, toptions, CFG_CLAUSE_FORWARD, NULL);
+		forwarders = cfg_map_get2_with_default_obj(
+			zoptions, toptions, CFG_CLAUSE_FORWARDERS, NULL);
 		CHECK(configure_forward(config, view, origin, forwarders,
 					forwardtype));
 		goto cleanup;
@@ -6308,13 +6299,11 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 	 * If the zone contains a 'forwarders' statement, configure
 	 * selective forwarding.
 	 */
-	forwarders = NULL;
-	named_config_findopt(zoptions, toptions, CFG_CLAUSE_FORWARDERS,
-			     &forwarders);
+	forwarders = cfg_map_get2_with_default_obj(zoptions, toptions,
+						   CFG_CLAUSE_FORWARDERS, NULL);
 	if (forwarders != NULL) {
-		forwardtype = NULL;
-		named_config_findopt(zoptions, toptions, CFG_CLAUSE_FORWARD,
-				     &forwardtype);
+		forwardtype = cfg_map_get2_with_default_obj(
+			zoptions, toptions, CFG_CLAUSE_FORWARD, NULL);
 		CHECK(configure_forward(config, view, origin, forwarders,
 					forwardtype));
 	}
@@ -6350,9 +6339,9 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 			dns_zone_setoption(zone, DNS_ZONEOPT_FATALNS, true);
 			CHECK(dns_zone_link(zone, raw));
 		}
-		named_config_findopt(zoptions, toptions,
-				     CFG_CLAUSE_IXFR_FROM_DIFFERENCES,
-				     &ixfrfromdiffs);
+		ixfrfromdiffs = cfg_map_get2_with_default_obj(
+			zoptions, toptions, CFG_CLAUSE_IXFR_FROM_DIFFERENCES,
+			NULL);
 		if (ixfrfromdiffs != NULL) {
 			isc_log_write(NAMED_LOGCATEGORY_GENERAL,
 				      NAMED_LOGMODULE_SERVER, ISC_LOG_INFO,

@@ -175,6 +175,18 @@ zone_check_names(const cfg_obj_t *cfg, dns_zonetype_t type,
 }
 
 static int
+zone_checkds(const cfg_obj_t *obj) {
+	if (cfg_obj_isboolean(obj)) {
+		return cfg_obj_asboolean(obj) ? dns_checkdstype_yes
+					      : dns_checkdstype_no;
+	}
+	if (strcasecmp(cfg_obj_asstring(obj), "explicit") == 0) {
+		return dns_checkdstype_explicit;
+	}
+	UNREACHABLE();
+}
+
+static int
 zone_statistics(const cfg_obj_t *obj) {
 	if (cfg_obj_isboolean(obj)) {
 		return cfg_obj_asboolean(obj) ? dns_zonestat_full
@@ -1257,7 +1269,6 @@ named_zone_configure(const cfg_obj_t *config,
 	const char *zname;
 	dns_rdataclass_t zclass;
 
-	const cfg_obj_t *maps[ZONE_MAPS_SIZE];
 	const cfg_obj_t *zoptions = NULL;
 	const cfg_obj_t *toptions = NULL;
 
@@ -1276,7 +1287,6 @@ named_zone_configure(const cfg_obj_t *config,
 	char *cpval = default_dbtype;
 	isc_mem_t *mctx = dns_zone_getmctx(zone);
 	dns_zonetype_t ztype;
-	int i;
 
 	bool multi;
 	dns_kasp_t *kasp = NULL;
@@ -1298,20 +1308,10 @@ named_zone_configure(const cfg_obj_t *config,
 	REQUIRE(config != NULL);
 	REQUIRE(zconfig != NULL);
 
-	i = 0;
-
 	zoptions = cfg_tuple_get(zconfig, "options");
 	INSIST(zoptions != NULL);
-	maps[i] = zoptions;
-	i++;
 
 	toptions = named_zone_templateopts(config, zoptions);
-	if (toptions != NULL) {
-		maps[i] = toptions;
-		i++;
-	}
-
-	maps[i] = NULL;
 	view_zone_defaults_t values = zone_options(zoptions, toptions,
 						   *defaults);
 	CHECK(values.result);
@@ -1337,16 +1337,15 @@ named_zone_configure(const cfg_obj_t *config,
 		dns_zone_settype(zone, ztype);
 	}
 
-	obj = NULL;
-	result = named_config_get(maps, CFG_CLAUSE_DATABASE, &obj);
-	if (result == ISC_R_SUCCESS) {
-		cpval = isc_mem_strdup(mctx, cfg_obj_asstring(obj));
+	const char *database = cfg_map_get2_with_default_string(
+		zoptions, toptions, CFG_CLAUSE_DATABASE, NULL);
+	if (database != NULL) {
+		cpval = isc_mem_strdup(mctx, database);
 	}
 
-	obj = NULL;
-	result = named_config_get(maps, CFG_CLAUSE_DLZ, &obj);
-	if (result == ISC_R_SUCCESS) {
-		const char *dlzname = cfg_obj_asstring(obj);
+	const char *dlzname = cfg_map_get2_with_default_string(
+		zoptions, toptions, CFG_CLAUSE_DLZ, NULL);
+	if (dlzname != NULL) {
 		size_t len = strlen(dlzname) + 5;
 		cpval = isc_mem_allocate(mctx, len);
 		snprintf(cpval, len, "dlz %s", dlzname);
@@ -1369,17 +1368,11 @@ named_zone_configure(const cfg_obj_t *config,
 		isc_mem_free(mctx, cpval);
 	}
 
-	obj = NULL;
-	result = named_config_get(maps, CFG_CLAUSE_FILE, &obj);
-	if (result == ISC_R_SUCCESS) {
-		filename = cfg_obj_asstring(obj);
-	}
+	filename = cfg_map_get2_with_default_string(zoptions, toptions,
+						    CFG_CLAUSE_FILE, NULL);
 
-	obj = NULL;
-	result = named_config_get(maps, CFG_CLAUSE_INITIAL_FILE, &obj);
-	if (result == ISC_R_SUCCESS) {
-		initial_file = cfg_obj_asstring(obj);
-	}
+	initial_file = cfg_map_get2_with_default_string(
+		zoptions, toptions, CFG_CLAUSE_INITIAL_FILE, NULL);
 
 	if (ztype == dns_zone_secondary || ztype == dns_zone_mirror) {
 		masterformat = dns_masterformat_raw;
@@ -1423,10 +1416,10 @@ named_zone_configure(const cfg_obj_t *config,
 				 masterstyle);
 	}
 
-	obj = NULL;
-	result = named_config_get(maps, CFG_CLAUSE_JOURNAL, &obj);
-	if (result == ISC_R_SUCCESS) {
-		dns_zone_setjournal(mayberaw, cfg_obj_asstring(obj));
+	const char *journal = cfg_map_get2_with_default_string(
+		zoptions, toptions, CFG_CLAUSE_JOURNAL, NULL);
+	if (journal != NULL) {
+		dns_zone_setjournal(mayberaw, journal);
 	}
 
 	/*
@@ -1526,8 +1519,8 @@ named_zone_configure(const cfg_obj_t *config,
 		}
 		dns_zone_setnotifytype(zone, dns_rdatatype_soa, notifytype);
 
-		obj = NULL;
-		result = named_config_get(maps, CFG_CLAUSE_ALSO_NOTIFY, &obj);
+		obj = cfg_map_get2_with_default_obj(
+			zoptions, toptions, CFG_CLAUSE_ALSO_NOTIFY, NULL);
 		if (notifytype == dns_notifytype_yes ||
 		    notifytype == dns_notifytype_explicit ||
 		    (notifytype == dns_notifytype_masteronly &&
@@ -1640,10 +1633,10 @@ named_zone_configure(const cfg_obj_t *config,
 		dns_zone_setoption(zone, DNS_ZONEOPT_NSEC3TESTZONE,
 				   values.nsec3_test_zone);
 
-		obj = NULL;
-		result = named_config_get(maps, CFG_CLAUSE_LOG_REPORT_CHANNEL,
-					  &obj);
-		if (result == ISC_R_SUCCESS) {
+		obj = cfg_map_get2_with_default_obj(
+			zoptions, toptions, CFG_CLAUSE_LOG_REPORT_CHANNEL,
+			NULL);
+		if (obj != NULL) {
 			logreports = cfg_obj_asboolean(obj);
 			dns_zone_setoption(zone, DNS_ZONEOPT_LOGREPORTS,
 					   logreports);
@@ -1797,8 +1790,8 @@ named_zone_configure(const cfg_obj_t *config,
 	 */
 	if (ztype == dns_zone_primary || ztype == dns_zone_secondary) {
 		const cfg_obj_t *parentals = NULL;
-		(void)named_config_get(maps, CFG_CLAUSE_PARENTAL_AGENTS,
-				       &parentals);
+		parentals = cfg_map_get2_with_default_obj(
+			zoptions, toptions, CFG_CLAUSE_PARENTAL_AGENTS, NULL);
 		if (parentals != NULL) {
 			dns_ipkeylist_t ipkl;
 			dns_ipkeylist_init(&ipkl);
@@ -1811,28 +1804,10 @@ named_zone_configure(const cfg_obj_t *config,
 			dns_zone_setparentals(zone, NULL, NULL, NULL, NULL, 0);
 		}
 
-		obj = NULL;
-		result = named_config_get(maps, CFG_CLAUSE_CHECKDS, &obj);
-		if (result == ISC_R_SUCCESS) {
-			if (cfg_obj_isboolean(obj)) {
-				if (cfg_obj_asboolean(obj)) {
-					checkdstype = dns_checkdstype_yes;
-				} else {
-					checkdstype = dns_checkdstype_no;
-				}
-			} else {
-				const char *str = cfg_obj_asstring(obj);
-				if (strcasecmp(str, "explicit") == 0) {
-					checkdstype = dns_checkdstype_explicit;
-				} else {
-					UNREACHABLE();
-				}
-			}
-		} else if (parentals != NULL) {
-			checkdstype = dns_checkdstype_explicit;
-		} else {
-			checkdstype = dns_checkdstype_yes;
-		}
+		checkdstype = cfg_map_get2_with_default_cb(
+			zoptions, toptions, CFG_CLAUSE_CHECKDS, zone_checkds,
+			parentals != NULL ? dns_checkdstype_explicit
+					  : dns_checkdstype_yes);
 		if (raw != NULL) {
 			dns_zone_setcheckdstype(raw, dns_checkdstype_no);
 		}
@@ -1882,8 +1857,8 @@ named_zone_configure(const cfg_obj_t *config,
 		 * Disable outgoing zone transfers for mirror zones unless they
 		 * are explicitly enabled by zone configuration.
 		 */
-		obj = NULL;
-		(void)named_config_get(maps, CFG_CLAUSE_ALLOW_TRANSFER, &obj);
+		obj = cfg_map_get2_with_default_obj(
+			zoptions, toptions, CFG_CLAUSE_ALLOW_TRANSFER, NULL);
 		if (obj == NULL) {
 			dns_acl_t *none = NULL;
 			dns_acl_none(mctx, &none);
@@ -1895,10 +1870,11 @@ named_zone_configure(const cfg_obj_t *config,
 	case dns_zone_stub:
 	case dns_zone_redirect:
 		count = 0;
-		obj = NULL;
-		(void)named_config_get(maps, CFG_CLAUSE_PRIMARIES, &obj);
+		obj = cfg_map_get2_with_default_obj(zoptions, toptions,
+						    CFG_CLAUSE_PRIMARIES, NULL);
 		if (obj == NULL) {
-			(void)named_config_get(maps, CFG_CLAUSE_MASTERS, &obj);
+			obj = cfg_map_get2_with_default_obj(
+				zoptions, toptions, CFG_CLAUSE_MASTERS, NULL);
 		}
 
 		/*
