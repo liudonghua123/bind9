@@ -19,6 +19,7 @@
 #include <openssl/ssl.h>
 
 #include <isc/attributes.h>
+#include <isc/buffer.h>
 #include <isc/crypto.h>
 #include <isc/magic.h>
 #include <isc/mem.h>
@@ -1395,8 +1396,10 @@ pull_packet_terminated(isc_quic_conn_t *conn ISC_ATTR_UNUSED,
 		       isc_region_t out ISC_ATTR_UNUSED, size_t *written,
 		       isc_sockaddr_t *from ISC_ATTR_UNUSED,
 		       isc_sockaddr_t *to ISC_ATTR_UNUSED) {
+	CHECK_STATE(conn, QUIC_CONN_STATE_TERMINATED);
+
 	*written = 0;
-	return ISC_R_COMPLETE;
+	return ISC_R_NOSPACE;
 }
 
 static void
@@ -1486,12 +1489,40 @@ recv_crypto_data_cb(ngtcp2_conn *ngconn, ngtcp2_encryption_level nglevel,
 }
 
 static int
-handshake_completed_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, void *user_data) {
-	isc_quic_conn_t *conn = user_data;
+handshake_completed_cb(ngtcp2_conn *ngconn, void *user_data) {
+	const ngtcp2_path *path;
+	isc_quic_conn_t *conn;
+	isc_result_t result;
+	bool is_server;
+	int r;
+
+	uint8_t token[ISC_QUIC_BIND_NORMAL_TOKEN_LENGTH];
+
+	conn = user_data;
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+	is_server = ngtcp2_conn_is_server2(ngconn);
+	path = ngtcp2_conn_get_path2(ngconn);
+#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
+	is_server = ngtcp2_conn_is_server(ngconn);
+	path = ngtcp2_conn_get_path(ngconn);
+#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
 
 	CHECK_STATE(conn, QUIC_CONN_STATE_HANDSHAKE);
 
 	transition(conn, QUIC_CONN_STATE_CONNECTED);
+
+	if (is_server) {
+		result = isc_quic_router_derive_normal_token(
+			conn->router, path->remote.addr, token);
+		if (result != ISC_R_SUCCESS) {
+			return NGTCP2_ERR_CALLBACK_FAILURE;
+		}
+
+		r = ngtcp2_conn_submit_new_token(ngconn, token, sizeof(token));
+		if (r != 0) {
+			return NGTCP2_ERR_CALLBACK_FAILURE;
+		}
+	}
 
 	if (conn->cb != NULL && conn->cb->handshake_completed != NULL) {
 		conn->cb->handshake_completed(conn->cbarg);
@@ -1708,7 +1739,7 @@ stream_close_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 static int
 recv_retry_cb(ngtcp2_conn *ngconn, const ngtcp2_pkt_hd *header,
 	      void *user_data ISC_ATTR_UNUSED) {
-	if (setup_initial_key(ngconn, &header->dcid) != ISC_R_SUCCESS) {
+	if (setup_initial_key(ngconn, &header->scid) != ISC_R_SUCCESS) {
 		return NGTCP2_ERR_CALLBACK_FAILURE;
 	}
 
@@ -2231,6 +2262,54 @@ common_settings(ngtcp2_settings *settings) {
 	if (isc_log_wouldlog(ISC_LOG_DEBUG(99))) {
 		settings->log_printf = log_printf;
 	}
+}
+
+isc_result_t
+isc__quic_write_retry_packet(uint32_t ngversion, ngtcp2_cid *ngdcid,
+			     ngtcp2_cid *ngscid, ngtcp2_cid *retry_ngscid,
+			     isc_region_t token, size_t *writtenp,
+			     isc_region_t out) {
+	ngtcp2_crypto_aead_ctx ngaeadctx;
+	isc_constregion_t retry_key;
+	isc_crypto_aead_t *aead;
+	ngtcp2_ssize len;
+
+	switch (ngversion) {
+	case NGTCP2_PROTO_VER_V1:
+		retry_key = (isc_constregion_t){
+			.length = sizeof(key_retry_integrity_v1),
+			.base = key_retry_integrity_v1,
+		};
+		break;
+	case NGTCP2_PROTO_VER_V2:
+		retry_key = (isc_constregion_t){
+			.length = sizeof(key_retry_integrity_v1),
+			.base = key_retry_integrity_v2,
+		};
+		break;
+	default:
+		return ISC_R_NOTIMPLEMENTED;
+	}
+
+	aead = NULL;
+	RETERR(isc_crypto_aead_create(ISC_CRYPTO_AEAD_ALGORITHM_AES128GCM,
+				      retry_key, ISC_CRYPTO_AEAD_DIRECTION_SEAL,
+				      &aead));
+	ngaeadctx.native_handle = aead;
+
+	len = ngtcp2_pkt_write_retry(
+		out.base, out.length, ngversion, ngscid, retry_ngscid, ngdcid,
+		token.base, token.length, encrypt_cb,
+		&initial_aes128gcm_sha256_ctx.aead, &ngaeadctx);
+	isc_crypto_aead_destroy(&aead);
+
+	if (len <= 0) {
+		return ISC_R_FAILURE;
+	}
+
+	*writtenp = len;
+
+	return ISC_R_SUCCESS;
 }
 
 isc_result_t
@@ -2806,24 +2885,15 @@ cleanup:
 	return result;
 }
 
-/*
- * original scid: SCID of the client
- *
- * initial dcid : DCID of the initial server
- *
- * scid : Generated SCID of the _server_
- *
- * dcid : The destination CID from the _server's_ perspective which is the
- * initial_scid.
- */
 isc_result_t
-isc_quic_conn_server_create(
-	isc_mem_t *mctx, isc_quic_router_t *router,
-	const isc_quic_conn_callbacks_t *callbacks, void *callback_arg,
-	const isc_quic_conn_options_t *options,
-	isc_quic_version_t initial_version, isc_constregion_t initial_dcid,
-	isc_constregion_t initial_scid, const isc_sockaddr_t *local,
-	const isc_sockaddr_t *peer, isc_quic_conn_t **connp) {
+isc_quic_conn_server_create(isc_mem_t *mctx, isc_quic_router_t *router,
+			    const isc_quic_conn_callbacks_t *callbacks,
+			    void *callback_arg,
+			    const isc_quic_conn_options_t *options,
+			    const isc_quic_packet_info_t *packet_info,
+			    const isc_sockaddr_t *local,
+			    const isc_sockaddr_t *peer,
+			    isc_quic_conn_t **connp) {
 	ngtcp2_transport_params transport_params;
 	isc_quic_conn_t *conn = NULL;
 	ngtcp2_settings settings;
@@ -2831,7 +2901,7 @@ isc_quic_conn_server_create(
 	ngtcp2_path path;
 	ngtcp2_cid dcid, scid;
 	isc_tls_t *tls = NULL;
-	uint32_t version;
+	uint32_t ngversion;
 	int r;
 
 	REQUIRE(connp != NULL && *connp == NULL);
@@ -2840,8 +2910,7 @@ isc_quic_conn_server_create(
 		options->idle_timeout != isc_quic_timestamp_invalid &&
 		options->alpn.base != NULL &&
 		options->alpn.length <= sizeof(conn->alpn.data));
-	REQUIRE(initial_version == ISC_QUIC_VERSION_V1 ||
-		initial_version == ISC_QUIC_VERSION_V2);
+	REQUIRE(packet_info != NULL);
 
 	ERR_set_mark();
 
@@ -2851,40 +2920,65 @@ isc_quic_conn_server_create(
 	};
 
 	/*
-	 * When confused, remember that from a connection side, itself is always
-	 * the SCID and the peer is always using the DCID.
-	 *
-	 * So, a clients SCID is the server's DCID and vice versa.
-	 */
-
-	/*
-	 * Generate a new source CID from **our** perspective.
+	 * Generate a new Source CID (SCID).
 	 */
 	scid.datalen = ISC_QUIC_CID_MAX_LENGTH;
 	isc_random_buf(scid.data, scid.datalen);
 
 	/*
-	 * Destination CID to be used for now is the source CID of the
-	 * **client** in the initial packet.
+	 * The Destination CID (DCID) from our perspective is the SCID of the
+	 * Initial packet sent by the client.
 	 */
-	ngtcp2_cid_init(&dcid, initial_scid.base, initial_scid.length);
+	dcid.datalen = packet_info->scid.length;
+	memmove(dcid.data, packet_info->scid.raw, packet_info->scid.length);
 
 	common_transport_params(&transport_params);
-
-	/*
-	 * original_dcid is what the client used as the destination CID from its
-	 * own perspective.
-	 */
-	ngtcp2_cid_init(&transport_params.original_dcid, initial_dcid.base,
-			initial_dcid.length);
 	transport_params.max_idle_timeout = options->idle_timeout;
-	transport_params.original_dcid_present = 1;
 
 	common_settings(&settings);
 	settings.initial_ts = isc_time_monotonic();
 	settings.handshake_timeout = options->handshake_timeout != 0
 					     ? options->handshake_timeout
 					     : UINT64_MAX;
+	switch (packet_info->token_kind) {
+	case ISC_QUIC_TOKEN_NONE:
+		break;
+	case ISC_QUIC_TOKEN_RETRY:
+		settings.token_type = NGTCP2_TOKEN_TYPE_RETRY;
+		settings.token = packet_info->token;
+		settings.tokenlen = packet_info->token_len;
+
+		/*
+		 * The original DCID is recovered from the Retry token.
+		 */
+		transport_params.original_dcid_present = 1;
+		transport_params.original_dcid.datalen =
+			packet_info->original_dcid.length;
+		memmove(transport_params.original_dcid.data,
+			packet_info->original_dcid.raw,
+			packet_info->original_dcid.length);
+
+		/*
+		 * The retry SCID is the SCID we used when sending the Retry
+		 * packet.
+		 *
+		 * To send the Initial again with the retry token inside, the
+		 * client has used this value as the packet's DCID.
+		 */
+		transport_params.retry_scid_present = 1;
+		transport_params.retry_scid.datalen = packet_info->dcid.length;
+		memmove(transport_params.retry_scid.data, packet_info->dcid.raw,
+			packet_info->dcid.length);
+		break;
+	case ISC_QUIC_TOKEN_NORMAL:
+		settings.token_type = NGTCP2_TOKEN_TYPE_NEW_TOKEN;
+		settings.token = packet_info->token;
+		settings.tokenlen = packet_info->token_len;
+		break;
+	case ISC_QUIC_TOKEN_INVALID:
+	case ISC_QUIC_TOKEN__MAX:
+		UNREACHABLE();
+	}
 
 	tls = isc_tls_create(options->tlsctx);
 	if (tls == NULL) {
@@ -2916,18 +3010,22 @@ isc_quic_conn_server_create(
 
 	memmove(conn->alpn.data, options->alpn.base, conn->alpn.len);
 
-	switch (initial_version) {
+	switch (packet_info->version) {
 	case ISC_QUIC_VERSION_V1:
-		version = NGTCP2_PROTO_VER_V1;
+		ngversion = NGTCP2_PROTO_VER_V1;
 		break;
 	case ISC_QUIC_VERSION_V2:
-		version = NGTCP2_PROTO_VER_V2;
+		ngversion = NGTCP2_PROTO_VER_V2;
 		break;
-	default:
+		UNREACHABLE();
+	case ISC_QUIC_VERSION_UNKNOWN:
+		CLEANUP(ISC_R_NOTIMPLEMENTED);
+	case ISC_QUIC_VERSION_INVALID:
+	case ISC_QUIC_VERSION__MAX:
 		UNREACHABLE();
 	}
 
-	r = ngtcp2_conn_server_new(&conn->inner, &dcid, &scid, &path, version,
+	r = ngtcp2_conn_server_new(&conn->inner, &dcid, &scid, &path, ngversion,
 				   &server_cb, &settings, &transport_params,
 				   &conn->mem, conn);
 	switch (r) {
@@ -2939,18 +3037,19 @@ isc_quic_conn_server_create(
 		CLEANUP(ISC_R_FAILURE);
 	}
 
-	/* Another thread beat us for this connection */
-	CHECK(isc_quic_router_add_cid(router, initial_dcid, isc_tid(), conn));
-
 	SSL_set_accept_state(tls);
 	CHECK(isc__quic_setup_tls(tls, conn));
 	ngtcp2_conn_set_tls_native_handle(conn->inner, tls);
 	tls = NULL;
 
-	/*
-	 * Probability is 2^{-160}, even these checks are actually not worth it
-	 * the slightest.
-	 */
+	/* Another thread beat us for this connection */
+	CHECK(isc_quic_router_add_cid(
+		router,
+		(isc_constregion_t){ packet_info->dcid.length,
+				     packet_info->dcid.raw },
+		isc_tid(), conn));
+
+	/* Failure probability is 2^{-160} */
 	result = isc_quic_router_add_cid(
 		router, (isc_constregion_t){ scid.datalen, scid.data },
 		isc_tid(), conn);
@@ -3022,6 +3121,13 @@ isc_quic_conn_handle_expiry(isc_quic_conn_t *conn) {
 	return ISC_R_CANCELED;
 }
 
+void
+isc_quic_conn_terminate(isc_quic_conn_t *conn) {
+	REQUIRE(VALID_CONNECTION(conn));
+
+	transition(conn, QUIC_CONN_STATE_TERMINATED);
+}
+
 isc_result_t
 isc_quic_conn_pull_packet(isc_quic_conn_t *conn, isc_region_t out,
 			  size_t *written, isc_sockaddr_t *from,
@@ -3072,14 +3178,13 @@ isc_quic_conn_push_packet(isc_quic_conn_t *conn, isc_constregion_t packet,
 		result = ISC_R_CRYPTOFAILURE;
 		break;
 	case NGTCP2_ERR_RETRY:
-		/* TODO(aydin) address validation */
 #if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
 		INSIST(ngtcp2_conn_is_server2(conn->inner));
 #else  /* NGTCP2_VERSION_NUM >= 0x011700 */
 		INSIST(ngtcp2_conn_is_server(conn->inner));
 #endif /* NGTCP2_VERSION_NUM >= 0x011700 */
-		result = ISC_R_CONNREFUSED;
-		break;
+		transition(conn, QUIC_CONN_STATE_TERMINATED);
+		return ISC_R_CONNREFUSED;
 	default:
 		ngtcp2_ccerr_set_liberr(&conn->ccerr, r, NULL, 0);
 		result = ISC_R_FAILURE;
