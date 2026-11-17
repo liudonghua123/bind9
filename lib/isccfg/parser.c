@@ -3076,6 +3076,26 @@ cfg_map_getname(const cfg_obj_t *mapobj) {
 	return isc_u16map_values(mapobj->value.map)[idx];
 }
 
+isc_result_t
+cfg_map_foreach(const cfg_obj_t *mapobj, cfg_map_callback_t callback,
+		void *arg) {
+	REQUIRE(cfg_obj_ismap(mapobj));
+	REQUIRE(callback != NULL);
+	const cfg_map_t *map = mapobj->value.map;
+	const uint16_t *keys = isc_u16map_keys(map);
+	void *const *values = isc_u16map_values(map);
+	for (size_t i = 0; i < map->count; i++) {
+		if (keys[i] == CFG_CLAUSE__ID) {
+			continue;
+		}
+		isc_result_t result = callback(keys[i], values[i], arg);
+		if (result != ISC_R_SUCCESS) {
+			return result;
+		}
+	}
+	return ISC_R_SUCCESS;
+}
+
 unsigned int
 cfg_map_count(const cfg_obj_t *mapobj) {
 	const cfg_map_t *map;

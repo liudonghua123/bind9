@@ -223,6 +223,15 @@ cfg_map_get(const cfg_obj_t *mapobj, enum cfg_clause name,
  * \li     #ISC_R_NOTFOUND                 - name not found in map
  */
 
+typedef isc_result_t (*cfg_map_callback_t)(enum cfg_clause  clause,
+					   const cfg_obj_t *obj, void *arg);
+
+isc_result_t
+cfg_map_foreach(const cfg_obj_t *mapobj, cfg_map_callback_t callback,
+		void *arg);
+/*%< Visit each clause (excluding the map name), stopping on callback failure.
+ */
+
 const cfg_obj_t *
 cfg_map_getname(const cfg_obj_t *mapobj);
 /*%<

@@ -1,0 +1,58 @@
+options {
+	{% include_indented "_common/options.conf.j2" %}
+	recursion no;
+	dnssec-validation no;
+	allow-new-zones yes;
+	allow-query { none; };
+	max-records-per-type 2;
+	notify no;
+};
+
+{% include "_common/controls.conf.j2" %}
+
+template generous {
+	type primary;
+	file "records4.db";
+	allow-query { any; };
+	max-records-per-type 4;
+	check-names ignore;
+};
+
+{% for view in ["global", "local"] %}
+view "@view@" {
+	{% if view == "global" %}
+	match-clients { 10.53.0.2; };
+	{% else %}
+	match-clients { any; };
+	allow-query { any; };
+	max-records-per-type 3;
+	check-names primary warn;
+	{% endif %}
+	zone "inherited.example" {
+		type primary;
+		file "records2.db";
+	};
+	zone "limited.example" {
+		type primary;
+		file "records3.db";
+		allow-query { any; };
+	};
+	zone "template.example" {
+		template generous;
+	};
+	zone "override.example" {
+		template generous;
+		max-records-per-type 2;
+	};
+	zone "checknames.example" {
+		type primary;
+		file "badname.db";
+		allow-query { any; };
+	};
+	zone "checknames-override.example" {
+		template generous;
+		file "badname.db";
+		check-names fail;
+	};
+};
+{% endfor %}

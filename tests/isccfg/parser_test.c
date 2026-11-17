@@ -655,6 +655,61 @@ ISC_RUN_TEST_IMPL(cfg_map_findclause_empty) {
 	assert_null(result);
 }
 
+static isc_result_t
+map_entry(enum cfg_clause clause, const cfg_obj_t *obj, void *arg) {
+	unsigned int *seen = arg;
+	switch (clause) {
+	case CFG_CLAUSE_NOTIFY:
+		assert_true(cfg_obj_asboolean(obj));
+		assert_int_equal(*seen & 1, 0);
+		*seen |= 1;
+		break;
+	case CFG_CLAUSE_NOTIFY_DELAY:
+		assert_int_equal(cfg_obj_asuint32(obj), 7);
+		assert_int_equal(*seen & 2, 0);
+		*seen |= 2;
+		break;
+	default:
+		fail_msg("unexpected clause %d", clause);
+	}
+	return ISC_R_SUCCESS;
+}
+
+static isc_result_t
+map_stop(enum cfg_clause clause ISC_ATTR_UNUSED,
+	 const cfg_obj_t *obj ISC_ATTR_UNUSED, void *arg) {
+	unsigned int *calls = arg;
+	(*calls)++;
+	return ISC_R_FAILURE;
+}
+
+ISC_RUN_TEST_IMPL(cfg_map_foreach) {
+	const char text[] =
+		"options { notify yes; notify-delay 7; "
+		"notify-cfg CDS { notify yes; notify-delay 7; }; };";
+	isc_buffer_t buffer;
+	cfg_obj_t *config = NULL;
+	const cfg_obj_t *options = NULL, *list = NULL;
+	isc_buffer_constinit(&buffer, text, sizeof(text) - 1);
+	isc_buffer_add(&buffer, sizeof(text) - 1);
+	assert_int_equal(cfg_parse_buffer(&buffer, "map-foreach", 0,
+					  &cfg_type_namedconf, 0, &config),
+			 ISC_R_SUCCESS);
+	assert_int_equal(cfg_map_get(config, CFG_CLAUSE_OPTIONS, &options),
+			 ISC_R_SUCCESS);
+	assert_int_equal(cfg_map_get(options, CFG_CLAUSE_NOTIFY_CFG, &list),
+			 ISC_R_SUCCESS);
+	const cfg_obj_t *map = cfg_listelt_value(cfg_list_first(list));
+	assert_non_null(cfg_map_getname(map));
+	unsigned int seen = 0;
+	assert_int_equal(cfg_map_foreach(map, map_entry, &seen), ISC_R_SUCCESS);
+	assert_int_equal(seen, 3);
+	unsigned int calls = 0;
+	assert_int_equal(cfg_map_foreach(map, map_stop, &calls), ISC_R_FAILURE);
+	assert_int_equal(calls, 1);
+	cfg_obj_detach(&config);
+}
+
 ISC_TEST_LIST_START
 
 ISC_TEST_ENTRY(tokens_roundtrip)
@@ -670,6 +725,7 @@ ISC_TEST_ENTRY(cfg_map_firstclause)
 ISC_TEST_ENTRY(cfg_map_nextclause)
 ISC_TEST_ENTRY(cfg_clone_copy)
 ISC_TEST_ENTRY(cfg_map_findclause_empty)
+ISC_TEST_ENTRY(cfg_map_foreach)
 
 ISC_TEST_LIST_END
 
