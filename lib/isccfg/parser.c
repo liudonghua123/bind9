@@ -3076,24 +3076,86 @@ cfg_map_getname(const cfg_obj_t *mapobj) {
 	return isc_u16map_values(mapobj->value.map)[idx];
 }
 
-isc_result_t
-cfg_map_foreach(const cfg_obj_t *mapobj, cfg_map_callback_t callback,
-		void *arg) {
-	REQUIRE(cfg_obj_ismap(mapobj));
-	REQUIRE(callback != NULL);
-	const cfg_map_t *map = mapobj->value.map;
-	const uint16_t *keys = isc_u16map_keys(map);
-	void *const *values = isc_u16map_values(map);
-	for (size_t i = 0; i < map->count; i++) {
-		if (keys[i] == CFG_CLAUSE__ID) {
-			continue;
-		}
-		isc_result_t result = callback(keys[i], values[i], arg);
-		if (result != ISC_R_SUCCESS) {
-			return result;
-		}
+const cfg_obj_t *
+cfg_map_get_with_default_obj(const cfg_obj_t *cfg, enum cfg_clause clause,
+			     const cfg_obj_t *fallback) {
+	const cfg_obj_t *obj = NULL;
+	if (cfg != NULL && cfg_map_get(cfg, clause, &obj) == ISC_R_SUCCESS) {
+		return obj;
 	}
-	return ISC_R_SUCCESS;
+	return fallback;
+}
+
+const cfg_obj_t *
+cfg_map_get2_with_default_obj(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+			      enum cfg_clause clause,
+			      const cfg_obj_t *fallback) {
+	const cfg_obj_t *obj = cfg_map_get_with_default_obj(cfg1, clause, NULL);
+	if (obj != NULL) {
+		return obj;
+	}
+	return cfg_map_get_with_default_obj(cfg2, clause, fallback);
+}
+
+bool
+cfg_map_get_with_default_bool(const cfg_obj_t *cfg, enum cfg_clause clause,
+			      bool fallback) {
+	const cfg_obj_t *obj = cfg_map_get_with_default_obj(cfg, clause, NULL);
+	return obj != NULL ? cfg_obj_asboolean(obj) : fallback;
+}
+
+bool
+cfg_map_get2_with_default_bool(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+			       enum cfg_clause clause, bool fallback) {
+	const cfg_obj_t *obj = cfg_map_get2_with_default_obj(cfg1, cfg2, clause,
+							     NULL);
+	return obj != NULL ? cfg_obj_asboolean(obj) : fallback;
+}
+
+uint32_t
+cfg_map_get_with_default_u32(const cfg_obj_t *cfg, enum cfg_clause clause,
+			     uint32_t fallback) {
+	const cfg_obj_t *obj = cfg_map_get_with_default_obj(cfg, clause, NULL);
+	return obj != NULL ? cfg_obj_asuint32(obj) : fallback;
+}
+
+uint32_t
+cfg_map_get2_with_default_u32(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+			      enum cfg_clause clause, uint32_t fallback) {
+	const cfg_obj_t *obj = cfg_map_get2_with_default_obj(cfg1, cfg2, clause,
+							     NULL);
+	return obj != NULL ? cfg_obj_asuint32(obj) : fallback;
+}
+
+const char *
+cfg_map_get_with_default_string(const cfg_obj_t *cfg, enum cfg_clause clause,
+				const char *fallback) {
+	const cfg_obj_t *obj = cfg_map_get_with_default_obj(cfg, clause, NULL);
+	return obj != NULL ? cfg_obj_asstring(obj) : fallback;
+}
+
+const char *
+cfg_map_get2_with_default_string(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+				 enum cfg_clause clause, const char *fallback) {
+	const cfg_obj_t *obj = cfg_map_get2_with_default_obj(cfg1, cfg2, clause,
+							     NULL);
+	return obj != NULL ? cfg_obj_asstring(obj) : fallback;
+}
+
+isc_sockaddr_t
+cfg_map_get_with_default_sockaddr(const cfg_obj_t *cfg, enum cfg_clause clause,
+				  isc_sockaddr_t fallback) {
+	const cfg_obj_t *obj = cfg_map_get_with_default_obj(cfg, clause, NULL);
+	return obj != NULL ? *cfg_obj_assockaddr(obj) : fallback;
+}
+
+isc_sockaddr_t
+cfg_map_get2_with_default_sockaddr(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+				   enum cfg_clause clause,
+				   isc_sockaddr_t fallback) {
+	const cfg_obj_t *obj = cfg_map_get2_with_default_obj(cfg1, cfg2, clause,
+							     NULL);
+	return obj != NULL ? *cfg_obj_assockaddr(obj) : fallback;
 }
 
 unsigned int

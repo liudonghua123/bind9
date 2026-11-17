@@ -29,6 +29,7 @@
 #include <isc/lib.h>
 #include <isc/log.h>
 #include <isc/mem.h>
+#include <isc/sockaddr.h>
 #include <isc/string.h>
 #include <isc/types.h>
 #include <isc/util.h>
@@ -655,59 +656,103 @@ ISC_RUN_TEST_IMPL(cfg_map_findclause_empty) {
 	assert_null(result);
 }
 
-static isc_result_t
-map_entry(enum cfg_clause clause, const cfg_obj_t *obj, void *arg) {
-	unsigned int *seen = arg;
-	switch (clause) {
-	case CFG_CLAUSE_NOTIFY:
-		assert_true(cfg_obj_asboolean(obj));
-		assert_int_equal(*seen & 1, 0);
-		*seen |= 1;
-		break;
-	case CFG_CLAUSE_NOTIFY_DELAY:
-		assert_int_equal(cfg_obj_asuint32(obj), 7);
-		assert_int_equal(*seen & 2, 0);
-		*seen |= 2;
-		break;
-	default:
-		fail_msg("unexpected clause %d", clause);
+ISC_RUN_TEST_IMPL(cfg_map_get_with_default) {
+	const char *texts[] = {
+		"options { notify no; max-records 0; key-directory \"\"; "
+		"notify-source 192.0.2.1; };",
+		"options { notify yes; max-records 7; key-directory \"keys\"; "
+		"notify-source 192.0.2.2; };",
+		"options {};",
+	};
+	cfg_obj_t *configs[3] = { NULL };
+	const cfg_obj_t *maps[4] = { NULL };
+	for (size_t i = 0; i < ARRAY_SIZE(configs); i++) {
+		isc_buffer_t buffer;
+		isc_buffer_constinit(&buffer, texts[i], strlen(texts[i]));
+		isc_buffer_add(&buffer, strlen(texts[i]));
+		assert_int_equal(cfg_parse_buffer(&buffer, "map-defaults", 0,
+						  &cfg_type_namedconf, 0,
+						  &configs[i]),
+				 ISC_R_SUCCESS);
+		assert_int_equal(
+			cfg_map_get(configs[i], CFG_CLAUSE_OPTIONS, &maps[i]),
+			ISC_R_SUCCESS);
 	}
-	return ISC_R_SUCCESS;
-}
-
-static isc_result_t
-map_stop(enum cfg_clause clause ISC_ATTR_UNUSED,
-	 const cfg_obj_t *obj ISC_ATTR_UNUSED, void *arg) {
-	unsigned int *calls = arg;
-	(*calls)++;
-	return ISC_R_FAILURE;
-}
-
-ISC_RUN_TEST_IMPL(cfg_map_foreach) {
-	const char text[] =
-		"options { notify yes; notify-delay 7; "
-		"notify-cfg CDS { notify yes; notify-delay 7; }; };";
-	isc_buffer_t buffer;
-	cfg_obj_t *config = NULL;
-	const cfg_obj_t *options = NULL, *list = NULL;
-	isc_buffer_constinit(&buffer, text, sizeof(text) - 1);
-	isc_buffer_add(&buffer, sizeof(text) - 1);
-	assert_int_equal(cfg_parse_buffer(&buffer, "map-foreach", 0,
-					  &cfg_type_namedconf, 0, &config),
-			 ISC_R_SUCCESS);
-	assert_int_equal(cfg_map_get(config, CFG_CLAUSE_OPTIONS, &options),
-			 ISC_R_SUCCESS);
-	assert_int_equal(cfg_map_get(options, CFG_CLAUSE_NOTIFY_CFG, &list),
-			 ISC_R_SUCCESS);
-	const cfg_obj_t *map = cfg_listelt_value(cfg_list_first(list));
-	assert_non_null(cfg_map_getname(map));
-	unsigned int seen = 0;
-	assert_int_equal(cfg_map_foreach(map, map_entry, &seen), ISC_R_SUCCESS);
-	assert_int_equal(seen, 3);
-	unsigned int calls = 0;
-	assert_int_equal(cfg_map_foreach(map, map_stop, &calls), ISC_R_FAILURE);
-	assert_int_equal(calls, 1);
-	cfg_obj_detach(&config);
+	isc_sockaddr_t fallback_address;
+	isc_sockaddr_any(&fallback_address);
+	const cfg_obj_t *addresses[2] = { NULL };
+	for (size_t i = 0; i < ARRAY_SIZE(addresses); i++) {
+		assert_int_equal(cfg_map_get(maps[i], CFG_CLAUSE_NOTIFY_SOURCE,
+					     &addresses[i]),
+				 ISC_R_SUCCESS);
+	}
+	/* Check both absent and NULL maps, precedence, and explicit zero/false.
+	 */
+	for (size_t i = 0; i < ARRAY_SIZE(maps); i++) {
+		assert_int_equal(cfg_map_get_with_default_bool(
+					 maps[i], CFG_CLAUSE_NOTIFY, true),
+				 i != 0);
+		assert_int_equal(cfg_map_get_with_default_u32(
+					 maps[i], CFG_CLAUSE_MAX_RECORDS, 99),
+				 i == 0	  ? 0
+				 : i == 1 ? 7
+					  : 99);
+		assert_string_equal(
+			cfg_map_get_with_default_string(
+				maps[i], CFG_CLAUSE_KEY_DIRECTORY, "fallback"),
+			i == 0	 ? ""
+			: i == 1 ? "keys"
+				 : "fallback");
+		isc_sockaddr_t address = cfg_map_get_with_default_sockaddr(
+			maps[i], CFG_CLAUSE_NOTIFY_SOURCE, fallback_address);
+		assert_true(isc_sockaddr_equal(
+			&address, i < 2 ? cfg_obj_assockaddr(addresses[i])
+					: &fallback_address));
+		assert_ptr_equal(
+			cfg_map_get_with_default_obj(
+				maps[i], CFG_CLAUSE_NOTIFY_SOURCE, configs[0]),
+			i < 2 ? addresses[i] : configs[0]);
+		for (size_t j = 0; j < ARRAY_SIZE(maps); j++) {
+			size_t chosen = i < 2 ? i : j;
+			assert_int_equal(cfg_map_get2_with_default_bool(
+						 maps[i], maps[j],
+						 CFG_CLAUSE_NOTIFY, true),
+					 chosen != 0);
+			assert_int_equal(cfg_map_get2_with_default_u32(
+						 maps[i], maps[j],
+						 CFG_CLAUSE_MAX_RECORDS, 99),
+					 chosen == 0   ? 0
+					 : chosen == 1 ? 7
+						       : 99);
+			assert_string_equal(cfg_map_get2_with_default_string(
+						    maps[i], maps[j],
+						    CFG_CLAUSE_KEY_DIRECTORY,
+						    "fallback"),
+					    chosen == 0	  ? ""
+					    : chosen == 1 ? "keys"
+							  : "fallback");
+			address = cfg_map_get2_with_default_sockaddr(
+				maps[i], maps[j], CFG_CLAUSE_NOTIFY_SOURCE,
+				fallback_address);
+			assert_true(isc_sockaddr_equal(
+				&address,
+				chosen < 2
+					? cfg_obj_assockaddr(addresses[chosen])
+					: &fallback_address));
+			assert_ptr_equal(
+				cfg_map_get2_with_default_obj(
+					maps[i], maps[j],
+					CFG_CLAUSE_NOTIFY_SOURCE, configs[0]),
+				chosen < 2 ? addresses[chosen] : configs[0]);
+		}
+	}
+	assert_null(cfg_map_get_with_default_string(
+		maps[2], CFG_CLAUSE_KEY_DIRECTORY, NULL));
+	assert_null(cfg_map_get2_with_default_string(
+		NULL, maps[2], CFG_CLAUSE_KEY_DIRECTORY, NULL));
+	for (size_t i = 0; i < ARRAY_SIZE(configs); i++) {
+		cfg_obj_detach(&configs[i]);
+	}
 }
 
 ISC_TEST_LIST_START
@@ -725,7 +770,7 @@ ISC_TEST_ENTRY(cfg_map_firstclause)
 ISC_TEST_ENTRY(cfg_map_nextclause)
 ISC_TEST_ENTRY(cfg_clone_copy)
 ISC_TEST_ENTRY(cfg_map_findclause_empty)
-ISC_TEST_ENTRY(cfg_map_foreach)
+ISC_TEST_ENTRY(cfg_map_get_with_default)
 
 ISC_TEST_LIST_END
 

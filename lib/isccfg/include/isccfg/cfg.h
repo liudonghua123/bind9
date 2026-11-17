@@ -223,14 +223,50 @@ cfg_map_get(const cfg_obj_t *mapobj, enum cfg_clause name,
  * \li     #ISC_R_NOTFOUND                 - name not found in map
  */
 
-typedef isc_result_t (*cfg_map_callback_t)(enum cfg_clause  clause,
-					   const cfg_obj_t *obj, void *arg);
-
-isc_result_t
-cfg_map_foreach(const cfg_obj_t *mapobj, cfg_map_callback_t callback,
-		void *arg);
-/*%< Visit each clause (excluding the map name), stopping on callback failure.
+/* Maps may be NULL. Return the fallback when the clause is absent.
+ * The two-map variants prefer cfg1 over cfg2. Returned pointers are borrowed.
  */
+const cfg_obj_t *
+cfg_map_get_with_default_obj(const cfg_obj_t *cfg, enum cfg_clause clause,
+			     const cfg_obj_t *fallback);
+
+const cfg_obj_t *
+cfg_map_get2_with_default_obj(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+			      enum cfg_clause  clause,
+			      const cfg_obj_t *fallback);
+
+bool
+cfg_map_get_with_default_bool(const cfg_obj_t *cfg, enum cfg_clause clause,
+			      bool fallback);
+
+bool
+cfg_map_get2_with_default_bool(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+			       enum cfg_clause clause, bool fallback);
+
+uint32_t
+cfg_map_get_with_default_u32(const cfg_obj_t *cfg, enum cfg_clause clause,
+			     uint32_t fallback);
+
+uint32_t
+cfg_map_get2_with_default_u32(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+			      enum cfg_clause clause, uint32_t fallback);
+
+const char *
+cfg_map_get_with_default_string(const cfg_obj_t *cfg, enum cfg_clause clause,
+				const char *fallback);
+
+const char *
+cfg_map_get2_with_default_string(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+				 enum cfg_clause clause, const char *fallback);
+
+isc_sockaddr_t
+cfg_map_get_with_default_sockaddr(const cfg_obj_t *cfg, enum cfg_clause clause,
+				  isc_sockaddr_t fallback);
+
+isc_sockaddr_t
+cfg_map_get2_with_default_sockaddr(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+				   enum cfg_clause clause,
+				   isc_sockaddr_t  fallback);
 
 const cfg_obj_t *
 cfg_map_getname(const cfg_obj_t *mapobj);
