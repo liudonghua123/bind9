@@ -114,8 +114,6 @@ typedef struct {
 	zone_notify_config_t	  notify_cfg[2];
 	dns_acl_t		 *acls[6];
 	dns_ipkeylist_t		  also_notify;
-	unsigned char		  report_channel[DNS_NAME_MAXWIRE];
-	unsigned int		  report_channel_length;
 	const cfg_obj_t		 *report_channel_source;
 	const cfg_obj_t		 *notify_source_config;
 } view_zone_defaults_t;

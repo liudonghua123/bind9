@@ -254,238 +254,227 @@ zone_max_journal_size(const cfg_obj_t *obj) {
 
 static view_zone_defaults_t
 zone_options(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
-	     view_zone_defaults_t defaults) {
-	const cfg_obj_t *obj = NULL;
+	     const view_zone_defaults_t *defaults) {
+	isc_result_t result = defaults->result;
+	dns_notifytype_t notify = defaults->notify;
+	const cfg_obj_t *notify_source_config = defaults->notify_source_config;
+	bool masterfile_format_set = defaults->masterfile_format_set;
+	dns_masterformat_t masterfile_format = defaults->masterfile_format;
+	const dns_master_style_t *masterfile_style = defaults->masterfile_style;
+	zone_notify_config_t notify_cfg[] = { defaults->notify_cfg[0],
+					      defaults->notify_cfg[1] };
+	const cfg_obj_t *obj;
 	obj = cfg_map_get2_with_default_obj(cfg1, cfg2, CFG_CLAUSE_NOTIFY,
 					    NULL);
 	if (obj != NULL) {
-		defaults.notify = zone_notify(obj);
-		defaults.notify_source_config = obj;
+		notify = zone_notify(obj);
+		notify_source_config = obj;
 	}
 	obj = cfg_map_get2_with_default_obj(cfg1, cfg2,
 					    CFG_CLAUSE_MASTERFILE_FORMAT, NULL);
 	if (obj != NULL) {
-		defaults.masterfile_format_set = true;
-		defaults.masterfile_format = strcasecmp(cfg_obj_asstring(obj),
-							"text") == 0
-						     ? dns_masterformat_text
-						     : dns_masterformat_raw;
+		masterfile_format_set = true;
+		masterfile_format = strcasecmp(cfg_obj_asstring(obj), "text") ==
+						    0
+					    ? dns_masterformat_text
+					    : dns_masterformat_raw;
 	}
 	obj = cfg_map_get2_with_default_obj(cfg1, cfg2,
 					    CFG_CLAUSE_MASTERFILE_STYLE, NULL);
 	if (obj != NULL) {
-		defaults.masterfile_style = strcasecmp(cfg_obj_asstring(obj),
-						       "full") == 0
-						    ? &dns_master_style_full
-						    : &dns_master_style_default;
-	}
-	obj = cfg_map_get2_with_default_obj(
-		cfg1, cfg2, CFG_CLAUSE_SEND_REPORT_CHANNEL, NULL);
-	if (obj != NULL) {
-		dns_fixedname_t fixed;
-		dns_name_t *name = dns_fixedname_initname(&fixed);
-		defaults.result = dns_name_fromstring(
-			name, cfg_obj_asstring(obj), dns_rootname, 0, NULL);
-		if (defaults.result != ISC_R_SUCCESS) {
-			return defaults;
-		}
-		defaults.report_channel_length = name->length;
-		memmove(defaults.report_channel, name->ndata, name->length);
-		defaults.report_channel_source = obj;
+		masterfile_style = strcasecmp(cfg_obj_asstring(obj), "full") ==
+						   0
+					   ? &dns_master_style_full
+					   : &dns_master_style_default;
 	}
 	obj = cfg_map_get2_with_default_obj(cfg1, cfg2, CFG_CLAUSE_NOTIFY_CFG,
 					    NULL);
 	if (obj != NULL) {
-		defaults.result = zone_notify_configs(obj, defaults.notify_cfg);
-		if (defaults.result != ISC_R_SUCCESS) {
-			return defaults;
-		}
+		result = zone_notify_configs(obj, notify_cfg);
 	}
-	view_zone_defaults_t values = {
-		.result = defaults.result,
+	return (view_zone_defaults_t){
+		.result = result,
 		.check_integrity = cfg_map_get2_with_default_bool(
 			cfg1, cfg2, CFG_CLAUSE_CHECK_INTEGRITY,
-			defaults.check_integrity),
+			defaults->check_integrity),
 		.check_sibling = cfg_map_get2_with_default_bool(
 			cfg1, cfg2, CFG_CLAUSE_CHECK_SIBLING,
-			defaults.check_sibling),
+			defaults->check_sibling),
 		.check_svcb = cfg_map_get2_with_default_bool(
-			cfg1, cfg2, CFG_CLAUSE_CHECK_SVCB, defaults.check_svcb),
+			cfg1, cfg2, CFG_CLAUSE_CHECK_SVCB,
+			defaults->check_svcb),
 		.check_wildcard = cfg_map_get2_with_default_bool(
 			cfg1, cfg2, CFG_CLAUSE_CHECK_WILDCARD,
-			defaults.check_wildcard),
+			defaults->check_wildcard),
 		.multi_master = cfg_map_get2_with_default_bool(
 			cfg1, cfg2, CFG_CLAUSE_MULTI_MASTER,
-			defaults.multi_master),
+			defaults->multi_master),
 		.notify_to_soa = cfg_map_get2_with_default_bool(
 			cfg1, cfg2, CFG_CLAUSE_NOTIFY_TO_SOA,
-			defaults.notify_to_soa),
+			defaults->notify_to_soa),
 		.nsec3_test_zone = cfg_map_get2_with_default_bool(
 			cfg1, cfg2, CFG_CLAUSE_NSEC3_TEST_ZONE,
-			defaults.nsec3_test_zone),
+			defaults->nsec3_test_zone),
 		.provide_zoneversion = cfg_map_get2_with_default_bool(
 			cfg1, cfg2, CFG_CLAUSE_PROVIDE_ZONEVERSION,
-			defaults.provide_zoneversion),
+			defaults->provide_zoneversion),
 		.request_expire = cfg_map_get2_with_default_bool(
 			cfg1, cfg2, CFG_CLAUSE_REQUEST_EXPIRE,
-			defaults.request_expire),
+			defaults->request_expire),
 		.request_ixfr = cfg_map_get2_with_default_bool(
 			cfg1, cfg2, CFG_CLAUSE_REQUEST_IXFR,
-			defaults.request_ixfr),
+			defaults->request_ixfr),
 		.try_tcp_refresh = cfg_map_get2_with_default_bool(
 			cfg1, cfg2, CFG_CLAUSE_TRY_TCP_REFRESH,
-			defaults.try_tcp_refresh),
+			defaults->try_tcp_refresh),
 		.zero_no_soa_ttl = cfg_map_get2_with_default_bool(
 			cfg1, cfg2, CFG_CLAUSE_ZERO_NO_SOA_TTL,
-			defaults.zero_no_soa_ttl),
+			defaults->zero_no_soa_ttl),
 		.dnssec_loadkeys_interval = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_DNSSEC_LOADKEYS_INTERVAL,
-			defaults.dnssec_loadkeys_interval),
+			defaults->dnssec_loadkeys_interval),
 		.max_records = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_MAX_RECORDS,
-			defaults.max_records),
+			defaults->max_records),
 		.max_records_per_type = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_MAX_RECORDS_PER_TYPE,
-			defaults.max_records_per_type),
+			defaults->max_records_per_type),
 		.max_refresh_time = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_MAX_REFRESH_TIME,
-			defaults.max_refresh_time),
+			defaults->max_refresh_time),
 		.max_retry_time = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_MAX_RETRY_TIME,
-			defaults.max_retry_time),
+			defaults->max_retry_time),
 		.max_transfer_idle_in = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_MAX_TRANSFER_IDLE_IN,
-			defaults.max_transfer_idle_in),
+			defaults->max_transfer_idle_in),
 		.max_transfer_idle_out = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_MAX_TRANSFER_IDLE_OUT,
-			defaults.max_transfer_idle_out),
+			defaults->max_transfer_idle_out),
 		.max_transfer_time_in = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_MAX_TRANSFER_TIME_IN,
-			defaults.max_transfer_time_in),
+			defaults->max_transfer_time_in),
 		.max_transfer_time_out = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_MAX_TRANSFER_TIME_OUT,
-			defaults.max_transfer_time_out),
+			defaults->max_transfer_time_out),
 		.max_types_per_name = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_MAX_TYPES_PER_NAME,
-			defaults.max_types_per_name),
+			defaults->max_types_per_name),
 		.min_refresh_time = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_MIN_REFRESH_TIME,
-			defaults.min_refresh_time),
+			defaults->min_refresh_time),
 		.min_retry_time = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_MIN_RETRY_TIME,
-			defaults.min_retry_time),
+			defaults->min_retry_time),
 		.notify_defer = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_NOTIFY_DEFER,
-			defaults.notify_defer),
+			defaults->notify_defer),
 		.notify_delay = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_NOTIFY_DELAY,
-			defaults.notify_delay),
+			defaults->notify_delay),
 		.request_ixfr_max_diffs = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_REQUEST_IXFR_MAX_DIFFS,
-			defaults.request_ixfr_max_diffs),
+			defaults->request_ixfr_max_diffs),
 		.sig_signing_nodes = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_SIG_SIGNING_NODES,
-			defaults.sig_signing_nodes),
+			defaults->sig_signing_nodes),
 		.sig_signing_signatures = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_SIG_SIGNING_SIGNATURES,
-			defaults.sig_signing_signatures),
+			defaults->sig_signing_signatures),
 		.sig_signing_type = cfg_map_get2_with_default_u32(
 			cfg1, cfg2, CFG_CLAUSE_SIG_SIGNING_TYPE,
-			defaults.sig_signing_type),
+			defaults->sig_signing_type),
 		.notify_source = cfg_map_get2_with_default_sockaddr(
 			cfg1, cfg2, CFG_CLAUSE_NOTIFY_SOURCE,
-			defaults.notify_source),
+			defaults->notify_source),
 		.notify_source_v6 = cfg_map_get2_with_default_sockaddr(
 			cfg1, cfg2, CFG_CLAUSE_NOTIFY_SOURCE_V6,
-			defaults.notify_source_v6),
+			defaults->notify_source_v6),
 		.parental_source = cfg_map_get2_with_default_sockaddr(
 			cfg1, cfg2, CFG_CLAUSE_PARENTAL_SOURCE,
-			defaults.parental_source),
+			defaults->parental_source),
 		.parental_source_v6 = cfg_map_get2_with_default_sockaddr(
 			cfg1, cfg2, CFG_CLAUSE_PARENTAL_SOURCE_V6,
-			defaults.parental_source_v6),
+			defaults->parental_source_v6),
 		.transfer_source = cfg_map_get2_with_default_sockaddr(
 			cfg1, cfg2, CFG_CLAUSE_TRANSFER_SOURCE,
-			defaults.transfer_source),
+			defaults->transfer_source),
 		.transfer_source_v6 = cfg_map_get2_with_default_sockaddr(
 			cfg1, cfg2, CFG_CLAUSE_TRANSFER_SOURCE_V6,
-			defaults.transfer_source_v6),
+			defaults->transfer_source_v6),
 		.check_dup_records = cfg_map_get2_with_default_cb(
 			cfg1, cfg2, CFG_CLAUSE_CHECK_DUP_RECORDS, zone_check,
-			defaults.check_dup_records),
+			defaults->check_dup_records),
 		.check_mx = cfg_map_get2_with_default_cb(
 			cfg1, cfg2, CFG_CLAUSE_CHECK_MX, zone_check,
-			defaults.check_mx),
+			defaults->check_mx),
 		.check_mx_cname = cfg_map_get2_with_default_cb(
 			cfg1, cfg2, CFG_CLAUSE_CHECK_MX_CNAME, zone_check,
-			defaults.check_mx_cname),
+			defaults->check_mx_cname),
 		.check_ns = cfg_map_get2_with_default_cb(
 			cfg1, cfg2, CFG_CLAUSE_CHECK_NS, zone_check,
-			defaults.check_ns),
+			defaults->check_ns),
 		.check_spf = cfg_map_get2_with_default_cb(
 			cfg1, cfg2, CFG_CLAUSE_CHECK_SPF, zone_check,
-			defaults.check_spf),
+			defaults->check_spf),
 		.check_srv_cname = cfg_map_get2_with_default_cb(
 			cfg1, cfg2, CFG_CLAUSE_CHECK_SRV_CNAME, zone_check,
-			defaults.check_srv_cname),
+			defaults->check_srv_cname),
 		/* Each zone type inherits independently when a list omits it.
 		 */
 		.check_names_primary = zone_check_names(
 			cfg1, dns_zone_primary,
 			zone_check_names(cfg2, dns_zone_primary,
-					 defaults.check_names_primary)),
+					 defaults->check_names_primary)),
 		.check_names_secondary = zone_check_names(
 			cfg1, dns_zone_secondary,
 			zone_check_names(cfg2, dns_zone_secondary,
-					 defaults.check_names_secondary)),
-		.notify = defaults.notify,
+					 defaults->check_names_secondary)),
+		.notify = notify,
 		.zone_statistics = cfg_map_get2_with_default_cb(
 			cfg1, cfg2, CFG_CLAUSE_ZONE_STATISTICS, zone_statistics,
-			defaults.zone_statistics),
+			defaults->zone_statistics),
 		.serial_update_method = cfg_map_get2_with_default_cb(
 			cfg1, cfg2, CFG_CLAUSE_SERIAL_UPDATE_METHOD,
 			zone_serial_update_method,
-			defaults.serial_update_method),
+			defaults->serial_update_method),
 		.max_journal_size = cfg_map_get2_with_default_i32_cb(
 			cfg1, cfg2, CFG_CLAUSE_MAX_JOURNAL_SIZE,
-			zone_max_journal_size, defaults.max_journal_size),
+			zone_max_journal_size, defaults->max_journal_size),
 		.max_ixfr_ratio = cfg_map_get2_with_default_u32_cb(
 			cfg1, cfg2, CFG_CLAUSE_MAX_IXFR_RATIO,
-			zone_max_ixfr_ratio, defaults.max_ixfr_ratio),
+			zone_max_ixfr_ratio, defaults->max_ixfr_ratio),
 		.min_transfer_rate = zone_transfer_rate(
 			cfg_map_get2_with_default_obj(
 				cfg1, cfg2, CFG_CLAUSE_MIN_TRANSFER_RATE_IN,
 				NULL),
-			defaults.min_transfer_rate),
+			defaults->min_transfer_rate),
 		.max_zone_ttl = cfg_map_get2_with_default_u32_cb(
 			cfg1, cfg2, CFG_CLAUSE_MAX_ZONE_TTL, zone_max_zone_ttl,
-			defaults.max_zone_ttl),
-		.masterfile_format = defaults.masterfile_format,
-		.masterfile_format_set = defaults.masterfile_format_set,
-		.masterfile_style = defaults.masterfile_style,
+			defaults->max_zone_ttl),
+		.masterfile_format = masterfile_format,
+		.masterfile_format_set = masterfile_format_set,
+		.masterfile_style = masterfile_style,
 		.ixfr_from_differences = cfg_map_get2_with_default_cb(
 			cfg1, cfg2, CFG_CLAUSE_IXFR_FROM_DIFFERENCES,
 			zone_ixfr_from_differences,
-			defaults.ixfr_from_differences),
+			defaults->ixfr_from_differences),
 		.dnssec_policy = cfg_map_get2_with_default_string(
 			cfg1, cfg2, CFG_CLAUSE_DNSSEC_POLICY,
-			defaults.dnssec_policy),
+			defaults->dnssec_policy),
 		.key_directory = cfg_map_get2_with_default_string(
 			cfg1, cfg2, CFG_CLAUSE_KEY_DIRECTORY,
-			defaults.key_directory),
-		.notify_cfg = { defaults.notify_cfg[0],
-				defaults.notify_cfg[1] },
-		.acls = { defaults.acls[0], defaults.acls[1], defaults.acls[2],
-			  defaults.acls[3], defaults.acls[4],
-			  defaults.acls[5] },
-		.also_notify = defaults.also_notify,
-		.report_channel_length = defaults.report_channel_length,
-		.report_channel_source = defaults.report_channel_source,
-		.notify_source_config = defaults.notify_source_config,
+			defaults->key_directory),
+		.notify_cfg = { notify_cfg[0], notify_cfg[1] },
+		.acls = { defaults->acls[0], defaults->acls[1],
+			  defaults->acls[2], defaults->acls[3],
+			  defaults->acls[4], defaults->acls[5] },
+		.also_notify = defaults->also_notify,
+		.report_channel_source = cfg_map_get2_with_default_obj(
+			cfg1, cfg2, CFG_CLAUSE_SEND_REPORT_CHANNEL,
+			defaults->report_channel_source),
+		.notify_source_config = notify_source_config,
 	};
-	memmove(values.report_channel, defaults.report_channel,
-		sizeof(values.report_channel));
-	return values;
 }
 
 view_zone_defaults_t
@@ -497,11 +486,12 @@ cfg_zone_defaults(const cfg_obj_t *config, const cfg_obj_t *vconfig,
 					    ? cfg_tuple_get(vconfig, "options")
 					    : NULL;
 	const cfg_obj_t *obj = NULL;
-	view_zone_defaults_t defaults = {
+	static const view_zone_defaults_t initial_defaults = {
 		.result = ISC_R_SUCCESS,
 		.masterfile_style = &dns_master_style_default,
 	};
-	defaults = zone_options(voptions, options, defaults);
+	view_zone_defaults_t defaults = zone_options(voptions, options,
+						     &initial_defaults);
 	if (defaults.result != ISC_R_SUCCESS) {
 		return defaults;
 	}
@@ -1313,7 +1303,7 @@ named_zone_configure(const cfg_obj_t *config,
 
 	toptions = named_zone_templateopts(config, zoptions);
 	view_zone_defaults_t values = zone_options(zoptions, toptions,
-						   *defaults);
+						   defaults);
 	CHECK(values.result);
 
 	/*
@@ -1642,18 +1632,13 @@ named_zone_configure(const cfg_obj_t *config,
 					   logreports);
 		}
 		{
-			dns_name_t report;
-			dns_name_init(&report);
-			isc_region_t region = {
-				.base = values.report_channel,
-				.length = values.report_channel_length
-			};
-			dns_name_fromregion(&report, &region);
-			dns_name_t *rad = &report;
-			const char *adstr =
-				cfg_obj_asstring(values.report_channel_source);
+			dns_fixedname_t fixed;
+			dns_name_t *rad = dns_fixedname_initname(&fixed);
 			dns_name_t *zn = dns_zone_getorigin(zone);
 			obj = values.report_channel_source;
+			const char *adstr = cfg_obj_asstring(obj);
+			CHECK(dns_name_fromstring(rad, adstr, dns_rootname, 0,
+						  NULL));
 			if (logreports || dns_name_isroot(rad)) {
 				/* Disable RC for error-logging zones or root */
 				dns_zone_setrad(zone, NULL);
