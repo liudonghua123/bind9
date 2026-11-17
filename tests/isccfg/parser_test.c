@@ -656,6 +656,15 @@ ISC_RUN_TEST_IMPL(cfg_map_findclause_empty) {
 	assert_null(result);
 }
 
+enum test_mode { test_mode_disabled, test_mode_enabled, test_mode_inherited };
+
+static int
+convert_test_mode(const cfg_obj_t *obj) {
+	function_called();
+	assert_non_null(obj);
+	return cfg_obj_asboolean(obj) ? test_mode_enabled : test_mode_disabled;
+}
+
 ISC_RUN_TEST_IMPL(cfg_map_get_with_default) {
 	const char *texts[] = {
 		"options { notify no; max-records 0; key-directory \"\"; "
@@ -689,6 +698,16 @@ ISC_RUN_TEST_IMPL(cfg_map_get_with_default) {
 	/* Check both absent and NULL maps, precedence, and explicit zero/false.
 	 */
 	for (size_t i = 0; i < ARRAY_SIZE(maps); i++) {
+		if (i < 2) {
+			expect_function_call(convert_test_mode);
+		}
+		assert_int_equal(
+			cfg_map_get_with_default_cb(maps[i], CFG_CLAUSE_NOTIFY,
+						    convert_test_mode,
+						    test_mode_inherited),
+			i == 0	 ? test_mode_disabled
+			: i == 1 ? test_mode_enabled
+				 : test_mode_inherited);
 		assert_int_equal(cfg_map_get_with_default_bool(
 					 maps[i], CFG_CLAUSE_NOTIFY, true),
 				 i != 0);
@@ -714,6 +733,16 @@ ISC_RUN_TEST_IMPL(cfg_map_get_with_default) {
 			i < 2 ? addresses[i] : configs[0]);
 		for (size_t j = 0; j < ARRAY_SIZE(maps); j++) {
 			size_t chosen = i < 2 ? i : j;
+			if (chosen < 2) {
+				expect_function_call(convert_test_mode);
+			}
+			assert_int_equal(
+				cfg_map_get2_with_default_cb(
+					maps[i], maps[j], CFG_CLAUSE_NOTIFY,
+					convert_test_mode, test_mode_inherited),
+				chosen == 0   ? test_mode_disabled
+				: chosen == 1 ? test_mode_enabled
+					      : test_mode_inherited);
 			assert_int_equal(cfg_map_get2_with_default_bool(
 						 maps[i], maps[j],
 						 CFG_CLAUSE_NOTIFY, true),

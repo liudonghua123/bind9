@@ -3097,6 +3097,24 @@ cfg_map_get2_with_default_obj(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 	return cfg_map_get_with_default_obj(cfg2, clause, fallback);
 }
 
+int
+cfg_map_get_with_default_cb(const cfg_obj_t *cfg, enum cfg_clause clause,
+			    cfg_enum_converter_t convert, int fallback) {
+	REQUIRE(convert != NULL);
+	const cfg_obj_t *obj = cfg_map_get_with_default_obj(cfg, clause, NULL);
+	return obj != NULL ? convert(obj) : fallback;
+}
+
+int
+cfg_map_get2_with_default_cb(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+			     enum cfg_clause clause,
+			     cfg_enum_converter_t convert, int fallback) {
+	REQUIRE(convert != NULL);
+	const cfg_obj_t *obj = cfg_map_get2_with_default_obj(cfg1, cfg2, clause,
+							     NULL);
+	return obj != NULL ? convert(obj) : fallback;
+}
+
 bool
 cfg_map_get_with_default_bool(const cfg_obj_t *cfg, enum cfg_clause clause,
 			      bool fallback) {

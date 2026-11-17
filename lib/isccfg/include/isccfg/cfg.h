@@ -235,6 +235,21 @@ cfg_map_get2_with_default_obj(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 			      enum cfg_clause  clause,
 			      const cfg_obj_t *fallback);
 
+/* Enum converters use int to share a compatible callback signature.
+ * The converter is called only for the first matching object, never for a
+ * missing clause. The fallback is returned unchanged when both maps miss.
+ */
+typedef int (*cfg_enum_converter_t)(const cfg_obj_t *obj);
+
+int
+cfg_map_get_with_default_cb(const cfg_obj_t *cfg, enum cfg_clause clause,
+			    cfg_enum_converter_t convert, int fallback);
+
+int
+cfg_map_get2_with_default_cb(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+			     enum cfg_clause	  clause,
+			     cfg_enum_converter_t convert, int fallback);
+
 bool
 cfg_map_get_with_default_bool(const cfg_obj_t *cfg, enum cfg_clause clause,
 			      bool fallback);

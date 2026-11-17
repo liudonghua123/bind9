@@ -67,7 +67,7 @@ typedef enum {
 
 #define ZONE_MAPS_SIZE 3
 
-static zone_check_t
+static int
 zone_check(const cfg_obj_t *obj) {
 	const char *mode = cfg_obj_asstring(obj);
 	if (strcasecmp(mode, "fail") == 0) {
@@ -174,40 +174,44 @@ zone_check_names(const cfg_obj_t *cfg, dns_zonetype_t type,
 	return fallback;
 }
 
+static int
+zone_statistics(const cfg_obj_t *obj) {
+	if (cfg_obj_isboolean(obj)) {
+		return cfg_obj_asboolean(obj) ? dns_zonestat_full
+					      : dns_zonestat_none;
+	} else {
+		const char *str = cfg_obj_asstring(obj);
+		return strcasecmp(str, "full") == 0    ? dns_zonestat_full
+		       : strcasecmp(str, "terse") == 0 ? dns_zonestat_terse
+						       : dns_zonestat_none;
+	}
+}
+
+static int
+zone_serial_update_method(const cfg_obj_t *obj) {
+	const char *str = cfg_obj_asstring(obj);
+	return strcasecmp(str, "unixtime") == 0 ? dns_updatemethod_unixtime
+	       : strcasecmp(str, "date") == 0	? dns_updatemethod_date
+						: dns_updatemethod_increment;
+}
+
+static int
+zone_ixfr_from_differences(const cfg_obj_t *obj) {
+	if (cfg_obj_isboolean(obj)) {
+		return cfg_obj_asboolean(obj) ? zone_ixfr_yes : zone_ixfr_no;
+	} else {
+		const char *str = cfg_obj_asstring(obj);
+		return (strcasecmp(str, "primary") == 0 ||
+			strcasecmp(str, "master") == 0)
+			       ? zone_ixfr_primary
+			       : zone_ixfr_secondary;
+	}
+}
+
 static view_zone_defaults_t
 zone_options(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 	     view_zone_defaults_t defaults) {
 	const cfg_obj_t *obj = NULL;
-	obj = cfg_map_get2_with_default_obj(cfg1, cfg2,
-					    CFG_CLAUSE_CHECK_DUP_RECORDS, NULL);
-	if (obj != NULL) {
-		defaults.check_dup_records = zone_check(obj);
-	}
-	obj = cfg_map_get2_with_default_obj(cfg1, cfg2, CFG_CLAUSE_CHECK_MX,
-					    NULL);
-	if (obj != NULL) {
-		defaults.check_mx = zone_check(obj);
-	}
-	obj = cfg_map_get2_with_default_obj(cfg1, cfg2,
-					    CFG_CLAUSE_CHECK_MX_CNAME, NULL);
-	if (obj != NULL) {
-		defaults.check_mx_cname = zone_check(obj);
-	}
-	obj = cfg_map_get2_with_default_obj(cfg1, cfg2, CFG_CLAUSE_CHECK_NS,
-					    NULL);
-	if (obj != NULL) {
-		defaults.check_ns = zone_check(obj);
-	}
-	obj = cfg_map_get2_with_default_obj(cfg1, cfg2, CFG_CLAUSE_CHECK_SPF,
-					    NULL);
-	if (obj != NULL) {
-		defaults.check_spf = zone_check(obj);
-	}
-	obj = cfg_map_get2_with_default_obj(cfg1, cfg2,
-					    CFG_CLAUSE_CHECK_SRV_CNAME, NULL);
-	if (obj != NULL) {
-		defaults.check_srv_cname = zone_check(obj);
-	}
 	obj = cfg_map_get2_with_default_obj(cfg1, cfg2, CFG_CLAUSE_NOTIFY,
 					    NULL);
 	if (obj != NULL) {
@@ -266,49 +270,6 @@ zone_options(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 			cfg_obj_asuint32(cfg_tuple_get(obj, "traffic_bytes"));
 		defaults.min_transfer_minutes =
 			cfg_obj_asuint32(cfg_tuple_get(obj, "time_minutes"));
-	}
-	obj = cfg_map_get2_with_default_obj(cfg1, cfg2,
-					    CFG_CLAUSE_ZONE_STATISTICS, NULL);
-	if (obj != NULL) {
-		if (cfg_obj_isboolean(obj)) {
-			defaults.zone_statistics = cfg_obj_asboolean(obj)
-							   ? dns_zonestat_full
-							   : dns_zonestat_none;
-		} else {
-			const char *str = cfg_obj_asstring(obj);
-			defaults.zone_statistics =
-				strcasecmp(str, "full") == 0 ? dns_zonestat_full
-				: strcasecmp(str, "terse") == 0
-					? dns_zonestat_terse
-					: dns_zonestat_none;
-		}
-	}
-	obj = cfg_map_get2_with_default_obj(
-		cfg1, cfg2, CFG_CLAUSE_SERIAL_UPDATE_METHOD, NULL);
-	if (obj != NULL) {
-		const char *str = cfg_obj_asstring(obj);
-		defaults.serial_update_method =
-			strcasecmp(str, "unixtime") == 0
-				? dns_updatemethod_unixtime
-			: strcasecmp(str, "date") == 0
-				? dns_updatemethod_date
-				: dns_updatemethod_increment;
-	}
-	obj = cfg_map_get2_with_default_obj(
-		cfg1, cfg2, CFG_CLAUSE_IXFR_FROM_DIFFERENCES, NULL);
-	if (obj != NULL) {
-		if (cfg_obj_isboolean(obj)) {
-			defaults.ixfr_from_differences = cfg_obj_asboolean(obj)
-								 ? zone_ixfr_yes
-								 : zone_ixfr_no;
-		} else {
-			const char *str = cfg_obj_asstring(obj);
-			defaults.ixfr_from_differences =
-				(strcasecmp(str, "primary") == 0 ||
-				 strcasecmp(str, "master") == 0)
-					? zone_ixfr_primary
-					: zone_ixfr_secondary;
-		}
 	}
 	obj = cfg_map_get2_with_default_obj(
 		cfg1, cfg2, CFG_CLAUSE_SEND_REPORT_CHANNEL, NULL);
@@ -441,12 +402,24 @@ zone_options(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 		.transfer_source_v6 = cfg_map_get2_with_default_sockaddr(
 			cfg1, cfg2, CFG_CLAUSE_TRANSFER_SOURCE_V6,
 			defaults.transfer_source_v6),
-		.check_dup_records = defaults.check_dup_records,
-		.check_mx = defaults.check_mx,
-		.check_mx_cname = defaults.check_mx_cname,
-		.check_ns = defaults.check_ns,
-		.check_spf = defaults.check_spf,
-		.check_srv_cname = defaults.check_srv_cname,
+		.check_dup_records = cfg_map_get2_with_default_cb(
+			cfg1, cfg2, CFG_CLAUSE_CHECK_DUP_RECORDS, zone_check,
+			defaults.check_dup_records),
+		.check_mx = cfg_map_get2_with_default_cb(
+			cfg1, cfg2, CFG_CLAUSE_CHECK_MX, zone_check,
+			defaults.check_mx),
+		.check_mx_cname = cfg_map_get2_with_default_cb(
+			cfg1, cfg2, CFG_CLAUSE_CHECK_MX_CNAME, zone_check,
+			defaults.check_mx_cname),
+		.check_ns = cfg_map_get2_with_default_cb(
+			cfg1, cfg2, CFG_CLAUSE_CHECK_NS, zone_check,
+			defaults.check_ns),
+		.check_spf = cfg_map_get2_with_default_cb(
+			cfg1, cfg2, CFG_CLAUSE_CHECK_SPF, zone_check,
+			defaults.check_spf),
+		.check_srv_cname = cfg_map_get2_with_default_cb(
+			cfg1, cfg2, CFG_CLAUSE_CHECK_SRV_CNAME, zone_check,
+			defaults.check_srv_cname),
 		/* Each zone type inherits independently when a list omits it.
 		 */
 		.check_names_primary = zone_check_names(
@@ -458,8 +431,13 @@ zone_options(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 			zone_check_names(cfg2, dns_zone_secondary,
 					 defaults.check_names_secondary)),
 		.notify = defaults.notify,
-		.zone_statistics = defaults.zone_statistics,
-		.serial_update_method = defaults.serial_update_method,
+		.zone_statistics = cfg_map_get2_with_default_cb(
+			cfg1, cfg2, CFG_CLAUSE_ZONE_STATISTICS, zone_statistics,
+			defaults.zone_statistics),
+		.serial_update_method = cfg_map_get2_with_default_cb(
+			cfg1, cfg2, CFG_CLAUSE_SERIAL_UPDATE_METHOD,
+			zone_serial_update_method,
+			defaults.serial_update_method),
 		.max_journal_size = defaults.max_journal_size,
 		.max_ixfr_ratio = defaults.max_ixfr_ratio,
 		.min_transfer_bytes = defaults.min_transfer_bytes,
@@ -468,7 +446,10 @@ zone_options(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 		.masterfile_format = defaults.masterfile_format,
 		.masterfile_format_set = defaults.masterfile_format_set,
 		.masterfile_style = defaults.masterfile_style,
-		.ixfr_from_differences = defaults.ixfr_from_differences,
+		.ixfr_from_differences = cfg_map_get2_with_default_cb(
+			cfg1, cfg2, CFG_CLAUSE_IXFR_FROM_DIFFERENCES,
+			zone_ixfr_from_differences,
+			defaults.ixfr_from_differences),
 		.dnssec_policy = cfg_map_get2_with_default_string(
 			cfg1, cfg2, CFG_CLAUSE_DNSSEC_POLICY,
 			defaults.dnssec_policy),
