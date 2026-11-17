@@ -208,6 +208,38 @@ zone_ixfr_from_differences(const cfg_obj_t *obj) {
 	}
 }
 
+static zone_transfer_rate_t
+zone_transfer_rate(const cfg_obj_t *obj, zone_transfer_rate_t fallback) {
+	if (obj == NULL) {
+		return fallback;
+	}
+	return (zone_transfer_rate_t){
+		.bytes = cfg_obj_asuint32(cfg_tuple_get(obj, "traffic_bytes")),
+		.minutes = cfg_obj_asuint32(cfg_tuple_get(obj, "time_minutes")),
+	};
+}
+
+static uint32_t
+zone_max_zone_ttl(const cfg_obj_t *obj) {
+	return cfg_obj_isduration(obj) ? cfg_obj_asduration(obj) : 0;
+}
+
+static uint32_t
+zone_max_ixfr_ratio(const cfg_obj_t *obj) {
+	return cfg_obj_isstring(obj) ? 0 : cfg_obj_aspercentage(obj);
+}
+
+static int32_t
+zone_max_journal_size(const cfg_obj_t *obj) {
+	if (cfg_obj_isstring(obj)) {
+		return strcasecmp(cfg_obj_asstring(obj), "unlimited") == 0
+			       ? DNS_JOURNAL_SIZE_MAX
+			       : -1;
+	} else {
+		return (uint32_t)cfg_obj_asuint64(obj);
+	}
+}
+
 static view_zone_defaults_t
 zone_options(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 	     view_zone_defaults_t defaults) {
@@ -234,42 +266,6 @@ zone_options(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 						       "full") == 0
 						    ? &dns_master_style_full
 						    : &dns_master_style_default;
-	}
-	obj = cfg_map_get2_with_default_obj(cfg1, cfg2, CFG_CLAUSE_MAX_ZONE_TTL,
-					    NULL);
-	if (obj != NULL) {
-		defaults.max_zone_ttl = cfg_obj_isduration(obj)
-						? cfg_obj_asduration(obj)
-						: 0;
-	}
-	obj = cfg_map_get2_with_default_obj(cfg1, cfg2,
-					    CFG_CLAUSE_MAX_IXFR_RATIO, NULL);
-	if (obj != NULL) {
-		defaults.max_ixfr_ratio = cfg_obj_isstring(obj)
-						  ? 0
-						  : cfg_obj_aspercentage(obj);
-	}
-	obj = cfg_map_get2_with_default_obj(cfg1, cfg2,
-					    CFG_CLAUSE_MAX_JOURNAL_SIZE, NULL);
-	if (obj != NULL) {
-		if (cfg_obj_isstring(obj)) {
-			defaults.max_journal_size =
-				strcasecmp(cfg_obj_asstring(obj),
-					   "unlimited") == 0
-					? DNS_JOURNAL_SIZE_MAX
-					: -1;
-		} else {
-			defaults.max_journal_size =
-				(uint32_t)cfg_obj_asuint64(obj);
-		}
-	}
-	obj = cfg_map_get2_with_default_obj(
-		cfg1, cfg2, CFG_CLAUSE_MIN_TRANSFER_RATE_IN, NULL);
-	if (obj != NULL) {
-		defaults.min_transfer_bytes =
-			cfg_obj_asuint32(cfg_tuple_get(obj, "traffic_bytes"));
-		defaults.min_transfer_minutes =
-			cfg_obj_asuint32(cfg_tuple_get(obj, "time_minutes"));
 	}
 	obj = cfg_map_get2_with_default_obj(
 		cfg1, cfg2, CFG_CLAUSE_SEND_REPORT_CHANNEL, NULL);
@@ -438,11 +434,20 @@ zone_options(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 			cfg1, cfg2, CFG_CLAUSE_SERIAL_UPDATE_METHOD,
 			zone_serial_update_method,
 			defaults.serial_update_method),
-		.max_journal_size = defaults.max_journal_size,
-		.max_ixfr_ratio = defaults.max_ixfr_ratio,
-		.min_transfer_bytes = defaults.min_transfer_bytes,
-		.min_transfer_minutes = defaults.min_transfer_minutes,
-		.max_zone_ttl = defaults.max_zone_ttl,
+		.max_journal_size = cfg_map_get2_with_default_i32_cb(
+			cfg1, cfg2, CFG_CLAUSE_MAX_JOURNAL_SIZE,
+			zone_max_journal_size, defaults.max_journal_size),
+		.max_ixfr_ratio = cfg_map_get2_with_default_u32_cb(
+			cfg1, cfg2, CFG_CLAUSE_MAX_IXFR_RATIO,
+			zone_max_ixfr_ratio, defaults.max_ixfr_ratio),
+		.min_transfer_rate = zone_transfer_rate(
+			cfg_map_get2_with_default_obj(
+				cfg1, cfg2, CFG_CLAUSE_MIN_TRANSFER_RATE_IN,
+				NULL),
+			defaults.min_transfer_rate),
+		.max_zone_ttl = cfg_map_get2_with_default_u32_cb(
+			cfg1, cfg2, CFG_CLAUSE_MAX_ZONE_TTL, zone_max_zone_ttl,
+			defaults.max_zone_ttl),
 		.masterfile_format = defaults.masterfile_format,
 		.masterfile_format_set = defaults.masterfile_format_set,
 		.masterfile_style = defaults.masterfile_style,
@@ -1930,8 +1935,8 @@ named_zone_configure(const cfg_obj_t *config,
 		}
 		dns_zone_setoption(mayberaw, DNS_ZONEOPT_MULTIMASTER, multi);
 
-		uint32_t traffic_bytes = values.min_transfer_bytes;
-		uint32_t time_minutes = values.min_transfer_minutes;
+		uint32_t traffic_bytes = values.min_transfer_rate.bytes;
+		uint32_t time_minutes = values.min_transfer_rate.minutes;
 		dns_zone_setminxfrratein(mayberaw, traffic_bytes,
 					 transferinsecs ? time_minutes
 							: time_minutes * 60);

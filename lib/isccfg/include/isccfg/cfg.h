@@ -250,6 +250,29 @@ cfg_map_get2_with_default_cb(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 			     enum cfg_clause	  clause,
 			     cfg_enum_converter_t convert, int fallback);
 
+typedef uint32_t (*cfg_u32_converter_t)(const cfg_obj_t *obj);
+
+uint32_t
+cfg_map_get_with_default_u32_cb(const cfg_obj_t *cfg, enum cfg_clause clause,
+				cfg_u32_converter_t convert, uint32_t fallback);
+
+uint32_t
+cfg_map_get2_with_default_u32_cb(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+				 enum cfg_clause     clause,
+				 cfg_u32_converter_t convert,
+				 uint32_t	     fallback);
+
+typedef int32_t (*cfg_i32_converter_t)(const cfg_obj_t *obj);
+
+int32_t
+cfg_map_get_with_default_i32_cb(const cfg_obj_t *cfg, enum cfg_clause clause,
+				cfg_i32_converter_t convert, int32_t fallback);
+
+int32_t
+cfg_map_get2_with_default_i32_cb(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+				 enum cfg_clause     clause,
+				 cfg_i32_converter_t convert, int32_t fallback);
+
 bool
 cfg_map_get_with_default_bool(const cfg_obj_t *cfg, enum cfg_clause clause,
 			      bool fallback);

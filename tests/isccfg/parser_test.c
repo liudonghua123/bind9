@@ -665,6 +665,20 @@ convert_test_mode(const cfg_obj_t *obj) {
 	return cfg_obj_asboolean(obj) ? test_mode_enabled : test_mode_disabled;
 }
 
+static uint32_t
+convert_test_u32(const cfg_obj_t *obj) {
+	function_called();
+	assert_non_null(obj);
+	return cfg_obj_asboolean(obj) ? 0 : UINT32_MAX;
+}
+
+static int32_t
+convert_test_i32(const cfg_obj_t *obj) {
+	function_called();
+	assert_non_null(obj);
+	return cfg_obj_asboolean(obj) ? INT32_MAX : INT32_MIN;
+}
+
 ISC_RUN_TEST_IMPL(cfg_map_get_with_default) {
 	const char *texts[] = {
 		"options { notify no; max-records 0; key-directory \"\"; "
@@ -698,6 +712,24 @@ ISC_RUN_TEST_IMPL(cfg_map_get_with_default) {
 	/* Check both absent and NULL maps, precedence, and explicit zero/false.
 	 */
 	for (size_t i = 0; i < ARRAY_SIZE(maps); i++) {
+		if (i < 2) {
+			expect_function_call(convert_test_u32);
+		}
+		assert_int_equal(cfg_map_get_with_default_u32_cb(
+					 maps[i], CFG_CLAUSE_NOTIFY,
+					 convert_test_u32, 17),
+				 i == 0	  ? UINT32_MAX
+				 : i == 1 ? 0
+					  : 17);
+		if (i < 2) {
+			expect_function_call(convert_test_i32);
+		}
+		assert_int_equal(cfg_map_get_with_default_i32_cb(
+					 maps[i], CFG_CLAUSE_NOTIFY,
+					 convert_test_i32, -1),
+				 i == 0	  ? INT32_MIN
+				 : i == 1 ? INT32_MAX
+					  : -1);
 		if (i < 2) {
 			expect_function_call(convert_test_mode);
 		}
@@ -733,6 +765,26 @@ ISC_RUN_TEST_IMPL(cfg_map_get_with_default) {
 			i < 2 ? addresses[i] : configs[0]);
 		for (size_t j = 0; j < ARRAY_SIZE(maps); j++) {
 			size_t chosen = i < 2 ? i : j;
+			if (chosen < 2) {
+				expect_function_call(convert_test_u32);
+			}
+			assert_int_equal(cfg_map_get2_with_default_u32_cb(
+						 maps[i], maps[j],
+						 CFG_CLAUSE_NOTIFY,
+						 convert_test_u32, 17),
+					 chosen == 0   ? UINT32_MAX
+					 : chosen == 1 ? 0
+						       : 17);
+			if (chosen < 2) {
+				expect_function_call(convert_test_i32);
+			}
+			assert_int_equal(cfg_map_get2_with_default_i32_cb(
+						 maps[i], maps[j],
+						 CFG_CLAUSE_NOTIFY,
+						 convert_test_i32, -1),
+					 chosen == 0   ? INT32_MIN
+					 : chosen == 1 ? INT32_MAX
+						       : -1);
 			if (chosen < 2) {
 				expect_function_call(convert_test_mode);
 			}

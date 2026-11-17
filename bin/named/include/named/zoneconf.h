@@ -48,6 +48,11 @@ typedef struct {
 } zone_notify_config_t;
 
 typedef struct {
+	uint32_t bytes;
+	uint32_t minutes;
+} zone_transfer_rate_t;
+
+typedef struct {
 	isc_result_t		  result;
 	bool			  check_integrity;
 	bool			  check_sibling;
@@ -98,8 +103,7 @@ typedef struct {
 	dns_updatemethod_t	  serial_update_method;
 	int32_t			  max_journal_size;
 	uint32_t		  max_ixfr_ratio;
-	uint32_t		  min_transfer_bytes;
-	uint32_t		  min_transfer_minutes;
+	zone_transfer_rate_t	  min_transfer_rate;
 	dns_ttl_t		  max_zone_ttl;
 	dns_masterformat_t	  masterfile_format;
 	bool			  masterfile_format_set;

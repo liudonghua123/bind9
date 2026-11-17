@@ -3115,6 +3115,45 @@ cfg_map_get2_with_default_cb(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 	return obj != NULL ? convert(obj) : fallback;
 }
 
+uint32_t
+cfg_map_get_with_default_u32_cb(const cfg_obj_t *cfg, enum cfg_clause clause,
+				cfg_u32_converter_t convert,
+				uint32_t fallback) {
+	REQUIRE(convert != NULL);
+	const cfg_obj_t *obj = cfg_map_get_with_default_obj(cfg, clause, NULL);
+	return obj != NULL ? convert(obj) : fallback;
+}
+
+uint32_t
+cfg_map_get2_with_default_u32_cb(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+				 enum cfg_clause clause,
+				 cfg_u32_converter_t convert,
+				 uint32_t fallback) {
+	REQUIRE(convert != NULL);
+	const cfg_obj_t *obj = cfg_map_get2_with_default_obj(cfg1, cfg2, clause,
+							     NULL);
+	return obj != NULL ? convert(obj) : fallback;
+}
+
+int32_t
+cfg_map_get_with_default_i32_cb(const cfg_obj_t *cfg, enum cfg_clause clause,
+				cfg_i32_converter_t convert, int32_t fallback) {
+	REQUIRE(convert != NULL);
+	const cfg_obj_t *obj = cfg_map_get_with_default_obj(cfg, clause, NULL);
+	return obj != NULL ? convert(obj) : fallback;
+}
+
+int32_t
+cfg_map_get2_with_default_i32_cb(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
+				 enum cfg_clause clause,
+				 cfg_i32_converter_t convert,
+				 int32_t fallback) {
+	REQUIRE(convert != NULL);
+	const cfg_obj_t *obj = cfg_map_get2_with_default_obj(cfg1, cfg2, clause,
+							     NULL);
+	return obj != NULL ? convert(obj) : fallback;
+}
+
 bool
 cfg_map_get_with_default_bool(const cfg_obj_t *cfg, enum cfg_clause clause,
 			      bool fallback) {
