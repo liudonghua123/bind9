@@ -100,3 +100,12 @@ def test_defaults_dynamic_and_reconfig(ns1):
     # The template override still wins over the replacement view ACL.
     answer = isctest.query.tcp(query, ns1.ip, source="10.53.0.3")
     assert len(answer.answer[0]) == 3
+
+
+def test_undefined_inherited_also_notify(ns1):
+    cmd = ns1.rndc(
+        'addzone notify.example in local { type primary; file "records2.db"; '
+        "notify explicit; };",
+        raise_on_exception=False,
+    )
+    assert cmd.rc == 1

@@ -469,7 +469,6 @@ zone_options(const cfg_obj_t *cfg1, const cfg_obj_t *cfg2,
 		.acls = { defaults->acls[0], defaults->acls[1],
 			  defaults->acls[2], defaults->acls[3],
 			  defaults->acls[4], defaults->acls[5] },
-		.also_notify = defaults->also_notify,
 		.report_channel_source = cfg_map_get2_with_default_obj(
 			cfg1, cfg2, CFG_CLAUSE_SEND_REPORT_CHANNEL,
 			defaults->report_channel_source),
@@ -512,12 +511,8 @@ cfg_zone_defaults(const cfg_obj_t *config, const cfg_obj_t *vconfig,
 			return defaults;
 		}
 	}
-	obj = cfg_map_get2_with_default_obj(voptions, options,
-					    CFG_CLAUSE_ALSO_NOTIFY, NULL);
-	if (obj != NULL) {
-		defaults.result = named_config_getipandkeylist(
-			config, obj, isc_g_mctx, &defaults.also_notify);
-	}
+	defaults.also_notify = cfg_map_get2_with_default_obj(
+		voptions, options, CFG_CLAUSE_ALSO_NOTIFY, NULL);
 	return defaults;
 }
 
@@ -528,7 +523,6 @@ named_zone_defaults_clear(view_zone_defaults_t *defaults) {
 			dns_acl_detach(&defaults->acls[i]);
 		}
 	}
-	dns_ipkeylist_clear(isc_g_mctx, &defaults->also_notify);
 }
 
 /*%
@@ -1509,8 +1503,6 @@ named_zone_configure(const cfg_obj_t *config,
 		}
 		dns_zone_setnotifytype(zone, dns_rdatatype_soa, notifytype);
 
-		obj = cfg_map_get2_with_default_obj(
-			zoptions, toptions, CFG_CLAUSE_ALSO_NOTIFY, NULL);
 		if (notifytype == dns_notifytype_yes ||
 		    notifytype == dns_notifytype_explicit ||
 		    (notifytype == dns_notifytype_masteronly &&
@@ -1519,6 +1511,9 @@ named_zone_configure(const cfg_obj_t *config,
 			dns_ipkeylist_t ipkl;
 			dns_ipkeylist_init(&ipkl);
 
+			obj = cfg_map_get2_with_default_obj(
+				zoptions, toptions, CFG_CLAUSE_ALSO_NOTIFY,
+				defaults->also_notify);
 			if (obj != NULL) {
 				result = named_config_getipandkeylist(
 					config, obj, mctx, &ipkl);
@@ -1527,11 +1522,9 @@ named_zone_configure(const cfg_obj_t *config,
 					goto cleanup;
 				}
 			}
-			const dns_ipkeylist_t *dest =
-				obj != NULL ? &ipkl : &defaults->also_notify;
-			dns_zone_setalsonotify(zone, dest->addrs, dest->sources,
-					       dest->keys, dest->tlss,
-					       dest->count);
+			dns_zone_setalsonotify(zone, ipkl.addrs, ipkl.sources,
+					       ipkl.keys, ipkl.tlss,
+					       ipkl.count);
 			dns_ipkeylist_clear(mctx, &ipkl);
 		} else {
 			dns_zone_setalsonotify(zone, NULL, NULL, NULL, NULL, 0);
