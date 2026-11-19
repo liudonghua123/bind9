@@ -187,6 +187,9 @@ view "fourth" {
 			notify-delay 3;
 			notify-source 192.0.2.1;
 			notify-source-v6 2001:db8::1;
+			notify-endpoints {
+				192.0.3.3;
+			};
 		};
 		notify-cfg "CDS" {
 			notify no;

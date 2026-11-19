@@ -83,8 +83,7 @@ dns_zone_setnotifytype(dns_zone_t *zone, dns_rdatatype_t type,
 		zone->notifysoa.notifytype = notifytype;
 		break;
 	case dns_rdatatype_cds:
-		INSIST(notifytype == dns_notifytype_no ||
-		       notifytype == dns_notifytype_yes);
+		INSIST(notifytype != dns_notifytype_masteronly);
 		zone->notifycds.notifytype = notifytype;
 		break;
 	default:
