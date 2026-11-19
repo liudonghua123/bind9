@@ -525,15 +525,16 @@ dns_zone_create(dns_zone_t **zonep, isc_mem_t *mctx, isc_tid_t tid) {
 	isc_refcount_init(&zone->irefs, 0);
 	dns_name_init(&zone->origin);
 
+	dns_notifyctx_init(&zone->notifysoa, dns_rdatatype_soa, now);
+	dns_notifyctx_init(&zone->notifycds, dns_rdatatype_cds, now);
+
 	zone->primaries = r;
 	zone->parentals = r;
 	zone->alsonotify = r;
-	zone->notify_endpoints = r;
+	zone->notifysoa.endpoints = r;
+	zone->notifycds.endpoints = r;
 	zone->defaultkasp = NULL;
 	ISC_LIST_INIT(zone->keyring);
-
-	dns_notifyctx_init(&zone->notifysoa, dns_rdatatype_soa, now);
-	dns_notifyctx_init(&zone->notifycds, dns_rdatatype_cds, now);
 
 	isc_stats_create(mctx, &zone->gluecachestats,
 			 dns_gluecachestatscounter_max);
@@ -669,7 +670,10 @@ dns__zone_free(dns_zone_t *zone) {
 	dns_zone_setparentals(zone, NULL, NULL, NULL, NULL, 0);
 	dns_zone_setprimaries(zone, NULL, NULL, NULL, NULL, 0);
 	dns_zone_setalsonotify(zone, NULL, NULL, NULL, NULL, 0);
-	dns_zone_setnotifyendpoints(zone, NULL, NULL, NULL, NULL, 0);
+	dns_zone_setnotifyendpoints(zone, dns_rdatatype_soa, NULL, NULL, NULL,
+				    NULL, 0);
+	dns_zone_setnotifyendpoints(zone, dns_rdatatype_cds, NULL, NULL, NULL,
+				    NULL, 0);
 
 	if (zone->update_acl != NULL) {
 		dns_acl_detach(&zone->update_acl);
@@ -11053,7 +11057,7 @@ zone_also_notify(dns_zone_t *zone, dns_rdatatype_t type, unsigned int flags,
 	if (also) {
 		remote = &zone->alsonotify;
 	} else {
-		remote = &zone->notify_endpoints;
+		remote = &nctx->endpoints;
 	}
 
 	dns_remote_reset(remote, false);
