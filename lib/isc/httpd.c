@@ -120,6 +120,10 @@ ISC_REFCOUNT_TRACE_DECL(isc_httpd);
 ISC_REFCOUNT_DECL(isc_httpd);
 #endif
 
+/*
+ * This is intended to be used on a single-threaded listener. All operations are
+ * serialized, thus, there is no lock.
+ */
 struct isc_httpdmgr {
 	unsigned int magic; /* HTTPDMGR_MAGIC */
 	isc_refcount_t references;
@@ -132,8 +136,6 @@ struct isc_httpdmgr {
 
 	unsigned int flags;
 	ISC_LIST(isc_httpd_t) running; /*%< running clients */
-
-	isc_mutex_t lock;
 
 	ISC_LIST(isc_httpdurl_t) urls; /*%< urls we manage */
 	isc_httpdaction_t *render_404;
@@ -227,6 +229,7 @@ isc_httpdmgr_create(isc_mem_t *mctx, isc_sockaddr_t *addr,
 	isc_result_t result;
 	isc_httpdmgr_t *httpdmgr = NULL;
 
+	REQUIRE(isc_tid() == 0);
 	REQUIRE(mctx != NULL);
 	REQUIRE(httpdmgrp != NULL && *httpdmgrp == NULL);
 
@@ -237,7 +240,6 @@ isc_httpdmgr_create(isc_mem_t *mctx, isc_sockaddr_t *addr,
 				      .render_404 = render_404,
 				      .render_500 = render_500 };
 
-	isc_mutex_init(&httpdmgr->lock);
 	isc_mem_attach(mctx, &httpdmgr->mctx);
 
 	ISC_LIST_INIT(httpdmgr->running);
@@ -258,7 +260,6 @@ cleanup:
 	isc_refcount_decrementz(&httpdmgr->references);
 	isc_refcount_destroy(&httpdmgr->references);
 	isc_mem_detach(&httpdmgr->mctx);
-	isc_mutex_destroy(&httpdmgr->lock);
 	isc_mem_put(mctx, httpdmgr, sizeof(isc_httpdmgr_t));
 
 	return result;
@@ -268,8 +269,7 @@ static void
 destroy_httpdmgr(isc_httpdmgr_t *httpdmgr) {
 	isc_refcount_destroy(&httpdmgr->references);
 
-	LOCK(&httpdmgr->lock);
-
+	REQUIRE(isc_tid() == 0);
 	REQUIRE((httpdmgr->flags & ISC_HTTPDMGR_SHUTTINGDOWN) != 0);
 	REQUIRE(ISC_LIST_EMPTY(httpdmgr->running));
 
@@ -288,9 +288,6 @@ destroy_httpdmgr(isc_httpdmgr_t *httpdmgr) {
 		ISC_LIST_UNLINK(httpdmgr->urls, url, link);
 		isc_mem_put(httpdmgr->mctx, url, sizeof(isc_httpdurl_t));
 	}
-
-	UNLOCK(&httpdmgr->lock);
-	isc_mutex_destroy(&httpdmgr->lock);
 
 	if (httpdmgr->ondestroy != NULL) {
 		(httpdmgr->ondestroy)(httpdmgr->cb_arg);
@@ -536,9 +533,7 @@ httpd_free(isc_httpd_t *httpd) {
 
 	REQUIRE(VALID_HTTPDMGR(httpdmgr));
 
-	LOCK(&httpdmgr->lock);
 	ISC_LIST_UNLINK(httpdmgr->running, httpd, link);
-	UNLOCK(&httpdmgr->lock);
 
 	httpd->recvbuf[0] = 0;
 	httpd->recvlen = 0;
@@ -620,9 +615,7 @@ new_httpd(isc_httpdmgr_t *httpdmgr, isc_nmhandle_t *handle) {
 
 	isc_httpdmgr_attach(httpdmgr, &httpd->mgr);
 
-	LOCK(&httpdmgr->lock);
 	ISC_LIST_APPEND(httpdmgr->running, httpd, link);
-	UNLOCK(&httpdmgr->lock);
 
 	isc_nm_read(handle, httpd_request, httpd);
 }
@@ -633,6 +626,7 @@ httpd_newconn(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
 	isc_sockaddr_t peeraddr;
 
 	REQUIRE(VALID_HTTPDMGR(httpdmgr));
+	REQUIRE(isc_tid() == 0);
 
 	if ((httpdmgr->flags & ISC_HTTPDMGR_SHUTTINGDOWN) != 0) {
 		return ISC_R_CANCELED;
@@ -750,6 +744,14 @@ httpd_compress(isc_httpd_sendreq_t *req) {
 }
 #endif /* ifdef HAVE_ZLIB */
 
+/*
+ * That function is offloaded to a helper thread of the loop. There is no
+ * concurrent race possible: the main thread does not touch an client which is
+ * inflight.
+ *
+ * Once the response it built, the work enqueue mechanism will
+ * callback `prepare_response_done()` from the main loop.
+ */
 static isc_result_t
 prepare_response(void *arg) {
 	isc_httpd_t *httpd = arg;
@@ -775,7 +777,6 @@ prepare_response(void *arg) {
 		path_len = httpd->up.field_data[ISC_UF_PATH].len;
 	}
 
-	LOCK(&mgr->lock);
 	ISC_LIST_FOREACH(mgr->urls, u, link) {
 		if (strlen(u->url) == path_len &&
 		    strncmp(path, u->url, path_len) == 0)
@@ -784,7 +785,6 @@ prepare_response(void *arg) {
 			break;
 		}
 	}
-	UNLOCK(&mgr->lock);
 
 	if (url == NULL) {
 		result = mgr->render_404(httpd, NULL, NULL, &req->retcode,
@@ -890,6 +890,7 @@ prepare_response_done(void *arg, isc_result_t result) {
 	isc_httpd_sendreq_t *req = httpd->sendreq;
 
 	REQUIRE(VALID_HTTPD(httpd));
+	REQUIRE(isc_tid() == 0);
 
 	/*
 	 * Determine total response size.
@@ -911,8 +912,8 @@ httpd_request(isc_nmhandle_t *handle, isc_result_t eresult,
 	size_t last_len = 0;
 	isc_result_t result;
 
+	REQUIRE(isc_tid() == 0);
 	REQUIRE(VALID_HTTPD(httpd));
-
 	REQUIRE(httpd->handle == handle);
 
 	if (eresult != ISC_R_SUCCESS) {
@@ -958,9 +959,7 @@ httpd_request(isc_nmhandle_t *handle, isc_result_t eresult,
 		goto close_readhandle;
 	}
 
-	LOCK(&httpd->mgr->lock);
 	ISC_LIST_UNLINK(httpd->mgr->running, httpd, link);
-	UNLOCK(&httpd->mgr->lock);
 	isc__httpd_sendreq_init(httpd);
 	isc_work_enqueue(isc_loop(), ISC_WORKLANE_SLOW, prepare_response,
 			 prepare_response_done, httpd);
@@ -982,6 +981,7 @@ void
 isc_httpdmgr_shutdown(isc_httpdmgr_t **httpdmgrp) {
 	isc_httpdmgr_t *httpdmgr = NULL;
 
+	REQUIRE(isc_tid() == 0);
 	REQUIRE(httpdmgrp != NULL);
 	REQUIRE(VALID_HTTPDMGR(*httpdmgrp));
 
@@ -989,8 +989,6 @@ isc_httpdmgr_shutdown(isc_httpdmgr_t **httpdmgrp) {
 	*httpdmgrp = NULL;
 
 	isc_nm_stoplistening(httpdmgr->sock);
-
-	LOCK(&httpdmgr->lock);
 
 	ISC_LIST_FOREACH(httpdmgr->running, httpd, link) {
 		if (httpd->handle != NULL) {
@@ -1000,8 +998,6 @@ isc_httpdmgr_shutdown(isc_httpdmgr_t **httpdmgrp) {
 	}
 
 	httpdmgr->flags |= ISC_HTTPDMGR_SHUTTINGDOWN;
-
-	UNLOCK(&httpdmgr->lock);
 
 	isc_nmsocket_close(&httpdmgr->sock);
 
@@ -1100,9 +1096,7 @@ isc_httpdmgr_addurl(isc_httpdmgr_t *httpdmgr, const char *url, bool isstatic,
 
 	ISC_LINK_INIT(item, link);
 
-	LOCK(&httpdmgr->lock);
 	ISC_LIST_APPEND(httpdmgr->urls, item, link);
-	UNLOCK(&httpdmgr->lock);
 
 	return ISC_R_SUCCESS;
 }
