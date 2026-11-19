@@ -292,7 +292,14 @@ json_rr(isc_mem_t *mctx, const dns_name_t *name, const dns_rdataset_t *rds,
 			json_object_object_get_ex(obj, "TYPEname", &typename));
 		snprintf(key, sizeof(key), "rdata%s",
 			 json_object_get_string(typename));
-		json_object_object_add(obj, key, rdata_string(mctx, rdata));
+		/*
+		 * Empty rdata is the empty string whatever the type, also
+		 * where the presentation form would be "\# 0".
+		 */
+		json_object_object_add(obj, key,
+				       rdata->length == 0
+					       ? json_object_new_string("")
+					       : rdata_string(mctx, rdata));
 	}
 
 	return obj;

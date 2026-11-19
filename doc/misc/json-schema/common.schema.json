@@ -42,7 +42,7 @@
     },
     "rr": {
       "title": "Resource record (RFC 8427 section 2.4)",
-      "description": "One RR per object. TTL is absent on question-section entries and on delv's negative-proof records. The rdata member is named rdata<TYPEname>, e.g. rdataA, rdataTYPE65280, and holds the presentation string; no RDLENGTH/RDATAHEX.",
+      "description": "One RR per object. TTL is absent on question-section entries and on delv's negative-proof records. The rdata member is named rdata<TYPEname>, e.g. rdataA, rdataTYPE65280, and holds the presentation string, or the empty string when the record has no rdata (an UPDATE prerequisite or deletion, an empty APL, a zero-length unknown type); no RDLENGTH/RDATAHEX.",
       "type": "object",
       "properties": {
         "NAME": { "$ref": "#/$defs/dnsName" },

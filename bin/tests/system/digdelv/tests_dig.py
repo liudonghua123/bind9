@@ -445,6 +445,27 @@ def test_json_response_message(dig, ns3):
 
 @isctest.mark.with_json_c
 @pytest.mark.parametrize(
+    "name,rdtype",
+    [
+        param("empty-unknown", "TYPE65280", id="unknown-type"),
+        param("empty-apl", "APL", id="apl"),
+    ],
+)
+def test_json_empty_rdata(dig, ns2, name, rdtype):
+    """
+    Check that a record without rdata has the empty string as its rdata
+    member with +json, also for an unknown type, whose presentation
+    form would be the RFC 3597 one.
+    """
+    result = dig(f"+json @{ns2.ip} {name}.example {rdtype}")
+    message = isctest.jsonout.check("dig", result.out)[0]["responseMessage"]
+    (record,) = message["answerRRs"]
+    assert record["TYPEname"] == rdtype
+    assert record[f"rdata{rdtype}"] == ""
+
+
+@isctest.mark.with_json_c
+@pytest.mark.parametrize(
     "options,flags,option_names",
     [
         param("", [], ["COOKIE"], id="default"),
