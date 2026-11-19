@@ -43,7 +43,10 @@ static int workers;
 static isc_tlsctx_t *tls_ctx = NULL;
 static isc_nm_udplistener_t *udp_listener = NULL;
 static isc_nm_streamdnslistener_t *streamdns_listener = NULL;
+
+#if HAVE_LIBNGHTTP2
 static isc_nm_httplistener_t *http_listener = NULL;
+#endif
 
 static void
 read_cb(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
