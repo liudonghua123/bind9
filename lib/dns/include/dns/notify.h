@@ -18,6 +18,7 @@
 #include <isc/sockaddr.h>
 
 #include <dns/name.h>
+#include <dns/remote.h>
 #include <dns/types.h>
 #include <dns/zoneaddr.h>
 
@@ -42,6 +43,7 @@ struct dns_notifyctx {
 	uint32_t	 notifydelay;
 	zone_addr4_t	 notifysrc4;
 	zone_addr6_t	 notifysrc6;
+	dns_remote_t	 endpoints;
 };
 
 /*%

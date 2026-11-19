@@ -941,11 +941,13 @@ process_notify_options(dns_rdatatype_t type, const cfg_obj_t *config,
 		dns_ipkeylist_t ipkl;
 		dns_ipkeylist_init(&ipkl);
 		CHECK(named_config_getipandkeylist(config, obj, mctx, &ipkl));
-		dns_zone_setnotifyendpoints(zone, ipkl.addrs, ipkl.sources,
-					    ipkl.keys, ipkl.tlss, ipkl.count);
+		dns_zone_setnotifyendpoints(zone, type, ipkl.addrs,
+					    ipkl.sources, ipkl.keys, ipkl.tlss,
+					    ipkl.count);
 		dns_ipkeylist_clear(mctx, &ipkl);
 	} else {
-		dns_zone_setnotifyendpoints(zone, NULL, NULL, NULL, NULL, 0);
+		dns_zone_setnotifyendpoints(zone, type, NULL, NULL, NULL, NULL,
+					    0);
 		result = ISC_R_SUCCESS;
 	}
 

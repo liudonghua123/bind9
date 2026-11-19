@@ -215,9 +215,10 @@ options {
 	nocookie-udp-size <integer>;
 	notify ( explicit | master-only | primary-only | <boolean> );
 	notify-cfg <string> {
-		notify <boolean>;
+		notify ( explicit | master-only | primary-only | <boolean> );
 		notify-defer <integer>;
 		notify-delay <integer>;
+		notify-endpoints [ port <integer> ] [ source ( <ipv4_address> | * ) ] [ source-v6 ( <ipv6_address> | * ) ] { ( <server-list> | <ipv4_address> [ port <integer> ] | <ipv6_address> [ port <integer> ] ) [ key <string> ] [ tls <string> ]; ... };
 		notify-source ( <ipv4_address> | * );
 		notify-source-v6 ( <ipv6_address> | * );
 	}; // may occur multiple times
@@ -429,9 +430,10 @@ template <string> {
 	multi-master <boolean>;
 	notify ( explicit | master-only | primary-only | <boolean> );
 	notify-cfg <string> {
-		notify <boolean>;
+		notify ( explicit | master-only | primary-only | <boolean> );
 		notify-defer <integer>;
 		notify-delay <integer>;
+		notify-endpoints [ port <integer> ] [ source ( <ipv4_address> | * ) ] [ source-v6 ( <ipv6_address> | * ) ] { ( <server-list> | <ipv4_address> [ port <integer> ] | <ipv6_address> [ port <integer> ] ) [ key <string> ] [ tls <string> ]; ... };
 		notify-source ( <ipv4_address> | * );
 		notify-source-v6 ( <ipv6_address> | * );
 	}; // may occur multiple times
@@ -611,9 +613,10 @@ view <string> [ <class> ] {
 	nocookie-udp-size <integer>;
 	notify ( explicit | master-only | primary-only | <boolean> );
 	notify-cfg <string> {
-		notify <boolean>;
+		notify ( explicit | master-only | primary-only | <boolean> );
 		notify-defer <integer>;
 		notify-delay <integer>;
+		notify-endpoints [ port <integer> ] [ source ( <ipv4_address> | * ) ] [ source-v6 ( <ipv6_address> | * ) ] { ( <server-list> | <ipv4_address> [ port <integer> ] | <ipv6_address> [ port <integer> ] ) [ key <string> ] [ tls <string> ]; ... };
 		notify-source ( <ipv4_address> | * );
 		notify-source-v6 ( <ipv6_address> | * );
 	}; // may occur multiple times
