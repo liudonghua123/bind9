@@ -417,7 +417,7 @@ The following blocks are supported:
         Controls global server configuration options and sets defaults for other statements.
 
     :namedconf:ref:`remote-servers`
-        Defines a named list of servers for inclusion in various zone statements such as :any:`parental-agents`, :any:`primaries` or :any:`also-notify` lists.
+        Defines a named list of servers for inclusion in various zone statements such as :any:`parental-agents`, :any:`primaries`, :any:`also-notify`, and :any:`notify-endpoints` lists.
 
     :namedconf:ref:`server`
         Sets certain configuration options on a per-server basis.
@@ -1049,7 +1049,8 @@ responses such as NXDOMAIN.
 
 This specifies a list that allows for a common set of servers to be easily used
 by multiple zones. The following options may reference to a list of
-remote servers: :any:`parental-agents`, :any:`primaries`, and :any:`also-notify`.
+remote servers: :any:`parental-agents`, :any:`primaries`, :any:`also-notify`,
+and :any:`notify-endpoints` lists.
 
 A "parental agent" is a trusted DNS server that is queried to check whether DS
 records for a given zones are up-to-date.
@@ -2077,8 +2078,9 @@ Boolean Options
    If set to ``yes``, the server replies with only one of
    the RRsets for the query name, and its covering RRSIGs if any,
    when generating a positive response to a query of type ANY,
-   instead of replying with all known RRsets for the name.
-   This can reduce the impact of some kinds of attack
+   instead of replying with all known RRsets for the name. Similarly, a
+   query for type RRSIG is answered with the RRSIG records covering
+   only one type. This can reduce the impact of some kinds of attack
    traffic, without harming legitimate clients. (Note, however, that the
    RRset returned is the first one found in the database; it is not
    necessarily the smallest available RRset.) Additionally,
@@ -2136,9 +2138,9 @@ Boolean Options
     This option can be used to override NOTIFY configuration options
     for specific types.  The following options can be set within a
     :any:`notify-cfg` statement: :any:`notify-defer`, :any:`notify-delay`,
-    :any:`notify-source`, :any:`notify-source-v6`, and
+    :any:`notify-endpoints`, :any:`notify-source`, :any:`notify-source-v6`, and
     :namedconf:ref:`notify`.  The latter can only be set to
-    ``yes`` or ``no``.
+    ``yes``, ``no``, or ``explicit``.
 
     By default, only NOTIFY(SOA) messages are enabled.  When configuring
     notify configuration for other types you enable sending DNS notifications
@@ -2151,15 +2153,35 @@ Boolean Options
 
     If enabled, DNS NOTIFY(CDS) messages are sent when the CDS or CDNSKEY
     RRset changes. The messages are sent to the servers listed in the parent
-    zone's matching DSYNC records. A DSYNC record matches if the owner name under
-    `_dsync` subdomain of the parent zone corresponds to the given zone.  For
-    example, the zone `child.example` should have a DSYNC record at
+    zone's matching DSYNC records, and to any servers listed in the
+    :any:`notify-endpoints` option. A DSYNC record matches if the owner name
+    under `_dsync` subdomain of the parent zone corresponds to the given zone.
+    For example, the zone `child.example` should have a DSYNC record at
     `child._dsync.example`.  In addition, the RRtype field of the record must be
     `CDS` and the Scheme field must be 1 (NOTIFY).
+
+    If ``notify`` is set to ``explicit``, notifies are sent only to servers
+    explicitly listed using :any:`notify-endpoints`. If set to ``no``, no
+    notifies are sent.
+
+    The :any:`notify-endpoints` defines one or more hosts that are sent
+    generalized DNS notification to. See below for more detail.
 
     The :namedconf:ref:`notify-cfg` option may also be specified in the
     :any:`zone` statement, in which case it overrides the ``options notify-cfg``
     statement. The only supported types are ``SOA`` and ``CDS``.
+
+.. namedconf:statement:: notify-endpoints
+   :short: Defines one or more hosts that are sent generalized DNS notification to.
+
+   This option defines a global list of IP addresses of name servers that are
+   also sent generalized DNS notifications. Optionally, a port may be
+   specified with each :any:`notify-endpoints` address to send the notify
+   messages to a port other than the default of 53. An optional TSIG key can
+   also be specified with each address to cause the notify messages to be
+   signed; this can be useful when sending notifies to multiple views. In
+   place of explicit addresses, one or more named :any:`remote-servers` lists
+   can be used.
 
 .. namedconf:statement:: notify-to-soa
    :tags: transfer
@@ -7430,6 +7452,13 @@ Zone Options
 
 :any:`notify-delay`
    See the description of :any:`notify-delay` in :ref:`tuning`.
+
+:any:`notify-endpoints`
+   This option is only meaningful if :namedconf:ref:`notify-cfg` is active for
+   this zone. The set of machines that receive a generalized DNS notification
+   for this zone is made up of all the listed DSYNC endpoints for the zone,
+   plus any IP addresses specified with :any:`notify-endpoints`. For more
+   detail, see the description of :any:`notify-endpoints`.
 
 :any:`notify-to-soa`
    See the description of :any:`notify-to-soa` in :ref:`boolean_options`.
