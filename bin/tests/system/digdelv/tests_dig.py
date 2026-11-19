@@ -476,9 +476,11 @@ def test_json_edns(dig, ns3, options, flags, option_names):
     for option in edns["options"]:
         if option["name"] == "COOKIE":
             assert option["code"] == 10
-            client, server = option["value"]
+            client = option["value"]["CLIENT"]
+            server = option["value"]["SERVER"]
             assert Re(r"^[0-9A-F]{16}$").match(client)
             assert Re(r"^[0-9A-F]{16,64}$").match(server)
+            assert option["valueHEX"] == client + server
 
 
 @isctest.mark.with_json_c
@@ -506,9 +508,83 @@ def test_json_query_message(dig, ns3):
     assert options["UL"] == {
         "code": 2,
         "name": "UL",
+        "valueHEX": "00000E1000127500",
         "value": {"LEASE": 3600, "KEY-LEASE": 1209600},
     }
-    assert len(options["COOKIE"]["value"]) == 1
+    assert list(options["COOKIE"]["value"]) == ["CLIENT"]
+
+
+@isctest.mark.with_json_c
+@pytest.mark.parametrize(
+    "options,name,expected",
+    [
+        param(
+            "+ednsopt=65001:c0ffee",
+            "OPT65001",
+            {"valueHEX": "C0FFEE"},
+            id="unknown",
+        ),
+        param("+ednsopt=65001", "OPT65001", {"valueHEX": ""}, id="unknown-empty"),
+        param("+nsid", "NSID", {"valueHEX": ""}, id="nsid-empty"),
+        param(
+            "+ednsopt=nsid:6e7331",
+            "NSID",
+            {"valueHEX": "6E7331", "value": {"TEXT": "ns1"}},
+            id="nsid-text",
+        ),
+        param("+ednsopt=nsid:ff00", "NSID", {"valueHEX": "FF00"}, id="nsid-binary"),
+        param(
+            "+nocookie +ednsopt=cookie:0102",
+            "COOKIE",
+            {"valueHEX": "0102"},
+            id="cookie-undecodable",
+        ),
+        param(
+            "+ednsopt=dau:080d",
+            "DAU",
+            {"valueHEX": "080D", "value": {"ALGORITHMS": [8, 13]}},
+            id="dau",
+        ),
+        param(
+            "+ednsopt=padding:000000",
+            "PADDING",
+            {"value": {"LENGTH": 3}},
+            id="padding-zero",
+        ),
+        param(
+            "+ednsopt=padding:000100",
+            "PADDING",
+            {"valueHEX": "000100", "value": {"LENGTH": 3}},
+            id="padding-nonzero",
+        ),
+        param("+ednsopt=padding", "PADDING", {"valueHEX": ""}, id="padding-empty"),
+        param(
+            "+ednsopt=zoneversion:01f6abcdef",
+            "ZONEVERSION",
+            {
+                "valueHEX": "01F6ABCDEF",
+                "value": {
+                    "LABELCOUNT": 1,
+                    "TYPE": 246,
+                    "VERSION": "ABCDEF",
+                    "ZONE": "example.",
+                },
+            },
+            id="zoneversion-opaque",
+        ),
+    ],
+)
+def test_json_option_entry(dig, ns3, options, name, expected):
+    """
+    Check the shape of an EDNS option entry with +json: valueHEX is the
+    option's contents and value its decoded members, absent when the
+    option is unknown, empty or cannot be decoded; only an all-zero
+    PADDING has no valueHEX.
+    """
+    result = dig(f"@{ns3.ip} +json +qr {options} a.example")
+    option = edns_json_option(result.out, name)
+    del option["code"], option["name"]
+    assert option == expected
 
 
 @isctest.mark.with_json_c
@@ -820,7 +896,7 @@ def test_ednsopt_llq_json(dig, ns3):
     assert edns_json_option(result.out, "OPT1") == {
         "code": 1,
         "name": "OPT1",
-        "value": "0001000200001234567812345678FEFEFEFE",
+        "valueHEX": "0001000200001234567812345678FEFEFEFE",
     }
 
 
@@ -857,7 +933,12 @@ def test_ednsopt_key_tag_json(dig, ns3):
     Check that a key-tag value list is a KEYTAG list with +json.
     """
     result = dig(f"@{ns3.ip} +json +ednsopt=key-tag:00010002 a.example +qr")
-    assert edns_json_option(result.out, "KEYTAG")["value"] == [1, 2]
+    assert edns_json_option(result.out, "KEYTAG") == {
+        "code": 14,
+        "name": "KEYTAG",
+        "valueHEX": "00010002",
+        "value": {"TAGS": [1, 2]},
+    }
 
 
 def test_ednsopt_key_tag_malformed(dig, ns3):
@@ -896,7 +977,9 @@ def test_ednsopt_tag_json(dig, ns3, tag):
     Check that a client/server-tag value is an integer with +json.
     """
     result = dig(f"@{ns3.ip} +json +ednsopt={tag}:0001 a.example +qr")
-    assert edns_json_option(result.out, tag.upper())["value"] == 1
+    option = edns_json_option(result.out, tag.upper())
+    assert option["valueHEX"] == "0001"
+    assert option["value"] == {"TAG": 1}
 
 
 @pytest.mark.parametrize(
@@ -942,7 +1025,9 @@ def test_ednsopt_chain_json(dig, ns3):
     for JSON.
     """
     result = dig(rf'@{ns3.ip} +json +ednsopt=chain:02002200 a.\000" +qr')
-    assert edns_json_option(result.out, "CHAIN")["value"] == r"\000\"."
+    option = edns_json_option(result.out, "CHAIN")
+    assert option["valueHEX"] == "02002200"
+    assert option["value"] == {"TRUST-POINT": r"\000\"."}
 
 
 def test_expire(dig, ns1):
@@ -965,12 +1050,21 @@ def test_expire_yaml(dig, ns1):
 @isctest.mark.with_json_c
 def test_expire_json(dig, ns1):
     """
-    Check that +expire is sent as the empty option and answered with
-    the seconds with +json.
+    Check that +expire is sent as the empty option, which has an empty
+    valueHEX and no value, and answered with the seconds with +json.
     """
     result = dig(f"@{ns1.ip} +json +qr +expire . soa")
-    assert edns_json_option(result.out, "EXPIRE", "query")["value"] is None
-    assert edns_json_option(result.out, "EXPIRE", "response")["value"] == 1200
+    assert edns_json_option(result.out, "EXPIRE", "query") == {
+        "code": 9,
+        "name": "EXPIRE",
+        "valueHEX": "",
+    }
+    assert edns_json_option(result.out, "EXPIRE", "response") == {
+        "code": 9,
+        "name": "EXPIRE",
+        "valueHEX": "000004B0",
+        "value": {"EXPIRE": 1200},
+    }
 
 
 def test_keepalive(dig, ns1):
@@ -996,8 +1090,17 @@ def test_keepalive_json(dig, ns1):
     tenths of a second with +json.
     """
     result = dig(f"@{ns1.ip} +json +qr +keepalive . soa +tcp")
-    assert edns_json_option(result.out, "KEEPALIVE", "query")["value"] is None
-    assert edns_json_option(result.out, "KEEPALIVE", "response")["value"] == 300
+    assert edns_json_option(result.out, "KEEPALIVE", "query") == {
+        "code": 11,
+        "name": "KEEPALIVE",
+        "valueHEX": "",
+    }
+    assert edns_json_option(result.out, "KEEPALIVE", "response") == {
+        "code": 11,
+        "name": "KEEPALIVE",
+        "valueHEX": "012C",
+        "value": {"TIMEOUT": 300},
+    }
 
 
 @pytest.mark.parametrize(
@@ -1095,18 +1198,21 @@ def test_ednsopt_ede_yaml_invalid(dig, ns3, payload, expected):
             {"CODE": 0, "Purpose": "Other", "TEXT": 'foo"\\'},
             id="specials",
         ),
-        param("ede", "", id="empty"),
-        param("ede:00", "00", id="too-short"),
+        param("ede", None, id="empty"),
+        param("ede:00", None, id="too-short"),
     ],
 )
 def test_ednsopt_ede_json(dig, ns3, payload, value):
     """
-    Check the EDE option value with +json: the decoded object, with the
-    purpose only for codes IANA names and the text only when present,
-    and the base16 contents when the payload is too short to decode.
+    Check the EDE option with +json: valueHEX is the payload, and value
+    the decoded object, with the purpose only for codes IANA names and
+    the text only when present; there is no value when the payload is
+    empty or too short to decode.
     """
     result = dig(f"@{ns3.ip} +json +ednsopt={payload} a.example +qr")
-    assert edns_json_option(result.out, "EDE")["value"] == value
+    option = edns_json_option(result.out, "EDE")
+    assert option["valueHEX"] == payload.partition(":")[2].upper()
+    assert option.get("value") == value
 
 
 def test_ednsopt_malformed(dig, ns3):
@@ -1152,16 +1258,20 @@ def test_zoneversion_yaml(dig, ns2):
 def test_zoneversion_json(dig, ns2):
     """
     Check +json +zoneversion against an authoritative server: the zone
-    derived from the question name and the serial decoded from the
-    version.
+    derived from the question name and the version as the serial
+    number.
     """
     result = dig(f"@{ns2.ip} +json +zoneversion a.example")
-    assert edns_json_option(result.out, "ZONEVERSION", "response")["value"] == {
-        "LABELCOUNT": 1,
-        "TYPE": 0,
-        "VERSION": "773639A7",
-        "ZONE": "example.",
-        "SERIAL": 2000042407,
+    assert edns_json_option(result.out, "ZONEVERSION", "response") == {
+        "code": 19,
+        "name": "ZONEVERSION",
+        "valueHEX": "0100773639A7",
+        "value": {
+            "LABELCOUNT": 1,
+            "TYPE": 0,
+            "VERSION": 2000042407,
+            "ZONE": "example.",
+        },
     }
 
 
@@ -1211,9 +1321,8 @@ def test_zoneversion_in_query_json(dig, ns2):
     assert edns_json_option(result.out, "ZONEVERSION")["value"] == {
         "LABELCOUNT": 1,
         "TYPE": 0,
-        "VERSION": "000007DA",
+        "VERSION": 2010,
         "ZONE": "example.",
-        "SERIAL": 2010,
     }
 
 
@@ -1321,20 +1430,24 @@ def test_subnet_zero_yaml(dig, ns2, option, subnet):
 
 @isctest.mark.with_json_c
 @pytest.mark.parametrize(
-    "option,subnet",
+    "option,address",
     [
-        param("+subnet=0/0", "0.0.0.0/0"),
-        param("+subnet=0", "0.0.0.0/0"),
-        param("+subnet=::/0", "::/0"),
+        param("+subnet=0/0", "0.0.0.0"),
+        param("+subnet=0", "0.0.0.0"),
+        param("+subnet=::/0", "::"),
     ],
 )
-def test_subnet_zero_json(dig, ns2, option, subnet):
+def test_subnet_zero_json(dig, ns2, option, address):
     """
     Check that a zero-length client subnet is echoed as ECS in the
-    +json response, without the zero scope.
+    +json response, with the zero source and scope.
     """
     result = dig(f"+json +tcp @{ns2.ip} {option} A a.example")
-    assert edns_json_option(result.out, "ECS", "response")["value"] == subnet
+    assert edns_json_option(result.out, "ECS", "response")["value"] == {
+        "ADDRESS": address,
+        "SOURCE": 0,
+        "SCOPE": 0,
+    }
 
 
 def test_subnet_yaml(dig, ns2):
@@ -1351,7 +1464,12 @@ def test_subnet_json(dig, ns2):
     Check that +subnet=dead::/16 is the ECS option of the +json query.
     """
     result = dig(f"+json +tcp @{ns2.ip} +qr +subnet=dead::/16 A a.example")
-    assert edns_json_option(result.out, "ECS")["value"] == "dead::/16"
+    assert edns_json_option(result.out, "ECS") == {
+        "code": 8,
+        "name": "ECS",
+        "valueHEX": "00021000DEAD",
+        "value": {"ADDRESS": "dead::", "SOURCE": 16, "SCOPE": 0},
+    }
 
 
 def test_subnet_raw_zero(dig, ns2):

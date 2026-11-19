@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "common.schema.json",
   "title": "BIND 9 tools JSON output: shared definitions",
-  "description": "Objects shared by the +json output of dig, mdig, delv and dnstap-read. Message and RR objects follow RFC 8427; EDNS follows draft-peltan-edns-presentation-format with an ordered options list; everything else is a profile extension in camelCase.",
+  "description": "Objects shared by the +json output of dig, mdig, delv and dnstap-read. Message and RR objects follow RFC 8427; the EDNS header members follow draft-peltan-edns-presentation-format, with the options as an ordered list; everything else is a profile extension in camelCase.",
   "$defs": {
     "bit": {
       "description": "A header flag bit: 0 or 1, never true/false.",
@@ -94,64 +94,77 @@
     },
     "ednsOption": {
       "title": "One EDNS option instance",
-      "description": "code and name are both present so a consumer can filter on either; name is the IANA mnemonic or OPT<code> for an unknown option. value takes the draft-peltan shape for the named option. A known option whose value cannot be decoded, and every unknown option, carries a base16 string instead.",
+      "description": "code and name are both present so a consumer can filter on either; name is the IANA mnemonic or OPT<code> for an unknown option. valueHEX is the option's contents in base16 and is on every entry except an all-zero PADDING. value is an object of decoded members and is present only when the option has a human-readable form: an unknown option, a known option whose contents cannot be decoded, and an empty option (valueHEX \"\") have valueHEX alone.",
       "type": "object",
       "properties": {
         "code": { "$ref": "#/$defs/uint16" },
         "name": { "$ref": "#/$defs/mnemonic" },
-        "value": {}
+        "valueHEX": { "$ref": "#/$defs/hex" },
+        "value": { "type": "object" }
       },
-      "required": ["code", "name", "value"],
+      "required": ["code", "name"],
       "additionalProperties": false,
       "anyOf": [
-        { "description": "Undecodable or unknown option: base16 under any name.",
-          "properties": { "value": { "$ref": "#/$defs/hex" } } },
-        { "properties": { "name": { "const": "NSID" }, "value": { "$ref": "#/$defs/ednsOptionValue/NSID" } } },
-        { "properties": { "name": { "const": "COOKIE" }, "value": { "$ref": "#/$defs/ednsOptionValue/COOKIE" } } },
-        { "properties": { "name": { "const": "ECS" }, "value": { "$ref": "#/$defs/ednsOptionValue/ECS" } } },
-        { "properties": { "name": { "const": "EXPIRE" }, "value": { "$ref": "#/$defs/ednsOptionValue/EXPIRE" } } },
-        { "properties": { "name": { "const": "KEEPALIVE" }, "value": { "$ref": "#/$defs/ednsOptionValue/KEEPALIVE" } } },
-        { "properties": { "name": { "const": "PADDING" }, "value": { "$ref": "#/$defs/ednsOptionValue/PADDING" } } },
-        { "properties": { "name": { "const": "EDE" }, "value": { "$ref": "#/$defs/ednsOptionValue/EDE" } } },
-        { "properties": { "name": { "enum": ["DAU", "DHU", "N3U"] }, "value": { "$ref": "#/$defs/ednsOptionValue/DAU" } } },
-        { "properties": { "name": { "const": "KEYTAG" }, "value": { "$ref": "#/$defs/ednsOptionValue/KEYTAG" } } },
-        { "properties": { "name": { "enum": ["CHAIN", "REPORT"] }, "value": { "$ref": "#/$defs/dnsName" } } },
-        { "properties": { "name": { "const": "UL" }, "value": { "$ref": "#/$defs/ednsOptionValue/UL" } } },
-        { "properties": { "name": { "enum": ["CLIENT-TAG", "SERVER-TAG"] }, "value": { "$ref": "#/$defs/uint16" } } },
-        { "properties": { "name": { "const": "ZONEVERSION" }, "value": { "$ref": "#/$defs/ednsOptionValue/ZONEVERSION" } } }
+        { "description": "Unknown, undecodable or empty option: valueHEX alone, under any name.",
+          "required": ["valueHEX"], "not": { "required": ["value"] } },
+        { "properties": { "name": { "const": "NSID" }, "value": { "$ref": "#/$defs/ednsOptionValue/NSID" } }, "required": ["valueHEX", "value"] },
+        { "properties": { "name": { "const": "COOKIE" }, "value": { "$ref": "#/$defs/ednsOptionValue/COOKIE" } }, "required": ["valueHEX", "value"] },
+        { "properties": { "name": { "const": "ECS" }, "value": { "$ref": "#/$defs/ednsOptionValue/ECS" } }, "required": ["valueHEX", "value"] },
+        { "properties": { "name": { "const": "EXPIRE" }, "value": { "$ref": "#/$defs/ednsOptionValue/EXPIRE" } }, "required": ["valueHEX", "value"] },
+        { "properties": { "name": { "const": "KEEPALIVE" }, "value": { "$ref": "#/$defs/ednsOptionValue/KEEPALIVE" } }, "required": ["valueHEX", "value"] },
+        { "description": "valueHEX is optional: it is left out when the padding is all zero.",
+          "properties": { "name": { "const": "PADDING" }, "value": { "$ref": "#/$defs/ednsOptionValue/PADDING" } }, "required": ["value"] },
+        { "properties": { "name": { "const": "EDE" }, "value": { "$ref": "#/$defs/ednsOptionValue/EDE" } }, "required": ["valueHEX", "value"] },
+        { "properties": { "name": { "enum": ["DAU", "DHU", "N3U"] }, "value": { "$ref": "#/$defs/ednsOptionValue/DAU" } }, "required": ["valueHEX", "value"] },
+        { "properties": { "name": { "const": "KEYTAG" }, "value": { "$ref": "#/$defs/ednsOptionValue/KEYTAG" } }, "required": ["valueHEX", "value"] },
+        { "properties": { "name": { "const": "CHAIN" }, "value": { "$ref": "#/$defs/ednsOptionValue/CHAIN" } }, "required": ["valueHEX", "value"] },
+        { "properties": { "name": { "const": "REPORT" }, "value": { "$ref": "#/$defs/ednsOptionValue/REPORT" } }, "required": ["valueHEX", "value"] },
+        { "properties": { "name": { "const": "UL" }, "value": { "$ref": "#/$defs/ednsOptionValue/UL" } }, "required": ["valueHEX", "value"] },
+        { "properties": { "name": { "enum": ["CLIENT-TAG", "SERVER-TAG"] }, "value": { "$ref": "#/$defs/ednsOptionValue/TAG" } }, "required": ["valueHEX", "value"] },
+        { "properties": { "name": { "const": "ZONEVERSION" }, "value": { "$ref": "#/$defs/ednsOptionValue/ZONEVERSION" } }, "required": ["valueHEX", "value"] }
       ]
     },
     "ednsOptionValue": {
-      "description": "Decoded value shapes per option, draft-peltan sections 7/8 and the documented additions.",
+      "description": "Decoded members per option. Member names are those of draft-peltan-edns-presentation-format where it defines an object and the RFC's field names otherwise.",
       "NSID": {
+        "description": "Only when the octets are printable UTF-8.",
         "type": "object",
-        "properties": { "HEX": { "$ref": "#/$defs/hex" }, "TEXT": { "description": "Only when the octets are printable UTF-8.", "type": "string" } },
-        "required": ["HEX"],
+        "properties": { "TEXT": { "type": "string", "minLength": 1 } },
+        "required": ["TEXT"],
         "additionalProperties": false
       },
       "COOKIE": {
-        "description": "[client] or [client, server]; dig's verdict is verification.cookie.",
-        "type": "array",
-        "minItems": 1,
-        "maxItems": 2,
-        "items": { "$ref": "#/$defs/hex" }
+        "description": "SERVER only when the option carries a server cookie; dig's verdict is verification.cookie.",
+        "type": "object",
+        "properties": { "CLIENT": { "$ref": "#/$defs/hex" }, "SERVER": { "$ref": "#/$defs/hex" } },
+        "required": ["CLIENT"],
+        "additionalProperties": false
       },
       "ECS": {
-        "description": "addr/source, with /scope appended only when non-zero.",
-        "type": "string",
-        "pattern": "/"
+        "description": "RFC 7871 fields; SCOPE is 0 in a query.",
+        "type": "object",
+        "properties": { "ADDRESS": { "type": "string", "minLength": 1 }, "SOURCE": { "$ref": "#/$defs/uint8" }, "SCOPE": { "$ref": "#/$defs/uint8" } },
+        "required": ["ADDRESS", "SOURCE", "SCOPE"],
+        "additionalProperties": false
       },
       "EXPIRE": {
-        "description": "Seconds, or null for the empty query form.",
-        "oneOf": [ { "$ref": "#/$defs/uint32" }, { "type": "null" } ]
+        "description": "Seconds.",
+        "type": "object",
+        "properties": { "EXPIRE": { "$ref": "#/$defs/uint32" } },
+        "required": ["EXPIRE"],
+        "additionalProperties": false
       },
       "KEEPALIVE": {
-        "description": "Tenths of a second, or null for the empty query form.",
-        "oneOf": [ { "$ref": "#/$defs/uint16" }, { "type": "null" } ]
+        "description": "Tenths of a second.",
+        "type": "object",
+        "properties": { "TIMEOUT": { "$ref": "#/$defs/uint16" } },
+        "required": ["TIMEOUT"],
+        "additionalProperties": false
       },
       "PADDING": {
+        "description": "The entry has valueHEX only when the padding is not all zero.",
         "type": "object",
-        "properties": { "LENGTH": { "$ref": "#/$defs/uint16" }, "HEX": { "description": "Only when the padding is not all zero.", "$ref": "#/$defs/hex" } },
+        "properties": { "LENGTH": { "type": "integer", "minimum": 1, "maximum": 65535 } },
         "required": ["LENGTH"],
         "additionalProperties": false
       },
@@ -164,12 +177,30 @@
       },
       "DAU": {
         "description": "DAU, DHU and N3U: list of algorithm numbers.",
-        "type": "array",
-        "items": { "$ref": "#/$defs/uint8" }
+        "type": "object",
+        "properties": { "ALGORITHMS": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/uint8" } } },
+        "required": ["ALGORITHMS"],
+        "additionalProperties": false
       },
       "KEYTAG": {
-        "type": "array",
-        "items": { "$ref": "#/$defs/uint16" }
+        "type": "object",
+        "properties": { "TAGS": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/uint16" } } },
+        "required": ["TAGS"],
+        "additionalProperties": false
+      },
+      "CHAIN": {
+        "description": "RFC 7901 closest trust point.",
+        "type": "object",
+        "properties": { "TRUST-POINT": { "$ref": "#/$defs/dnsName" } },
+        "required": ["TRUST-POINT"],
+        "additionalProperties": false
+      },
+      "REPORT": {
+        "description": "RFC 9567 agent domain.",
+        "type": "object",
+        "properties": { "AGENT": { "$ref": "#/$defs/dnsName" } },
+        "required": ["AGENT"],
+        "additionalProperties": false
       },
       "UL": {
         "description": "RFC 9664 names.",
@@ -178,23 +209,29 @@
         "required": ["LEASE"],
         "additionalProperties": false
       },
+      "TAG": {
+        "description": "CLIENT-TAG and SERVER-TAG.",
+        "type": "object",
+        "properties": { "TAG": { "$ref": "#/$defs/uint16" } },
+        "required": ["TAG"],
+        "additionalProperties": false
+      },
       "ZONEVERSION": {
-        "description": "RFC 9660 names; ZONE when derivable from the question name, SERIAL when TYPE is 0.",
+        "description": "RFC 9660 names; ZONE when derivable from the question name. VERSION is the serial number when TYPE is 0 and base16 for any other type.",
         "type": "object",
         "properties": {
           "LABELCOUNT": { "$ref": "#/$defs/uint8" },
           "TYPE": { "$ref": "#/$defs/uint8" },
-          "VERSION": { "$ref": "#/$defs/hex" },
-          "ZONE": { "$ref": "#/$defs/dnsName" },
-          "SERIAL": { "$ref": "#/$defs/uint32" }
+          "VERSION": { "oneOf": [ { "$ref": "#/$defs/uint32" }, { "$ref": "#/$defs/hex" } ] },
+          "ZONE": { "$ref": "#/$defs/dnsName" }
         },
         "required": ["LABELCOUNT", "TYPE", "VERSION"],
         "additionalProperties": false
       }
     },
     "edns": {
-      "title": "Decoded OPT record (draft-peltan sections 7/8)",
-      "description": "Member of a message object. Not camelCase: this object follows the draft so that it matches kdig. rcode is the full extended RCODE; the header RCODE next to it is the 4-bit wire field.",
+      "title": "Decoded OPT record",
+      "description": "Member of a message object. Not camelCase: the header members are those of draft-peltan-edns-presentation-format sections 7/8. rcode is the full extended RCODE; the header RCODE next to it is the 4-bit wire field.",
       "type": "object",
       "properties": {
         "version": { "$ref": "#/$defs/uint8" },

@@ -8,14 +8,14 @@ examples below against the schemas.
 
 | File | Covers |
 | --- | --- |
-| `common.schema.json` | shared objects: RFC 8427 message and RR, EDNS (draft-peltan-edns-presentation-format with an options list), transport, verification, events, error |
+| `common.schema.json` | shared objects: RFC 8427 message and RR, EDNS (draft-peltan-edns-presentation-format header members with an options list), transport, verification, events, error |
 | `dig.schema.json` | one dig line: `MESSAGE` or `ERROR` |
 | `mdig.schema.json` | dig's schema minus `queryMessage` |
 | `delv.schema.json` | the single `RESULT` object |
 | `dnstap-read.schema.json` | one frame line (fourteen types) or `ERROR` |
 
 `examples/<tool>-*.jsonl` are valid outputs, one object per line as
-the tools write them; `examples/dig-invalid.jsonl` is fourteen
+the tools write them; `examples/dig-invalid.jsonl` is twenty
 deliberately broken dig lines, every one of which the dig schema must
 reject.
 
