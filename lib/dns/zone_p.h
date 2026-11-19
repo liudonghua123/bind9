@@ -503,7 +503,7 @@ struct dns_zone {
 	dns_remote_t alsonotify;
 	dns_notifyctx_t notifysoa;
 
-	dns_remote_t cds_endpoints;
+	dns_remote_t notify_endpoints;
 	dns_notifyctx_t notifycds;
 
 	zone_addr4_t parentalsrc4;

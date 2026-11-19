@@ -873,14 +873,14 @@ dns_zone_setparentals(dns_zone_t *zone, isc_sockaddr_t *addresses,
 }
 
 void
-dns_zone_setcdsendpoints(dns_zone_t *zone, isc_sockaddr_t *addresses,
-			 isc_sockaddr_t *sources, dns_name_t **keynames,
-			 dns_name_t **tlsnames, uint32_t count) {
+dns_zone_setnotifyendpoints(dns_zone_t *zone, isc_sockaddr_t *addresses,
+			    isc_sockaddr_t *sources, dns_name_t **keynames,
+			    dns_name_t **tlsnames, uint32_t count) {
 	bool refresh = false;
 	bool report = false;
 
 	LOCK_ZONE(zone);
-	setremote(zone, &zone->cds_endpoints, "cds-endpoints", addresses,
+	setremote(zone, &zone->notify_endpoints, "notify-endpoints", addresses,
 		  sources, keynames, tlsnames, refresh, report, count);
 	UNLOCK_ZONE(zone);
 }

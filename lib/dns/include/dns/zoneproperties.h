@@ -316,9 +316,9 @@ dns_zone_setalsonotify(dns_zone_t *zone, isc_sockaddr_t *addresses,
  */
 
 void
-dns_zone_setcdsendpoints(dns_zone_t *zone, isc_sockaddr_t *addresses,
-			 isc_sockaddr_t *sources, dns_name_t **keynames,
-			 dns_name_t **tlsnames, uint32_t count);
+dns_zone_setnotifyendpoints(dns_zone_t *zone, isc_sockaddr_t *addresses,
+			    isc_sockaddr_t *sources, dns_name_t **keynames,
+			    dns_name_t **tlsnames, uint32_t count);
 /*%<
  *	Set the list of servers to be notified when the zone changes
  *	its CDS/CDNSKEY RRset. To clear the list use 'count = 0'.

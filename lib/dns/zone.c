@@ -528,7 +528,7 @@ dns_zone_create(dns_zone_t **zonep, isc_mem_t *mctx, isc_tid_t tid) {
 	zone->primaries = r;
 	zone->parentals = r;
 	zone->alsonotify = r;
-	zone->cds_endpoints = r;
+	zone->notify_endpoints = r;
 	zone->defaultkasp = NULL;
 	ISC_LIST_INIT(zone->keyring);
 
@@ -669,7 +669,7 @@ dns__zone_free(dns_zone_t *zone) {
 	dns_zone_setparentals(zone, NULL, NULL, NULL, NULL, 0);
 	dns_zone_setprimaries(zone, NULL, NULL, NULL, NULL, 0);
 	dns_zone_setalsonotify(zone, NULL, NULL, NULL, NULL, 0);
-	dns_zone_setcdsendpoints(zone, NULL, NULL, NULL, NULL, 0);
+	dns_zone_setnotifyendpoints(zone, NULL, NULL, NULL, NULL, 0);
 
 	if (zone->update_acl != NULL) {
 		dns_acl_detach(&zone->update_acl);
@@ -11029,6 +11029,129 @@ dns_zone_notify(dns_zone_t *zone, bool nodefer) {
 }
 
 static void
+zone_also_notify(dns_zone_t *zone, dns_rdatatype_t type, unsigned int flags,
+		 uint32_t serial, bool also, bool *loggednotify) {
+	dns_notifyctx_t *nctx = NULL;
+	dns_remote_t *remote = NULL;
+	isc_sockaddr_t src;
+	isc_sockaddr_t dst;
+	isc_result_t result;
+
+	LOCK_ZONE(zone);
+
+	switch (type) {
+	case dns_rdatatype_soa:
+		nctx = &zone->notifysoa;
+		break;
+	case dns_rdatatype_cds:
+		nctx = &zone->notifycds;
+		break;
+	default:
+		INSIST(0);
+	}
+
+	if (also) {
+		remote = &zone->alsonotify;
+	} else {
+		remote = &zone->notify_endpoints;
+	}
+
+	dns_remote_reset(remote, false);
+	while (!dns_remote_done(remote)) {
+		dns_tsigkey_t *key = NULL;
+		dns_transport_t *transport = NULL;
+		dns_notify_t *notify = NULL;
+		dns_view_t *view = dns_zone_getview(zone);
+		dns_name_t *tlsname = dns_remote_tlsname(remote);
+
+		dst = dns_remote_curraddr(remote);
+		if (isc_sockaddr_disabled(&dst)) {
+			goto next;
+		}
+
+		if (dns_remote_keyname(remote) != NULL) {
+			dns_name_t *keyname = dns_remote_keyname(remote);
+			(void)dns_view_gettsig(view, keyname, &key);
+		}
+
+		if (tlsname != NULL) {
+			result = dns_view_gettransport(view, DNS_TRANSPORT_TLS,
+						       tlsname, &transport);
+
+			if (result == ISC_R_SUCCESS) {
+				dns_zone_logc(
+					zone, DNS_LOGCATEGORY_NOTIFY,
+					ISC_LOG_INFO,
+					"got TLS configuration for a notify");
+			} else {
+				dns_zone_logc(zone, DNS_LOGCATEGORY_NOTIFY,
+					      ISC_LOG_ERROR,
+					      "could not get TLS configuration "
+					      "for zone: %s",
+					      isc_result_totext(result));
+				if (key != NULL) {
+					dns_tsigkey_detach(&key);
+				}
+				goto next;
+			}
+
+			flags |= DNS_NOTIFY_TCP;
+		}
+
+		src = dns_remote_sourceaddr(remote);
+		INSIST(isc_sockaddr_pf(&src) == isc_sockaddr_pf(&dst));
+
+		if (dns_notify_isqueued(nctx, type, zone->view->dstport, flags,
+					NULL, &dst, key, transport))
+		{
+			if (key != NULL) {
+				dns_tsigkey_detach(&key);
+			}
+			if (transport != NULL) {
+				dns_transport_detach(&transport);
+			}
+			goto next;
+		}
+
+		dns_notify_create(zone->mctx, type, zone->view->dstport, flags,
+				  &notify);
+		zone_iattach(zone, &notify->zone);
+		notify->src = src;
+		notify->dst = dst;
+
+		INSIST(notify->key == NULL);
+
+		if (key != NULL) {
+			notify->key = key;
+			key = NULL;
+		}
+
+		INSIST(notify->transport == NULL);
+		if (transport != NULL) {
+			notify->transport = transport;
+			transport = NULL;
+		}
+
+		ISC_LIST_APPEND(nctx->notifies, notify, link);
+		result = dns_notify_queue(notify,
+					  (flags & DNS_NOTIFY_STARTUP) != 0);
+		if (result != ISC_R_SUCCESS) {
+			dns_notify_destroy(notify, true);
+		}
+		if (!(*loggednotify) && type == dns_rdatatype_soa) {
+			dns_zone_logc(zone, DNS_LOGCATEGORY_NOTIFY,
+				      ISC_LOG_INFO,
+				      "sending notifies (serial %u)", serial);
+			*loggednotify = true;
+		}
+	next:
+		flags &= ~DNS_NOTIFY_TCP;
+		dns_remote_next(remote, false);
+	}
+	UNLOCK_ZONE(zone);
+}
+
+static void
 zone_notify(dns_zone_t *zone, isc_time_t *now) {
 	dns_dbnode_t *node = NULL;
 	dns_db_t *zonedb = NULL;
@@ -11042,8 +11165,6 @@ zone_notify(dns_zone_t *zone, isc_time_t *now) {
 	dns_rdataset_t nsrdset;
 	dns_rdataset_t soardset;
 	isc_result_t result;
-	isc_sockaddr_t src;
-	isc_sockaddr_t dst;
 	bool isqueued;
 	dns_notifytype_t notifytype;
 	unsigned int flags = 0;
@@ -11130,103 +11251,8 @@ zone_notify(dns_zone_t *zone, isc_time_t *now) {
 	/*
 	 * Enqueue notify requests for 'also-notify' servers.
 	 */
-	LOCK_ZONE(zone);
-
-	dns_remote_reset(&zone->alsonotify, false);
-	while (!dns_remote_done(&zone->alsonotify)) {
-		dns_tsigkey_t *key = NULL;
-		dns_transport_t *transport = NULL;
-		dns_notify_t *notify = NULL;
-		dns_view_t *view = dns_zone_getview(zone);
-
-		dst = dns_remote_curraddr(&zone->alsonotify);
-		if (isc_sockaddr_disabled(&dst)) {
-			goto next;
-		}
-
-		if (dns_remote_keyname(&zone->alsonotify) != NULL) {
-			dns_name_t *keyname =
-				dns_remote_keyname(&zone->alsonotify);
-			(void)dns_view_gettsig(view, keyname, &key);
-		}
-
-		if (dns_remote_tlsname(&zone->alsonotify) != NULL) {
-			dns_name_t *tlsname =
-				dns_remote_tlsname(&zone->alsonotify);
-			result = dns_view_gettransport(view, DNS_TRANSPORT_TLS,
-						       tlsname, &transport);
-
-			if (result == ISC_R_SUCCESS) {
-				dns_zone_logc(
-					zone, DNS_LOGCATEGORY_NOTIFY,
-					ISC_LOG_INFO,
-					"got TLS configuration for a notify");
-			} else {
-				dns_zone_logc(zone, DNS_LOGCATEGORY_XFER_IN,
-					      ISC_LOG_ERROR,
-					      "could not get TLS configuration "
-					      "for zone transfer: %s",
-					      isc_result_totext(result));
-				if (key != NULL) {
-					dns_tsigkey_detach(&key);
-				}
-				goto next;
-			}
-
-			flags |= DNS_NOTIFY_TCP;
-		}
-
-		src = dns_remote_sourceaddr(&zone->alsonotify);
-		INSIST(isc_sockaddr_pf(&src) == isc_sockaddr_pf(&dst));
-
-		if (dns_notify_isqueued(&zone->notifysoa, dns_rdatatype_soa,
-					zone->view->dstport, flags, NULL, &dst,
-					key, transport))
-		{
-			if (key != NULL) {
-				dns_tsigkey_detach(&key);
-			}
-			if (transport != NULL) {
-				dns_transport_detach(&transport);
-			}
-			goto next;
-		}
-
-		dns_notify_create(zone->mctx, dns_rdatatype_soa,
-				  zone->view->dstport, flags, &notify);
-		zone_iattach(zone, &notify->zone);
-		notify->src = src;
-		notify->dst = dst;
-
-		INSIST(notify->key == NULL);
-
-		if (key != NULL) {
-			notify->key = key;
-			key = NULL;
-		}
-
-		INSIST(notify->transport == NULL);
-		if (transport != NULL) {
-			notify->transport = transport;
-			transport = NULL;
-		}
-
-		ISC_LIST_APPEND(zone->notifysoa.notifies, notify, link);
-		result = dns_notify_queue(notify, startup);
-		if (result != ISC_R_SUCCESS) {
-			dns_notify_destroy(notify, true);
-		}
-		if (!loggednotify) {
-			dns_zone_logc(zone, DNS_LOGCATEGORY_NOTIFY,
-				      ISC_LOG_INFO,
-				      "sending notifies (serial %u)", serial);
-			loggednotify = true;
-		}
-	next:
-		flags &= ~DNS_NOTIFY_TCP;
-		dns_remote_next(&zone->alsonotify, false);
-	}
-	UNLOCK_ZONE(zone);
+	zone_also_notify(zone, dns_rdatatype_soa, flags, serial, true,
+			 &loggednotify);
 
 	if (notifytype == dns_notifytype_explicit) {
 		goto cleanup3;
