@@ -3487,12 +3487,12 @@ static cfg_type_t cfg_type_notifytype = {
  * Generalized DNS Notifications.
  */
 static cfg_clausedef_t notify_clauses[] = {
-	{ CFG_CLAUSE_NOTIFY, &cfg_type_boolean, 0, NULL }, /* this limits the
-						     options for NOTIFY(SOA) */
+	{ CFG_CLAUSE_NOTIFY, &cfg_type_notifytype, 0, NULL },
 	{ CFG_CLAUSE_NOTIFY_DEFER, &cfg_type_uint32, 0, NULL },
 	{ CFG_CLAUSE_NOTIFY_DELAY, &cfg_type_uint32, 0, NULL },
 	{ CFG_CLAUSE_NOTIFY_SOURCE, &cfg_type_sockaddr4wild, 0, NULL },
 	{ CFG_CLAUSE_NOTIFY_SOURCE_V6, &cfg_type_sockaddr6wild, 0, NULL },
+	{ CFG_CLAUSE_NOTIFY_ENDPOINTS, &cfg_type_namesockaddrkeylist, 0, NULL },
 	{ CFG_CLAUSE__NONE, NULL, 0, NULL },
 };
 
