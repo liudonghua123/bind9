@@ -135,7 +135,7 @@ struct isc_httpdmgr {
 	void *cb_arg;			 /*%< argument for the above */
 
 	unsigned int flags;
-	ISC_LIST(isc_httpd_t) running; /*%< running clients */
+	ISC_LIST(isc_httpd_t) read_ready; /*%< clients waiting for read data */
 
 	ISC_LIST(isc_httpdurl_t) urls; /*%< urls we manage */
 	isc_httpdaction_t *render_404;
@@ -242,7 +242,7 @@ isc_httpdmgr_create(isc_mem_t *mctx, isc_sockaddr_t *addr,
 
 	isc_mem_attach(mctx, &httpdmgr->mctx);
 
-	ISC_LIST_INIT(httpdmgr->running);
+	ISC_LIST_INIT(httpdmgr->read_ready);
 	ISC_LIST_INIT(httpdmgr->urls);
 
 	isc_refcount_init(&httpdmgr->references, 1);
@@ -271,7 +271,7 @@ destroy_httpdmgr(isc_httpdmgr_t *httpdmgr) {
 
 	REQUIRE(isc_tid() == 0);
 	REQUIRE((httpdmgr->flags & ISC_HTTPDMGR_SHUTTINGDOWN) != 0);
-	REQUIRE(ISC_LIST_EMPTY(httpdmgr->running));
+	REQUIRE(ISC_LIST_EMPTY(httpdmgr->read_ready));
 
 	httpdmgr->magic = 0;
 
@@ -533,8 +533,6 @@ httpd_free(isc_httpd_t *httpd) {
 
 	REQUIRE(VALID_HTTPDMGR(httpdmgr));
 
-	ISC_LIST_UNLINK(httpdmgr->running, httpd, link);
-
 	httpd->recvbuf[0] = 0;
 	httpd->recvlen = 0;
 	httpd->consume = 0;
@@ -615,7 +613,7 @@ new_httpd(isc_httpdmgr_t *httpdmgr, isc_nmhandle_t *handle) {
 
 	isc_httpdmgr_attach(httpdmgr, &httpd->mgr);
 
-	ISC_LIST_APPEND(httpdmgr->running, httpd, link);
+	ISC_LIST_APPEND(httpdmgr->read_ready, httpd, link);
 
 	isc_nm_read(handle, httpd_request, httpd);
 }
@@ -959,7 +957,7 @@ httpd_request(isc_nmhandle_t *handle, isc_result_t eresult,
 		goto close_readhandle;
 	}
 
-	ISC_LIST_UNLINK(httpd->mgr->running, httpd, link);
+	ISC_LIST_UNLINK(httpd->mgr->read_ready, httpd, link);
 	isc__httpd_sendreq_init(httpd);
 	isc_work_enqueue(isc_loop(), ISC_WORKLANE_SLOW, prepare_response,
 			 prepare_response_done, httpd);
@@ -972,7 +970,7 @@ close_readhandle:
 		 * ISC_R_SHUTTINGDOWN result, so we must first ensure the
 		 * request is not already in-flight.
 		 */
-		ISC_LIST_UNLINK(httpd->mgr->running, httpd, link);
+		ISC_LIST_UNLINK(httpd->mgr->read_ready, httpd, link);
 		isc_httpd_detach(&httpd);
 	}
 }
@@ -990,11 +988,11 @@ isc_httpdmgr_shutdown(isc_httpdmgr_t **httpdmgrp) {
 
 	isc_nm_stoplistening(httpdmgr->sock);
 
-	ISC_LIST_FOREACH(httpdmgr->running, httpd, link) {
-		if (httpd->handle != NULL) {
-			httpd_request(httpd->handle, ISC_R_SUCCESS, NULL,
-				      httpd);
-		}
+	/*
+	 * Force remaining client waiting for read data to close their handle.
+	 */
+	ISC_LIST_FOREACH(httpdmgr->read_ready, httpd, link) {
+		httpd_request(httpd->handle, ISC_R_SUCCESS, NULL, httpd);
 	}
 
 	httpdmgr->flags |= ISC_HTTPDMGR_SHUTTINGDOWN;
@@ -1065,7 +1063,7 @@ httpd_senddone(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 	}
 
 	isc__httpd_sendreq_deinit(httpd);
-	ISC_LIST_APPEND(httpd->mgr->running, httpd, link);
+	ISC_LIST_APPEND(httpd->mgr->read_ready, httpd, link);
 
 	/*
 	 * Calling httpd_request() with region NULL restarts reading.
