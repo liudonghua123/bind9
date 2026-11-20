@@ -113,6 +113,44 @@ ISC_LOOP_TEST_IMPL(tcpdns_noop) {
 				NULL, NULL, NULL, get_proxy_type(), NULL);
 }
 
+static bool cancel_returned;
+
+static void
+cancel_read_cb(isc_nmhandle_t *handle, isc_result_t result,
+	       isc_region_t *region ISC_ATTR_UNUSED,
+	       void *arg ISC_ATTR_UNUSED) {
+	assert_true(cancel_returned);
+	assert_int_equal(result, ISC_R_CANCELED);
+	assert_true(handle->sock->closed);
+	assert_null(handle->sock->outerhandle);
+	isc_loopmgr_shutdown();
+}
+
+static void
+cancel_connect_cb(isc_nmhandle_t *handle, isc_result_t result,
+		  void *arg ISC_ATTR_UNUSED) {
+	assert_int_equal(result, ISC_R_SUCCESS);
+	atomic_fetch_add(&cconnects, 1);
+	cancel_returned = false;
+	isc_nm_read(handle, cancel_read_cb, NULL);
+
+	isc_nmhandle_t *transport = NULL;
+	isc_nmhandle_attach(handle->sock->outerhandle, &transport);
+	isc_nm_cancelread_sync(handle);
+	assert_true(handle->sock->closed);
+	assert_true(transport->sock->closing);
+	assert_true(uv_is_closing(&transport->sock->uv_handle.handle));
+	isc_nmhandle_detach(&transport);
+	cancel_returned = true;
+}
+
+ISC_LOOP_TEST_IMPL(tcpdns_cancel_read) {
+	start_listening(ISC_NM_LISTEN_ONE, noop_accept_cb, noop_recv_cb);
+	isc_nm_streamdnsconnect(&tcp_connect_addr, &tcp_listen_addr,
+				cancel_connect_cb, NULL, T_CONNECT, NULL, NULL,
+				NULL, ISC_NM_PROXY_NONE, NULL);
+}
+
 ISC_LOOP_TEST_IMPL(tcpdns_noresponse) {
 	start_listening(ISC_NM_LISTEN_ALL, noop_accept_cb, noop_recv_cb);
 
@@ -154,6 +192,31 @@ ISC_LOOP_TEST_IMPL(tcpdns_double_read) {
 	isc_async_current(stream_recv_send_connect, tcpdns_connect);
 }
 
+static void
+cancel_idle_cb(isc_nmhandle_t *handle, isc_result_t result,
+	       isc_region_t *region ISC_ATTR_UNUSED,
+	       void *arg ISC_ATTR_UNUSED) {
+	assert_int_equal(result, ISC_R_SUCCESS);
+	atomic_fetch_add(&creads, 1);
+
+	/* Cancel from inside message processing, with no read outstanding. */
+	isc_nm_cancelread_sync(handle);
+	assert_true(handle->sock->closed);
+	assert_null(handle->sock->outerhandle);
+	isc_nm_cancelread_sync(handle);
+
+	isc_loopmgr_shutdown();
+	isc_refcount_decrement(&active_creads);
+	isc_nmhandle_detach(&handle);
+}
+
+ISC_LOOP_TEST_IMPL(tcpdns_cancel_idle) {
+	start_listening(ISC_NM_LISTEN_ONE, listen_accept_cb, listen_read_cb);
+	atomic_store(&nsends, 1);
+	connect_readcb = cancel_idle_cb;
+	isc_async_current(stream_recv_send_connect, tcpdns_connect);
+}
+
 ISC_LOOP_TEST_IMPL(tcpdns_recv_two) {
 	start_listening(ISC_NM_LISTEN_ONE, listen_accept_cb, listen_read_cb);
 
@@ -192,6 +255,8 @@ ISC_LOOP_TEST_IMPL(proxy_tcpdns_recv_send) { loop_test_tcpdns_recv_send(arg); }
 ISC_TEST_LIST_START
 
 ISC_TEST_ENTRY_CUSTOM(tcpdns_noop, stream_noop_setup, stream_noop_teardown)
+ISC_TEST_ENTRY_CUSTOM(tcpdns_cancel_read, stream_noop_setup,
+		      stream_noop_teardown)
 ISC_TEST_ENTRY_CUSTOM(tcpdns_noresponse, stream_noresponse_setup,
 		      stream_noresponse_teardown)
 ISC_TEST_ENTRY_CUSTOM(tcpdns_timeout_recovery, stream_timeout_recovery_setup,
@@ -199,6 +264,8 @@ ISC_TEST_ENTRY_CUSTOM(tcpdns_timeout_recovery, stream_timeout_recovery_setup,
 ISC_TEST_ENTRY_CUSTOM(tcpdns_recv_one, stream_recv_one_setup,
 		      stream_recv_one_teardown)
 ISC_TEST_ENTRY_CUSTOM(tcpdns_double_read, stream_recv_one_setup,
+		      stream_recv_one_teardown)
+ISC_TEST_ENTRY_CUSTOM(tcpdns_cancel_idle, stream_recv_one_setup,
 		      stream_recv_one_teardown)
 ISC_TEST_ENTRY_CUSTOM(tcpdns_recv_two, stream_recv_two_setup,
 		      stream_recv_two_teardown)

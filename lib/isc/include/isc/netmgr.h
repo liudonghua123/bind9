@@ -386,6 +386,22 @@ isc_nm_cancelread(isc_nmhandle_t *handle);
  */
 
 void
+isc_nm_cancelread_sync(isc_nmhandle_t *handle);
+/*%<
+ * Cancel reading synchronously, using the same transport-specific cancellation
+ * semantics as isc_nm_cancelread().  On return, pending reads are canceled;
+ * client connections are marked closing, but underlying libuv object
+ * destruction may still be deferred.  Shared UDP server sockets are not closed.
+ * Read callbacks receive ISC_R_CANCELED asynchronously on the owning loop.
+ * Their references preserve memory without delaying connection closure.
+ *
+ * Requires:
+ * \li 'handle' satisfies the requirements of isc_nm_cancelread().
+ * \li The calling thread's TID equals the socket's owning TID.  This invariant
+ *     is asserted; cancellation is not scheduled across threads.
+ */
+
+void
 isc_nmhandle_close(isc_nmhandle_t *handle);
 /*%<
  * Close the active handle - no further read callbacks will happen.
