@@ -22,6 +22,7 @@ pytestmark = pytest.mark.extra_artifacts(
         "ns2/x21.db*",
         "ns3/example.bk",
         "ns3/named-tls.conf",
+        "ns4/example.bk",
         "ns4/named.port",
         "ns4/x21.bk",
         "ns4/x21.bk.jnl",
