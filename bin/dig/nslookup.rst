@@ -51,13 +51,13 @@ Options
 ~~~~~~~
 
 Options can be specified on the command line if they precede the
-arguments and are prefixed with a hyphen. For example, to change the
-default query type to host information, with an initial timeout of 10
-seconds, type:
+arguments and are prefixed with a hyphen. For example, to enter
+interactive mode with the default query type changed to host information
+and an initial timeout of 10 seconds, type:
 
 ::
 
-   nslookup -query=hinfo  -timeout=10
+   nslookup -type=hinfo -timeout=10
 
 Some options set or reset a flag; these may be preceded by the string
 ``no`` to negate their meaning. Other options assign a value and have the
