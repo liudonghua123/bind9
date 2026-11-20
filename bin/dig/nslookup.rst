@@ -21,7 +21,7 @@ nslookup - query Internet name servers interactively
 Synopsis
 ~~~~~~~~
 
-:program:`nslookup` [-option] [name | -] [server]
+:program:`nslookup` [-option ...] [name | -] [server]
 
 Description
 ~~~~~~~~~~~
@@ -47,7 +47,10 @@ Non-interactive mode is used when the name or Internet address of the
 host to be looked up is given as the first argument. The optional second
 argument specifies the host name or address of a name server.
 
-Options can also be specified on the command line if they precede the
+Options
+~~~~~~~
+
+Options can be specified on the command line if they precede the
 arguments and are prefixed with a hyphen. For example, to change the
 default query type to host information, with an initial timeout of 10
 seconds, type:
@@ -56,8 +59,104 @@ seconds, type:
 
    nslookup -query=hinfo  -timeout=10
 
-The ``-version`` option causes :program:`nslookup` to print the version number
-and immediately exit.
+In interactive mode, the same options can be changed with the ``set``
+command; the leading hyphen is omitted there. The options are:
+
+.. option:: -all
+
+   This option prints the current values of the frequently used options.
+   Information about the current default server and host is
+   also printed.
+
+.. option:: -class=value
+
+   This option changes the query class to one of:
+
+   ``IN``
+      the Internet class
+
+   ``CH``
+      the Chaos class
+
+   ``HS``
+      the Hesiod class
+
+   ``ANY``
+      wildcard
+
+   The class specifies the protocol group of the information. The default
+   is ``IN``; the abbreviation for this option is ``cl``.
+
+.. option:: -nod2
+
+   This option turns debugging mode on or off. This displays more about what
+   nslookup is doing. The default is ``nod2``.
+
+.. option:: -nodebug
+
+   This option turns on or off the display of the full response packet, and any
+   intermediate response packets, when searching. The default for this option is
+   ``nodebug``; the abbreviation for this option is ``[no]deb``.
+
+.. option:: -domain=name
+
+   This option sets the search list to ``name``.
+
+.. option:: -nofail
+
+   This option tries the next nameserver if a nameserver responds with SERVFAIL or
+   a referral (nofail), or terminates the query (fail) on such a response. The
+   default is ``nofail``.
+
+.. option:: -ndots=number
+
+   This option sets the number of dots (label separators) in a domain that
+   disables searching. Absolute names always stop searching.
+
+.. option:: -port=value
+
+   This option changes the default TCP/UDP name server port to ``value`` from
+   its default, port 53. The abbreviation for this option is ``po``.
+
+.. option:: -querytype=value, -type=value
+
+   This option changes the type of the information query to ``value``. The
+   defaults are A and then AAAA; the abbreviations for these options are
+   ``q`` and ``ty``.
+
+   Please note that it is only possible to specify one query type. Only the default
+   behavior looks up both when an alternative is not specified.
+
+.. option:: -norecurse
+
+   This option tells the name server to query other servers if it does not have
+   the information. The default is ``recurse``; the abbreviation for this
+   option is ``[no]rec``.
+
+.. option:: -retry=number
+
+   This option sets the number of retries to ``number``.
+
+.. option:: -nosearch
+
+   If the lookup request contains at least one period, but does not end
+   with a trailing period, this option appends the domain names in the domain
+   search list to the request until an answer is received. The default is ``search``.
+
+.. option:: -timeout=number
+
+   This option changes the initial timeout interval to wait for a reply to
+   ``number``, in seconds.
+
+.. option:: -novc
+
+   This option indicates that a virtual circuit should always be used when sending requests to the server.
+   ``novc`` is the default.
+
+.. option:: -version
+
+   This option causes :program:`nslookup` to print the version number
+   and immediately exit.
 
 Interactive Commands
 ~~~~~~~~~~~~~~~~~~~~
@@ -101,84 +200,8 @@ Interactive Commands
 
 ``set keyword[=value]``
    This command is used to change state information that affects the
-   lookups. Valid keywords are:
-
-   ``all``
-      This keyword prints the current values of the frequently used options to
-      ``set``. Information about the current default server and host is
-      also printed.
-
-   ``class=value``
-      This keyword changes the query class to one of:
-
-      ``IN``
-         the Internet class
-
-      ``CH``
-         the Chaos class
-
-      ``HS``
-         the Hesiod class
-
-      ``ANY``
-         wildcard
-
-      The class specifies the protocol group of the information. The default
-      is ``IN``; the abbreviation for this keyword is ``cl``.
-
-   ``nodebug``
-      This keyword turns on or off the display of the full response packet, and any
-      intermediate response packets, when searching. The default for this keyword is
-      ``nodebug``; the abbreviation for this keyword is ``[no]deb``.
-
-   ``nod2``
-      This keyword turns debugging mode on or off. This displays more about what
-      nslookup is doing. The default is ``nod2``.
-
-   ``domain=name``
-      This keyword sets the search list to ``name``.
-
-   ``nosearch``
-      If the lookup request contains at least one period, but does not end
-      with a trailing period, this keyword appends the domain names in the domain
-      search list to the request until an answer is received. The default is ``search``.
-
-   ``port=value``
-      This keyword changes the default TCP/UDP name server port to ``value`` from
-      its default, port 53. The abbreviation for this keyword is ``po``.
-
-   ``querytype=value`` | ``type=value``
-      This keyword changes the type of the information query to ``value``. The
-      defaults are A and then AAAA; the abbreviations for these keywords are
-      ``q`` and ``ty``.
-
-      Please note that it is only possible to specify one query type. Only the default
-      behavior looks up both when an alternative is not specified.
-
-   ``norecurse``
-      This keyword tells the name server to query other servers if it does not have
-      the information. The default is ``recurse``; the abbreviation for this
-      keyword is ``[no]rec``.
-
-   ``ndots=number``
-      This keyword sets the number of dots (label separators) in a domain that
-      disables searching. Absolute names always stop searching.
-
-   ``retry=number``
-      This keyword sets the number of retries to ``number``.
-
-   ``timeout=number``
-      This keyword changes the initial timeout interval to wait for a reply to
-      ``number``, in seconds.
-
-   ``novc``
-      This keyword indicates that a virtual circuit should always be used when sending requests to the server.
-      ``novc`` is the default.
-
-   ``nofail``
-      This keyword tries the next nameserver if a nameserver responds with SERVFAIL or
-      a referral (nofail), or terminates the query (fail) on such a response. The
-      default is ``nofail``.
+   lookups. ``keyword`` is any of the options described in the Options
+   section, without the leading hyphen; for example, ``set type=mx``.
 
 Return Values
 ~~~~~~~~~~~~~
