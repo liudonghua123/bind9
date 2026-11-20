@@ -61,7 +61,8 @@ and an initial timeout of 10 seconds, type:
 
 Some options set or reset a flag; these may be preceded by the string
 ``no`` to negate their meaning. Other options assign a value and have the
-form ``-keyword=value``.
+form ``-keyword=value``. Option names cannot be abbreviated freely; the
+short forms are listed with each option.
 
 In interactive mode, the same options can be changed with the ``set``
 command; the leading hyphen is omitted there. The options are:
@@ -89,7 +90,7 @@ command; the leading hyphen is omitted there. The options are:
       wildcard
 
    The class specifies the protocol group of the information. The default
-   is ``IN``; the abbreviation for this option is ``cl``.
+   is ``IN``. This option can be abbreviated to ``-cl=value``.
 
 .. option:: -d2, -nod2
 
@@ -100,12 +101,13 @@ command; the leading hyphen is omitted there. The options are:
 
    This option turns on [or off] the display of the full response packet, and any
    intermediate response packets, when searching. The default is
-   ``-nodebug``; the abbreviation for this option is ``[no]deb``.
+   ``-nodebug``. This option can be abbreviated to ``-[no]deb``.
 
 .. option:: -domain=name
 
    This option sets the search list to ``name`` and enables search list
-   processing as if the :option:`-search` option were given.
+   processing as if the :option:`-search` option were given. This option
+   can be abbreviated to ``-do=name``.
 
 .. option:: -fail, -nofail
 
@@ -122,13 +124,14 @@ command; the leading hyphen is omitted there. The options are:
 .. option:: -port=value
 
    This option changes the default TCP/UDP name server port to ``value`` from
-   its default, port 53. The abbreviation for this option is ``po``.
+   its default, port 53. This option can be abbreviated to ``-po=value``.
 
 .. option:: -querytype=value, -type=value
 
    This option changes the type of the information query to ``value``. The
-   defaults are A and then AAAA; the abbreviations for these options are
-   ``q`` and ``ty``.
+   defaults are A and then AAAA. ``-querytype`` can also be written as
+   ``-query=value``, ``-qu=value``, or ``-q=value``; ``-type`` can be
+   abbreviated to ``-ty=value``.
 
    Please note that it is only possible to specify one query type. Only the default
    behavior looks up both when an alternative is not specified.
@@ -136,14 +139,15 @@ command; the leading hyphen is omitted there. The options are:
 .. option:: -recurse, -norecurse
 
    This option tells [or does not tell] the name server to query other servers if it does not have
-   the information. The default is ``-recurse``; the abbreviation for this
-   option is ``[no]rec``.
+   the information. The default is ``-recurse``. This option can be
+   abbreviated to ``-[no]rec``.
 
 .. option:: -retry=number
 
    This option sets the number of times a query is tried to ``number``.
    Despite the name, the first attempt is included in the count, so
-   ``-retry=1`` sends each query only once.
+   ``-retry=1`` sends each query only once. This option can be
+   abbreviated to ``-ret=number``.
 
 .. option:: -search, -nosearch
 
@@ -151,12 +155,13 @@ command; the leading hyphen is omitted there. The options are:
    request does not end with a trailing period, the domain names in the
    search list are appended to the request until an answer is received.
    See also :option:`-ndots`.
-   The default is ``-search``.
+   The default is ``-search``. This option can be abbreviated to ``-[no]sea``.
 
 .. option:: -timeout=number
 
    This option changes the initial timeout interval to wait for a reply to
-   ``number``, in seconds.
+   ``number``, in seconds. This option can be abbreviated to
+   ``-t=number``.
 
 .. option:: -vc, -novc
 
