@@ -27,8 +27,10 @@ options {
 zone "example" {
 	type primary;
 	file "example.db";
-	// Check that named can handle a empty also-notify.
+	// Check that named can handle an empty also-notify.
 	also-notify { /* empty */ };
+	allow-transfer { any; };
+	notify-cfg SOA { notify yes; notify-endpoints { x21; }; };
 };
 
 remote-servers noport { 10.53.0.4; };
@@ -65,7 +67,7 @@ zone x16 { type primary; file "generic.db"; also-notify { 10.53.0.3; }; };
 zone x17 { type primary; file "generic.db"; also-notify { 10.53.0.3; }; };
 zone x18 { type primary; file "generic.db"; also-notify { 10.53.0.3; }; };
 zone x19 { type primary; file "generic.db"; also-notify { 10.53.0.3; }; };
-zone x20 { type primary; file "generic.db"; also-notify { 10.53.0.3; }; };
+zone x20 { type primary; file "generic.db"; notify-cfg SOA { notify yes; notify-endpoints { 10.53.0.3; }; }; };
 zone x21 { type primary; file "x21.db"; allow-update { any; }; also-notify { x21; }; };
 
 key 10.53.0.53 {
