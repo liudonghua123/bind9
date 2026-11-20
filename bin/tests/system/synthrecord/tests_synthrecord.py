@@ -38,7 +38,9 @@ SERVER = "10.53.0.1"
 pytestmark = pytest.mark.extra_artifacts(
     [
         "conf/*.conf",
+        "managed-keys.bind",
         "managed-keys.bind.jnl",
+        "ns1/managed-keys.bind",
     ]
 )
 
