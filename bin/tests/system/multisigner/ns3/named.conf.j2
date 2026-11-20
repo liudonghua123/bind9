@@ -14,7 +14,6 @@ options {
 	allow-transfer { any; };
 	key-directory ".";
 	dnssec-validation @dnssec_validation@;
-	notify-cfg CDS { notify yes; };
 };
 
 {% include "_common/controls.conf.j2" %}
@@ -22,13 +21,42 @@ options {
 zone "model2.multisigner." {
 	type primary;
 	allow-update { any; };
+	notify-cfg CDS {
+		notify yes;
+		notify-endpoints { 10.53.0.1; };
+	};
 	file "model2.multisigner.db";
+	dnssec-policy model2;
+	inline-signing no;
+};
+
+zone "model2.explicit-notify." {
+	type primary;
+	allow-update { any; };
+	notify-cfg CDS {
+		notify explicit;
+		notify-endpoints { 10.53.0.1; };
+	};
+	file "model2.explicit-notify.db";
+	dnssec-policy model2;
+	inline-signing no;
+};
+
+zone "model2.no-notify." {
+	type primary;
+	allow-update { any; };
+	notify-cfg CDS {
+		notify no;
+		notify-endpoints { 10.53.0.1; };
+	};
+	file "model2.no-notify.db";
 	dnssec-policy model2;
 	inline-signing no;
 };
 
 zone "model2.update-any." {
 	type primary;
+	notify-cfg CDS { notify yes; };
 	allow-update { any; };
 	file "model2.update-any.db";
 	dnssec-policy model2;
@@ -38,6 +66,7 @@ zone "model2.update-any." {
 zone "model2.bad-dsync." {
 	type primary;
 	allow-update { any; };
+	notify-cfg CDS { notify yes; };
 	file "model2.bad-dsync.db";
 	dnssec-policy model2;
 	inline-signing no;

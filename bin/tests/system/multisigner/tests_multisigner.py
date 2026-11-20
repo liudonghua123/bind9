@@ -23,6 +23,7 @@ from isctest.algorithms import Algorithm
 from isctest.kasp import SettimeOptions
 from isctest.run import EnvCmd
 from isctest.template import Nameserver, Zone
+from isctest.util import param
 from rollover.setup import configure_root, setkeytimes
 
 import isctest
@@ -197,7 +198,7 @@ def bootstrap():
         "trust_anchors": [],
     }
 
-    tlds = ["multisigner", "update-any", "bad-dsync"]
+    tlds = ["multisigner", "explicit-notify", "no-notify", "update-any", "bad-dsync"]
     for tld in tlds:
         zones = []
         zonename = f"model2.{tld}"
@@ -684,8 +685,21 @@ def check_remove_cds(
     check_dnssec(server, zone, keys, expected)
 
 
-def test_multisigner(ns2, ns3, ns4, default_algorithm):
-    zone = "model2.multisigner"
+@pytest.mark.parametrize(
+    "zone, notifytype, endpoint",
+    [
+        param("model2.multisigner", "yes", "ns1"),
+        param("model2.explicit-notify", "explicit", "ns1"),
+        param("model2.no-notify", "no", None),
+    ],
+)
+def test_multisigner(zone, notifytype, endpoint, servers, default_algorithm):
+    ns2 = servers["ns2"]
+    ns3 = servers["ns3"]
+    ns4 = servers["ns4"]
+
+    tld = zone.split(".")[-1]
+
     keyprops = [
         f"ksk 0 {default_algorithm.number} {default_algorithm.bits} goal:omnipresent dnskey:omnipresent krrsig:omnipresent ds:omnipresent sep",
         f"zsk 0 {default_algorithm.number} {default_algorithm.bits} goal:omnipresent dnskey:omnipresent zrrsig:omnipresent",
@@ -696,22 +710,29 @@ def test_multisigner(ns2, ns3, ns4, default_algorithm):
     isctest.kasp.wait_keymgr_done(ns3, zone)
     isctest.kasp.wait_keymgr_done(ns4, zone)
 
-    with ns3.watch_log_from_start() as watcher:
-        watcher.wait_for_line(
-            f"zone {zone}/IN: dsyncfetch: send NOTIFY(CDS) query to scanner.multisigner"
-        )
+    if notifytype == "yes":
+        with ns3.watch_log_from_start() as watcher:
+            watcher.wait_for_line(
+                f"zone {zone}/IN: dsyncfetch: send NOTIFY(CDS) query to scanner.{tld}"
+            )
 
-    with ns4.watch_log_from_start() as watcher:
-        watcher.wait_for_line(
-            f"zone {zone}/IN (signed): dsyncfetch: send NOTIFY(CDS) query to scanner.multisigner"
-        )
+        with ns4.watch_log_from_start() as watcher:
+            watcher.wait_for_line(
+                f"zone {zone}/IN (signed): dsyncfetch: send NOTIFY(CDS) query to scanner.{tld}"
+            )
 
-    with ns2.watch_log_from_start() as watcher:
-        # Receiving NOTIFY(CDS) has not been implemented yet.  Until
-        # then, notifies for child zones towards the parent result in
-        # not authoritative (unless child and parent are served by the
-        # same name server).
-        watcher.wait_for_line(f"received NOTIFY(CDS) for zone '{zone}': NOTIMP")
+        with ns2.watch_log_from_start() as watcher:
+            # Receiving NOTIFY(CDS) has not been implemented yet.  Until
+            # then, notifies for child zones towards the parent result in
+            # not authoritative (unless child and parent are served by the
+            # same name server).
+            watcher.wait_for_line(f"received NOTIFY(CDS) for zone '{zone}': NOTIMP")
+
+    if notifytype != "no" and endpoint is not None:
+        # Explicit notify endpoint.
+        server = servers[endpoint]
+        with server.watch_log_from_start() as watcher:
+            watcher.wait_for_line(f"received NOTIFY(CDS) for zone '{zone}': NOTIMP")
 
     keys3 = isctest.kasp.keydir_to_keylist(zone, ns3.identifier)
     ksks3 = [k for k in keys3 if k.is_ksk()]
