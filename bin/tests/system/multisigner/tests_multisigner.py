@@ -653,6 +653,7 @@ def check_remove_cds(
         param("model2.multisigner", "yes", "ns1"),
         param("model2.explicit-notify", "explicit", "ns1"),
         param("model2.no-notify", "no", None),
+        param("model2.update-any", "yes", None),  # no additional endpoints configured
     ],
 )
 def test_multisigner(zone, notifytype, endpoint, servers, default_algorithm):
@@ -754,96 +755,6 @@ def test_multisigner(zone, notifytype, endpoint, servers, default_algorithm):
     # Remove CDS RRset.
     check_remove_cds(ns3, zone, keys3, expected3, [ksks4[0]], extra, check_fail=True)
     check_remove_cds(ns4, zone, keys4, expected4, [ksks3[0]], extra, check_fail=True)
-    check_no_dnssec_in_journal(ns4, zone)
-
-
-def test_multisigner_update_any(ns2, ns3, ns4, default_algorithm):
-    zone = "model2.update-any"
-    keyprops = [
-        f"ksk 0 {default_algorithm.number} {default_algorithm.bits} goal:omnipresent dnskey:omnipresent krrsig:omnipresent ds:omnipresent sep",
-        f"zsk 0 {default_algorithm.number} {default_algorithm.bits} goal:omnipresent dnskey:omnipresent zrrsig:omnipresent",
-    ]
-
-    # First make sure the zone is properly signed.
-    isctest.log.info(f"basic DNSSEC tests for {zone}")
-    isctest.kasp.wait_keymgr_done(ns3, zone)
-    isctest.kasp.wait_keymgr_done(ns4, zone)
-
-    with ns3.watch_log_from_start() as watcher:
-        watcher.wait_for_line(
-            f"zone {zone}/IN: dsyncfetch: send NOTIFY(CDS) query to scanner.update-any"
-        )
-
-    with ns4.watch_log_from_start() as watcher:
-        watcher.wait_for_line(
-            f"zone {zone}/IN (signed): dsyncfetch: send NOTIFY(CDS) query to scanner.update-any"
-        )
-
-    with ns2.watch_log_from_start() as watcher:
-        # Receiving NOTIFY(CDS) has not been implemented yet.  Until
-        # then, notifies for child zones towards the parent result in
-        # not authoritative (unless child and parent are served by the
-        # same name server).
-        watcher.wait_for_line(f"received NOTIFY(CDS) for zone '{zone}': NOTIMP")
-
-    keys3 = isctest.kasp.keydir_to_keylist(zone, ns3.identifier)
-    ksks3 = [k for k in keys3 if k.is_ksk()]
-    zsks3 = [k for k in keys3 if not k.is_ksk()]
-    expected3 = isctest.kasp.policy_to_properties(ttl=TTL, keys=keyprops)
-
-    check_dnssec(ns3, zone, keys3, expected3)
-
-    keys4 = isctest.kasp.keydir_to_keylist(zone, ns4.identifier)
-    ksks4 = [k for k in keys4 if k.is_ksk()]
-    zsks4 = [k for k in keys4 if not k.is_ksk()]
-    expected4 = isctest.kasp.policy_to_properties(ttl=TTL, keys=keyprops)
-
-    check_dnssec(ns4, zone, keys4, expected4)
-
-    # Add DNSKEY to RRset.
-    newprops = [f"zsk unlimited {default_algorithm.number} {default_algorithm.bits}"]
-    extra = isctest.kasp.policy_to_properties(ttl=TTL, keys=newprops)
-    extra[0].private = False
-    extra[0].legacy = True
-
-    check_add_zsk(ns3, zone, keys3, expected3, [zsks4[0]], extra)
-    check_add_zsk(ns4, zone, keys4, expected4, [zsks3[0]], extra)
-    check_no_dnssec_in_journal(ns4, zone)
-
-    # Remove DNSKEY from RRset.
-    check_remove_zsk(ns3, zone, keys3, expected3, [zsks4[0]], extra, update_any=True)
-    check_remove_zsk(ns4, zone, keys4, expected4, [zsks3[0]], extra, update_any=True)
-    check_no_dnssec_in_journal(ns4, zone)
-
-    # Add CDNSKEY RRset.
-    newprops = [
-        f"ksk unlimited {default_algorithm.number} {default_algorithm.bits} sep"
-    ]
-    extra = isctest.kasp.policy_to_properties(ttl=TTL, keys=newprops)
-    extra[0].private = False
-    extra[0].legacy = True
-
-    check_add_cdnskey(ns3, zone, keys3, expected3, [ksks4[0]], extra)
-    check_add_cdnskey(ns4, zone, keys4, expected4, [ksks3[0]], extra)
-    check_no_dnssec_in_journal(ns4, zone)
-
-    # Remove CDNSKEY RRset.
-    check_remove_cdnskey(
-        ns3, zone, keys3, expected3, [ksks4[0]], extra, update_any=True
-    )
-    check_remove_cdnskey(
-        ns4, zone, keys4, expected4, [ksks3[0]], extra, update_any=True
-    )
-    check_no_dnssec_in_journal(ns4, zone)
-
-    # Update CDS RRset.
-    check_add_cds(ns3, zone, keys3, expected3, [ksks4[0]], extra)
-    check_add_cds(ns4, zone, keys4, expected4, [ksks3[0]], extra)
-    check_no_dnssec_in_journal(ns4, zone)
-
-    # Remove CDS RRset.
-    check_remove_cds(ns3, zone, keys3, expected3, [ksks4[0]], extra, update_any=True)
-    check_remove_cds(ns4, zone, keys4, expected4, [ksks3[0]], extra, update_any=True)
     check_no_dnssec_in_journal(ns4, zone)
 
 
