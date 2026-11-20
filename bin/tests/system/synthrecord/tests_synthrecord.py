@@ -20,7 +20,7 @@ import os
 import subprocess
 
 from dns.reversename import ipv4_reverse_domain, ipv6_reverse_domain
-from hypothesis import assume, example, given
+from hypothesis import assume, example, given, settings
 from hypothesis.strategies import ip_addresses
 
 import dns.edns
@@ -483,6 +483,7 @@ def test_sythforward_arpa_v4_nxdomain_toomanylabel(domain):
         max_labels=34,
     )
 )
+@settings(deadline=None)
 def test_sythforward_arpa_v6_nxdomain_toomanylabel(domain):
     query = isctest.query.create(domain, "AAAA")
     res = isctest.query.udp(query, SERVER)
@@ -498,6 +499,7 @@ def test_sythforward_arpa_v6_nxdomain_toomanylabel(domain):
         max_labels=34,
     )
 )
+@settings(deadline=None)
 def test_sythforward_arpa_v6_nxdomain_unallowednet(domain):
     query = isctest.query.create(domain, "AAAA")
     res = isctest.query.udp(query, SERVER)

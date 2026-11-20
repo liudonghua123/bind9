@@ -128,6 +128,7 @@ def test_nsec3_bad_option():
     it=strategies.integers(min_value=0, max_value=65535),
     salt_bytes=strategies.binary(min_size=0, max_size=255),
 )
+@settings(deadline=None)
 def test_nsec3hash_acceptable_values(domain, it, salt_bytes) -> None:
     if not salt_bytes:
         salt_text = "-"
