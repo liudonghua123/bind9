@@ -1156,7 +1156,7 @@ ISC_REFCOUNT_IMPL(dns_xfrin, xfrin_destroy);
 static void
 xfrin_cancelio(dns_xfrin_t *xfr) {
 	if (xfr->handle != NULL) {
-		isc_nm_cancelread(xfr->handle);
+		isc_nm_cancelread_sync(xfr->handle);
 		isc_nmhandle_detach(&xfr->handle);
 	}
 }
