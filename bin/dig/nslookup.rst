@@ -104,7 +104,8 @@ command; the leading hyphen is omitted there. The options are:
 
 .. option:: -domain=name
 
-   This option sets the search list to ``name``.
+   This option sets the search list to ``name`` and enables search list
+   processing as if the :option:`-search` option were given.
 
 .. option:: -fail, -nofail
 
