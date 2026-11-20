@@ -109,8 +109,8 @@ def set_key_relationship(key1: str, key2: str):
         statefile.write(f"Predecessor: {predecessor.tag}\n")
 
 
-def setkeytimes(key_name: str, options: SettimeOptions):
-    key = isctest.kasp.Key(key_name, keydir="ns3")
+def setkeytimes(key_name: str, options: SettimeOptions, key_dir="ns3"):
+    key = isctest.kasp.Key(key_name, keydir=key_dir)
     key.settime(options)
 
 

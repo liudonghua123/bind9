@@ -10,12 +10,20 @@
 # information regarding copyright ownership.
 
 from datetime import timedelta
+from pathlib import Path
 from re import compile as Re
 
 import os
+import shutil
 
 import dns.update
 import pytest
+
+from isctest.algorithms import Algorithm
+from isctest.kasp import SettimeOptions
+from isctest.run import EnvCmd
+from isctest.template import Nameserver, Zone
+from rollover.setup import configure_root, setkeytimes
 
 import isctest
 
@@ -62,19 +70,158 @@ CONFIG = {
 TTL = 3600
 
 
-def dsfromkey(key):
-    dsfromkey_command = [
-        os.environ.get("DSFROMKEY"),
-        "-T",
-        str(TTL),
-        "-a",
-        "SHA-256",
-        "-C",
-        "-w",
-        str(key.keyfile),
-    ]
-    cmd = isctest.run.cmd(dsfromkey_command)
-    return cmd.out.split()
+def configure_tld(zonename: str, delegations: list[Zone]) -> Zone:
+    templates = isctest.template.TemplateEngine(".")
+    alg = Algorithm.default()
+    keygen = EnvCmd("KEYGEN", f"-q -a {alg.number} -b {alg.bits} -L 3600")
+    signer = EnvCmd("SIGNER", "-S -g")
+
+    isctest.log.info(f"create {zonename} zone with delegations and sign")
+
+    for zone in delegations:
+        try:
+            shutil.copy(f"{zone.ns.name}/dsset-{zone.name}.", "ns2/")
+        except FileNotFoundError:
+            # Some delegations are unsigned.
+            pass
+
+    ksk_name = keygen(f"-f KSK {zonename}", cwd="ns2").out.strip()
+    zsk_name = keygen(f"{zonename}", cwd="ns2").out.strip()
+    ksk = isctest.kasp.Key(ksk_name, keydir="ns2")
+    zsk = isctest.kasp.Key(zsk_name, keydir="ns2")
+    dnskeys = [ksk.dnskey, zsk.dnskey]
+
+    template = f"{zonename}.db.j2.manual"
+    outfile = f"{zonename}.db"
+    tdata = {
+        "fqdn": f"{zonename}.",
+        "delegations": delegations,
+        "dnskeys": dnskeys,
+    }
+
+    isctest.log.info(f"render ns2/{outfile} with template ns2/{template}")
+
+    templates.render(f"ns2/{outfile}", tdata, template=f"ns2/{template}")
+    signer(f"-P -x -O full -o {zonename} -f {outfile}.signed {outfile}", cwd="ns2")
+
+    return Zone(zonename, Nameserver("ns2"), filepath=Path(f"{outfile}.signed"))
+
+
+def dsfromkey(key, cds=True):
+    dsfromkey_command = EnvCmd("DSFROMKEY", f"-T {TTL} -a SHA-256 -w")
+
+    if cds:
+        cmd = dsfromkey_command(f"-C {key.keyfile}")
+    else:
+        cmd = dsfromkey_command(f"{key.keyfile}")
+
+    return cmd
+
+
+def cdsfromkey(key):
+    cmd = dsfromkey(key, cds=True)
+    return cmd.out.strip().split()
+
+
+def setup_keys(zonename, keydir, store_zsk=False) -> Zone:
+    default_algorithm = Algorithm.default()
+    keygen = EnvCmd(
+        "KEYGEN",
+        f"-q -a {default_algorithm.number} -b {default_algorithm.bits} -L 3600",
+    )
+
+    when = "now-7d"
+    ksk_timings = SettimeOptions(
+        g="OMNIPRESENT",
+        k=f"OMNIPRESENT {when}",
+        r=f"OMNIPRESENT {when}",
+        d=f"OMNIPRESENT {when}",
+    )
+    zsk_timings = SettimeOptions(
+        g="OMNIPRESENT",
+        k=f"OMNIPRESENT {when}",
+        z=f"OMNIPRESENT {when}",
+    )
+
+    # Key generation.
+    ksk_name = keygen(
+        f"-f KSK -P {when} -A {when} -L 3600 {zonename}", cwd=keydir
+    ).out.strip()
+    zsk_name = keygen(f"-P {when} -A {when} -L 3600 {zonename}", cwd=keydir).out.strip()
+    # Key state timing metadata.
+    setkeytimes(ksk_name, ksk_timings, key_dir=keydir)
+    setkeytimes(zsk_name, zsk_timings, key_dir=keydir)
+    # DS from KSK.
+    ksk = isctest.kasp.Key(ksk_name, keydir=keydir)
+    ds = dsfromkey(ksk).out.strip()
+    with open(f"{keydir}/dsset-{zonename}.", "w", encoding="utf-8") as f:
+        f.write(f"{ds}\n")
+
+    if store_zsk:
+        # Store the clean ZSK records, they will be added to
+        # the other provider with nsupdate.
+        with open(f"{keydir}/{zsk_name}.key", "r", encoding="utf-8") as keyfile:
+            with open(f"{keydir}/{zonename}.zsk", "w", encoding="utf-8") as f:
+                for line in keyfile:
+                    if line.startswith(";"):
+                        continue
+
+                    f.write(f"{line}")
+
+
+def setup_zone(zonename, primary, servers) -> Zone:
+    templates = isctest.template.TemplateEngine(".")
+
+    # Configuration.
+    isctest.log.info(f"setup {zonename}")
+    template = "template.db.j2.manual"
+    outfile = f"{zonename}.db"
+
+    ns = []
+    for server in servers:
+        ns.append(Nameserver(server))
+
+    tdata = {
+        "fqdn": f"{zonename}.",
+        "nameservers": ns,
+    }
+    templates.render(f"{primary}/{outfile}", tdata, template=f"ns3/{template}")
+
+    return Zone(zonename, Nameserver(primary))
+
+
+def bootstrap():
+    # Chain of trust.
+    data = {
+        "tlds": [],
+        "trust_anchors": [],
+    }
+
+    tlds = ["multisigner", "update-any", "bad-dsync"]
+    for tld in tlds:
+        zones = []
+        zonename = f"model2.{tld}"
+        zones.append(setup_zone(zonename, "ns3", ["ns3"]))
+        zones.append(setup_zone(zonename, "ns4", ["ns4"]))
+        setup_keys(zonename, "ns3")
+        setup_keys(zonename, "ns4")
+
+        data["tlds"].append(configure_tld(tld, zones))
+
+    tld = "secondary"
+    zones = []
+    zone = setup_zone(f"model2.{tld}", "ns5", ["ns3", "ns4"])
+    zones.append(Zone(zone.name, Nameserver("ns3")))
+    zones.append(Zone(zone.name, Nameserver("ns4")))
+    setup_keys(zone.name, "ns3", store_zsk=True)
+    setup_keys(zone.name, "ns4", store_zsk=True)
+
+    data["tlds"].append(configure_tld(tld, zones))
+
+    ta = configure_root(data["tlds"])
+    data["trust_anchors"].append(ta)
+
+    return data
 
 
 def check_dnssec(server, zone, keys, expected):
@@ -422,7 +569,7 @@ def check_add_cds(server, zone, keys, expected, extra_keys, extra, primary=None)
     # Update the server with the CDS record from the other providers.
     update_msg = dns.update.UpdateMessage(zone)
     for ksk in extra_keys:
-        ds = dsfromkey(ksk)
+        ds = cdsfromkey(ksk)
         rdata = " ".join(ds[4:])
         update_msg.add(f"{zone}.", TTL, "CDS", rdata)
     nsupdate_and_wait(primary, server, zone, update_msg)
@@ -454,7 +601,7 @@ def _check_remove_cds_fail(
     )
 
     ksks = [k for k in keys if not k.is_ksk()]
-    ds = dsfromkey(ksks[0])
+    ds = cdsfromkey(ksks[0])
     rdata = " ".join(ds[4:])
     update_msg = dns.update.UpdateMessage(zone)
     update_msg.delete(f"{zone}.", "CDS", rdata)
@@ -516,7 +663,7 @@ def check_remove_cds(
 
         update_msg = dns.update.UpdateMessage(zone)
         for ksk in extra_keys:
-            ds = dsfromkey(ksk)
+            ds = cdsfromkey(ksk)
             rdata = " ".join(ds[4:])
             update_msg.delete(f"{zone}.", "CDS", rdata)
     nsupdate_and_wait(primary, server, zone, update_msg)

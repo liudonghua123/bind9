@@ -14,11 +14,15 @@ ns2			A	10.53.0.2
 
 scanner			A	10.53.0.2
 
-model2			NS	ns3
-			NS	ns4
-
-ns3.model2		A	10.53.0.3
-ns4.model2		A	10.53.0.4
-
 *._dsync		DSYNC	CDS NOTIFY @PORT@ scanner1
 *._dsync		DSYNC	CDS NOTIFY @PORT@ scanner2
+
+{% for dnskey in dnskeys %}
+@dnskey@
+{% endfor %}
+
+{% for zone in delegations %}
+{% set ns_name = zone.ns.name + "." + zone.name %}
+@zone.name@.            NS      @ns_name@.
+@ns_name@.              A       @zone.ns.ip@
+{% endfor %}

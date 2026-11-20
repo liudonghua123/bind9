@@ -2,11 +2,18 @@
 
 include "../kasp.conf";
 
+{% if trust_anchors is defined %}
+include "trusted.conf";
+{% set dnssec_validation = "yes" %}
+{% else %}
+{% set dnssec_validation = "auto" %}
+{% endif %}
+
 options {
 	{% include_indented "_common/options.conf.j2" %}
 	allow-transfer { any; };
 	key-directory ".";
-	dnssec-validation yes;
+	dnssec-validation @dnssec_validation@;
 	notify-cfg cds { notify yes; };
 };
 
@@ -46,5 +53,3 @@ zone "model2.secondary." {
 };
 
 {% include "_common/root.hint.conf" %}
-
-include "trusted.conf";
