@@ -59,6 +59,10 @@ seconds, type:
 
    nslookup -query=hinfo  -timeout=10
 
+Some options set or reset a flag; these may be preceded by the string
+``no`` to negate their meaning. Other options assign a value and have the
+form ``-keyword=value``.
+
 In interactive mode, the same options can be changed with the ``set``
 command; the leading hyphen is omitted there. The options are:
 
@@ -87,31 +91,32 @@ command; the leading hyphen is omitted there. The options are:
    The class specifies the protocol group of the information. The default
    is ``IN``; the abbreviation for this option is ``cl``.
 
-.. option:: -nod2
+.. option:: -d2, -nod2
 
-   This option turns debugging mode on or off. This displays more about what
-   nslookup is doing. The default is ``nod2``.
+   This option turns debugging mode on [or off]. Debugging mode displays
+   more about what :program:`nslookup` is doing. The default is ``-nod2``.
 
-.. option:: -nodebug
+.. option:: -debug, -nodebug
 
-   This option turns on or off the display of the full response packet, and any
-   intermediate response packets, when searching. The default for this option is
-   ``nodebug``; the abbreviation for this option is ``[no]deb``.
+   This option turns on [or off] the display of the full response packet, and any
+   intermediate response packets, when searching. The default is
+   ``-nodebug``; the abbreviation for this option is ``[no]deb``.
 
 .. option:: -domain=name
 
    This option sets the search list to ``name``.
 
-.. option:: -nofail
+.. option:: -fail, -nofail
 
-   This option tries the next nameserver if a nameserver responds with SERVFAIL or
-   a referral (nofail), or terminates the query (fail) on such a response. The
-   default is ``nofail``.
+   This option controls what happens when a name server responds with
+   SERVFAIL or a referral: with ``-fail`` the query is terminated, with
+   ``-nofail`` the next name server is tried. The default is ``-nofail``.
 
 .. option:: -ndots=number
 
    This option sets the number of dots (label separators) in a domain that
-   disables searching. Absolute names always stop searching.
+   disables searching. Absolute names always stop searching. ``number``
+   can be at most 128.
 
 .. option:: -port=value
 
@@ -127,31 +132,37 @@ command; the leading hyphen is omitted there. The options are:
    Please note that it is only possible to specify one query type. Only the default
    behavior looks up both when an alternative is not specified.
 
-.. option:: -norecurse
+.. option:: -recurse, -norecurse
 
-   This option tells the name server to query other servers if it does not have
-   the information. The default is ``recurse``; the abbreviation for this
+   This option tells [or does not tell] the name server to query other servers if it does not have
+   the information. The default is ``-recurse``; the abbreviation for this
    option is ``[no]rec``.
 
 .. option:: -retry=number
 
-   This option sets the number of retries to ``number``.
+   This option sets the number of times a query is tried to ``number``.
+   Despite the name, the first attempt is included in the count, so
+   ``-retry=1`` sends each query only once.
 
-.. option:: -nosearch
+.. option:: -search, -nosearch
 
-   If the lookup request contains at least one period, but does not end
-   with a trailing period, this option appends the domain names in the domain
-   search list to the request until an answer is received. The default is ``search``.
+   This option uses [or does not use] the search list: if the lookup
+   request does not end with a trailing period, the domain names in the
+   search list are appended to the request until an answer is received.
+   See also :option:`-ndots`.
+   The default is ``-search``.
 
 .. option:: -timeout=number
 
    This option changes the initial timeout interval to wait for a reply to
    ``number``, in seconds.
 
-.. option:: -novc
+.. option:: -vc, -novc
 
-   This option indicates that a virtual circuit should always be used when sending requests to the server.
-   ``novc`` is the default.
+   This option uses [or does not use] a virtual circuit (TCP) when sending
+   requests to the server. The default is ``-novc``, except that queries
+   of type ANY are sent over TCP unless ``-vc`` or ``-novc`` is given
+   explicitly.
 
 .. option:: -version
 
