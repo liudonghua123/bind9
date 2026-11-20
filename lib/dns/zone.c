@@ -11253,9 +11253,12 @@ zone_notify(dns_zone_t *zone, isc_time_t *now) {
 	dns_rdataset_disassociate(&soardset);
 
 	/*
-	 * Enqueue notify requests for 'also-notify' servers.
+	 * Enqueue notify requests for 'also-notify' servers and
+	 * explicit notify endpoints.
 	 */
 	zone_also_notify(zone, dns_rdatatype_soa, flags, serial, true,
+			 &loggednotify);
+	zone_also_notify(zone, dns_rdatatype_soa, flags, serial, false,
 			 &loggednotify);
 
 	if (notifytype == dns_notifytype_explicit) {
@@ -18493,6 +18496,7 @@ done:
 static void
 zone_notifycds(dns_zone_t *zone, isc_time_t *now) {
 	dns_notifytype_t notifytype = zone->notifycds.notifytype;
+	bool dontlognotify = true;
 
 	ENTER;
 
@@ -18512,6 +18516,15 @@ zone_notifycds(dns_zone_t *zone, isc_time_t *now) {
 	}
 
 	if (notifytype == dns_notifytype_no) {
+		return;
+	}
+
+	/*
+	 * Enqueue notify requests for 'notify-endpoints' servers.
+	 */
+	zone_also_notify(zone, dns_rdatatype_cds, 0, 0, false, &dontlognotify);
+
+	if (notifytype == dns_notifytype_explicit) {
 		return;
 	}
 
