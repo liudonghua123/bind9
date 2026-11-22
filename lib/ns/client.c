@@ -555,10 +555,10 @@ ns_client_send(ns_client_t *client) {
 	size_t respsize;
 	dns_aclenv_t *env = NULL;
 #ifdef HAVE_DNSTAP
-	unsigned char zone[DNS_NAME_MAXWIRE];
+	ns_dbversion_t *dbversion = NULL;
 	dns_transport_type_t transport_type;
 	dns_dtmsgtype_t dtmsgtype;
-	isc_region_t zr;
+	isc_region_t zr = {};
 #endif /* HAVE_DNSTAP */
 
 	REQUIRE(NS_CLIENT_VALID(client));
@@ -684,28 +684,20 @@ renderend:
 	CHECK(dns_message_renderend(client->message));
 
 #ifdef HAVE_DNSTAP
-	memset(&zr, 0, sizeof(zr));
-	if (((client->message->flags & DNS_MESSAGEFLAG_AA) != 0) &&
-	    (client->query.authzone != NULL))
-	{
-		isc_result_t eresult;
-		isc_buffer_t b;
-		dns_name_t *zo = dns_zone_getorigin(client->query.authzone);
-
-		isc_buffer_init(&b, zone, sizeof(zone));
-		dns_compress_setpermitted(&cctx, false);
-		eresult = dns_name_towire(zo, &cctx, &b);
-		if (eresult == ISC_R_SUCCESS) {
-			isc_buffer_usedregion(&b, &zr);
-		}
-	}
-
 	if (client->message->opcode == dns_opcode_update) {
 		dtmsgtype = DNS_DTTYPE_UR;
 	} else if ((client->message->flags & DNS_MESSAGEFLAG_RD) != 0) {
 		dtmsgtype = DNS_DTTYPE_CR;
 	} else {
 		dtmsgtype = DNS_DTTYPE_AR;
+	}
+
+	if (dtmsgtype == DNS_DTTYPE_AR &&
+	    (client->message->flags & DNS_MESSAGEFLAG_AA) != 0 &&
+	    ns_client_findversionid(client, client->query.authdb_id,
+				    &dbversion) == ISC_R_SUCCESS)
+	{
+		dns_name_toregion(dns_db_origin(dbversion->db), &zr);
 	}
 
 	transport_type = ns_client_transport_type(client);

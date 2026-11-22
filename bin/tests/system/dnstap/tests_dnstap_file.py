@@ -123,6 +123,16 @@ def test_yaml_output():
         assert frame["version"] == "xxx"
 
 
+def test_auth_response_zone():
+    frames = yaml.safe_load_all(dnstap_read("ns2/dnstap.out.save", "-y").out)
+    zones = [
+        frame["message"].get("query_zone")
+        for frame in frames
+        if frame["message"]["type"] == "AUTH_RESPONSE"
+    ]
+    assert zones == ["example."]
+
+
 def test_hex_output():
     hexdump = dnstap_read("ns3/dnstap.out", "-x").out.splitlines()[-1]
     result = isctest.run.cmd(
