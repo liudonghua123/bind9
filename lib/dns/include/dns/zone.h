@@ -48,8 +48,6 @@ typedef struct dns_zone_ops {
 	dns_checknsfunc_t	  checkns;
 	dns_checkisservedbyfunc_t checkisservedby;
 	dns_isselffunc_t	  isself;
-	void (*plugins_free)(isc_mem_t *, void **);
-	void (*hooktable_free)(isc_mem_t *, void **);
 } dns_zone_ops_t;
 
 void
@@ -1022,27 +1020,6 @@ dns_zonemgr_setkeystores(dns_zonemgr_t *zmgr, dns_keystorelist_t *keystores);
  * Requires:
  * \li	'zmgr' to be a valid.
  * \li  'keystores' to be a valid.
- */
-
-void
-dns_zone_setplugins(dns_zone_t *zone, void *plugins);
-/**<
- * Initialize zone plugins owning list
- *
- * Requires:
- * \li	'zone' to be a valid zone.
- * \li  'plugins' to be initialized.
- * \li  the operations table to provide 'plugins_free'.
- */
-
-void
-dns_zone_unloadplugins(dns_zone_t *zone);
-/**<
- * Unload all plugins attached to this zone, and free the hooktable as well as
- * the plugins list.
- *
- * Requires:
- * \li	'zone' to be a valid zone.
  */
 
 bool

@@ -49,7 +49,6 @@ manrst_srcset.add(
         'rndc-confgen.rst',
         'rndc.conf.rst',
         'rndc.rst',
-        'synthrecord.rst',
         'tsig-keygen.rst',
     ),
 )
@@ -93,7 +92,6 @@ if fs.is_file('arpaname.1.in')
             'rndc-confgen.8.in',
             'rndc.8.in',
             'rndc.conf.5.in',
-            'synthrecord.8.in',
             'tsig-keygen.8.in',
         ),
     )

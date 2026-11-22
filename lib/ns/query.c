@@ -246,12 +246,6 @@ ns__query_callhook_noreturn(uint8_t id, query_ctx_t *qctx,
  * 'goto cleanup' regardless of the return value.
  */
 #define CALL_HOOK(_id, _qctx)                                               \
-	if ((_qctx)->zhooks != NULL &&                                      \
-	    ns__query_callhook(_id, _qctx, &result, (_qctx)->zhooks) ==     \
-		    NS_HOOK_RETURN)                                         \
-	{                                                                   \
-		goto cleanup;                                               \
-	}                                                                   \
 	if ((_qctx)->view->hooktable != NULL &&                             \
 	    ns__query_callhook(_id, _qctx, &result,                         \
 			       (_qctx)->view->hooktable) == NS_HOOK_RETURN) \
@@ -277,16 +271,13 @@ ns__query_callhook_noreturn(uint8_t id, query_ctx_t *qctx,
  * This could be implemented as a static void function, but is left as a
  * macro for symmetry with CALL_HOOK above.
  */
-#define CALL_HOOK_NORETURN(_id, _qctx)                                    \
-	if ((_qctx)->zhooks != NULL) {                                    \
-		ns__query_callhook_noreturn(_id, _qctx, (_qctx)->zhooks); \
-	}                                                                 \
-	if ((_qctx)->view->hooktable != NULL) {                           \
-		ns__query_callhook_noreturn(_id, _qctx,                   \
-					    (_qctx)->view->hooktable);    \
-	}                                                                 \
-	if (ns__hook_table != NULL) {                                     \
-		ns__query_callhook_noreturn(_id, _qctx, ns__hook_table);  \
+#define CALL_HOOK_NORETURN(_id, _qctx)                                   \
+	if ((_qctx)->view->hooktable != NULL) {                          \
+		ns__query_callhook_noreturn(_id, _qctx,                  \
+					    (_qctx)->view->hooktable);   \
+	}                                                                \
+	if (ns__hook_table != NULL) {                                    \
+		ns__query_callhook_noreturn(_id, _qctx, ns__hook_table); \
 	}
 
 /*
@@ -849,9 +840,6 @@ query_cleanup(ns_client_t *client) {
 	 * query, if any were configured.
 	 */
 	query_ctx_t qctx = { .view = client->inner.view, .client = client };
-	if (client->query.authzone != NULL) {
-		qctx.zhooks = dns_zone_gethooktable(client->query.authzone);
-	}
 
 	CALL_HOOK_NORETURN(NS_QUERY_CLEANUP, &qctx);
 
@@ -4834,7 +4822,6 @@ qctx_freedata(query_ctx_t *qctx) {
 
 	if (qctx->zone != NULL) {
 		dns_zone_detach(&qctx->zone);
-		qctx->zhooks = NULL;
 	}
 
 	if (qctx->zdb != NULL) {
@@ -5268,7 +5255,6 @@ ns__query_start(query_ctx_t *qctx) {
 			}
 			if (qctx->zone != NULL) {
 				dns_zone_detach(&qctx->zone);
-				qctx->zhooks = NULL;
 			}
 			qctx->version = MOVE_OWNERSHIP(tversion);
 			qctx->db = MOVE_OWNERSHIP(tdb);
@@ -5366,8 +5352,6 @@ ns__query_start(query_ctx_t *qctx) {
 		if (qctx->is_zone && qctx->zone != NULL) {
 			dns_zone_attach(qctx->zone,
 					&qctx->client->query.authzone);
-			qctx->zhooks = dns_zone_gethooktable(qctx->zone);
-			CALL_HOOK(NS_QUERY_AUTHZONE_ATTACHED, qctx);
 		}
 		qctx->client->query.authdb_id = qctx->is_zone
 							? (uintptr_t)qctx->db
@@ -8249,7 +8233,6 @@ query_zone_delegation(query_ctx_t *qctx) {
 			}
 			if (qctx->zone != NULL) {
 				dns_zone_detach(&qctx->zone);
-				qctx->zhooks = NULL;
 			}
 			qctx->version = MOVE_OWNERSHIP(tversion);
 			qctx->db = MOVE_OWNERSHIP(tdb);

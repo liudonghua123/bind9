@@ -3256,7 +3256,6 @@ check:
 struct check_one_plugin_data {
 	isc_mem_t *mctx;
 	cfg_aclconfctx_t *aclctx;
-	ns_hooksource_t source;
 	isc_result_t *check_result;
 	const ns_pluginctx_t *ctx;
 };
@@ -3302,18 +3301,14 @@ check_one_plugin(const cfg_obj_t *config, const cfg_obj_t *obj,
 
 static isc_result_t
 check_plugins(const cfg_obj_t *plugins, const cfg_obj_t *config,
-	      cfg_aclconfctx_t *aclctx, const dns_name_t *zname,
-	      isc_mem_t *mctx) {
+	      cfg_aclconfctx_t *aclctx, isc_mem_t *mctx) {
 	isc_result_t result = ISC_R_SUCCESS;
 	ns_pluginctx_t ctx = {
-		.source = (zname == NULL) ? NS_HOOKSOURCE_VIEW
-					  : NS_HOOKSOURCE_ZONE,
-		.origin = zname,
+		.source = NS_HOOKSOURCE_VIEW,
 	};
 	struct check_one_plugin_data check_one_plugin_data = {
 		.mctx = mctx,
 		.aclctx = aclctx,
-		.source = ctx.source,
 		.check_result = &result,
 		.ctx = &ctx,
 	};
@@ -4414,16 +4409,6 @@ isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 			if (result == ISC_R_SUCCESS) {
 				result = ISC_R_RANGE;
 			}
-		}
-	}
-
-	if ((flags & BIND_CHECK_PLUGINS) != 0 && zoptions != NULL) {
-		const cfg_obj_t *plugins = NULL;
-
-		(void)cfg_map_get(zoptions, CFG_CLAUSE_PLUGIN, &plugins);
-		tresult = check_plugins(plugins, config, aclctx, zname, mctx);
-		if (tresult != ISC_R_SUCCESS) {
-			result = tresult;
 		}
 	}
 
@@ -6174,7 +6159,7 @@ check_viewconf(const cfg_obj_t *config, const cfg_obj_t *voptions,
 			(void)cfg_map_get(config, CFG_CLAUSE_PLUGIN, &plugins);
 		}
 
-		tresult = check_plugins(plugins, config, aclctx, NULL, mctx);
+		tresult = check_plugins(plugins, config, aclctx, mctx);
 		if (tresult != ISC_R_SUCCESS) {
 			result = tresult;
 		}

@@ -143,7 +143,6 @@ install_hooks(ns_hooktable_t *hooktable, isc_mem_t *mctx,
 	};
 
 	ns_hook_add(hooktable, mctx, NS_QUERY_SETUP, &filter_init);
-	ns_hook_add(hooktable, mctx, NS_QUERY_AUTHZONE_ATTACHED, &filter_init);
 	ns_hook_add(hooktable, mctx, NS_QUERY_RESPOND_BEGIN, &filter_respbegin);
 	ns_hook_add(hooktable, mctx, NS_QUERY_RESPOND_ANY_FOUND,
 		    &filter_respanyfound);
@@ -618,12 +617,6 @@ process_section(const section_filter_t *filter) {
  * in a hash table keyed according to the client object; this enables us to
  * retrieve persistent data related to a client query for as long as the
  * object persists.
- *
- * Whether the plugin is registered at view level and the server makes authority
- * on zones, this can be called twice (once when the query context is
- * initialized, once when the authoritative zone is found). This is all fine:
- * the state will be initialized on the first call, and the function bails off
- * early on the second call (the state is already initialized).
  */
 static ns_hookresult_t
 filter_initialize(void *arg, void *cbdata, isc_result_t *resp) {

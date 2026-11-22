@@ -828,8 +828,6 @@ isself(dns_view_t *myview, dns_tsigkey_t *mykey, const isc_sockaddr_t *srcaddr,
 
 static const dns_zone_ops_t named_zone_ops = {
 	.isself = isself,
-	.plugins_free = ns_plugins_free,
-	.hooktable_free = ns_hooktable_free,
 };
 
 /*%
@@ -2228,56 +2226,4 @@ named_zone_templateopts(const cfg_obj_t *config, const cfg_obj_t *zoptions) {
 	}
 
 	return NULL;
-}
-
-isc_result_t
-named_zone_loadplugins(dns_zone_t *zone, const cfg_obj_t *config,
-		       const cfg_obj_t *toptions, const cfg_obj_t *zoptions,
-		       cfg_aclconfctx_t *aclctx) {
-	isc_result_t result = ISC_R_SUCCESS;
-	const cfg_obj_t *zpluginlist = NULL;
-	const cfg_obj_t *tpluginlist = NULL;
-
-	/*
-	 * If the zone previously had any loaded plugins, unload them:
-	 * they might not be needed anymore, or they might hold state
-	 * that's now obsolete.
-	 */
-	dns_zone_unloadplugins(zone);
-	dns_zone_setops(zone, &named_zone_ops);
-
-	/*
-	 * Load zone-specific plugin instances.
-	 */
-	if (toptions != NULL) {
-		(void)cfg_map_get(toptions, CFG_CLAUSE_PLUGIN, &tpluginlist);
-	}
-
-	if (zoptions != NULL) {
-		(void)cfg_map_get(zoptions, CFG_CLAUSE_PLUGIN, &zpluginlist);
-	}
-
-	if (tpluginlist != NULL || zpluginlist != NULL) {
-		ns_hook_data_t hookdata = {
-			.pluginctx = { .source = NS_HOOKSOURCE_ZONE,
-				       .origin = dns_zone_getorigin(zone) }
-		};
-		isc_mem_t *zmctx = dns_zone_getmctx(zone);
-
-		ns_hooktable_create(zmctx, &hookdata.hooktable);
-		dns_zone_sethooktable(zone, hookdata.hooktable);
-
-		ns_plugins_create(zmctx, &hookdata.plugins);
-		dns_zone_setplugins(zone, hookdata.plugins);
-
-		RETERR(cfg_pluginlist_foreach(config, tpluginlist, aclctx,
-					      named_register_one_plugin,
-					      &hookdata));
-
-		result = cfg_pluginlist_foreach(config, zpluginlist, aclctx,
-						named_register_one_plugin,
-						&hookdata);
-	}
-
-	return result;
 }

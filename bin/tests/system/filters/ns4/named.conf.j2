@@ -27,31 +27,9 @@ zone "." { type primary; file "root.db"; };
 zone "signed" {
 	type primary;
 	file "signed.db.signed";
-	{% if family == "v6" %}
-		plugin query "@TOP_BUILDDIR@/filter-@filtertype@.@DYLIB@" {
-			filter-@filtertype@-on-v6 break-dnssec;
-			filter-@filtertype@ { @ns.ip6@; };
-		};
-	{% else %}
-		plugin query "@TOP_BUILDDIR@/filter-@filtertype@.@DYLIB@" {
-			filter-@filtertype@-on-v4 break-dnssec;
-			filter-@filtertype@ { @ns.ip@; };
-		};
-	{% endif %}
 };
 
 zone "unsigned" {
 	type primary;
 	file "unsigned.db";
-	{% if family == "v6" %}
-		plugin query "@TOP_BUILDDIR@/filter-@filtertype@.@DYLIB@" {
-			filter-@filtertype@-on-v6 break-dnssec;
-			filter-@filtertype@ { @ns.ip6@; };
-		};
-	{% else %}
-		plugin query "@TOP_BUILDDIR@/filter-@filtertype@.@DYLIB@" {
-			filter-@filtertype@-on-v4 break-dnssec;
-			filter-@filtertype@ { @ns.ip@; };
-		};
-	{% endif %}
 };

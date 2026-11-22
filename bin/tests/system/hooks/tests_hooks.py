@@ -42,52 +42,6 @@ def test_hooks_global_hook():
     isctest.check.rcode(res, dns.rcode.NOERROR)
 
 
-def test_hooks_zone_hook1():
-    msg = isctest.query.create("idonotexists.example2.com", "A")
-    res = isctest.query.udp(msg, "10.53.0.2")
-    isctest.check.rcode(res, dns.rcode.SERVFAIL)
-
-
-def test_hooks_zone_hook2():
-    msg = isctest.query.create("idonotexists.example3.com", "A")
-    res = isctest.query.udp(msg, "10.53.0.2")
-    isctest.check.rcode(res, dns.rcode.NOTIMP)
-
-
-# ensure a plugin defined in a template is correcty registered to zone using
-# this template
-def test_hooks_zonetemplate1():
-    msg = isctest.query.create("idonotexists.example4.com", "A")
-    res = isctest.query.udp(msg, "10.53.0.2")
-    isctest.check.rcode(res, dns.rcode.NOTAUTH)
-
-
-# ensure plugin defined in zone are correctly registered when the zone also
-# using a template with plugins (the plugin defined in the template is called
-# first, but it bails out without doing anything because the first label is
-# "skipfoo". So the plugin defined in the zone is then called, and return
-# notzone)
-def test_hooks_zonetemplate2():
-    msg = isctest.query.create("skipfoo.example4.com", "A")
-    res = isctest.query.udp(msg, "10.53.0.2")
-    isctest.check.rcode(res, dns.rcode.NOTZONE)
-
-    # test that the skip label is not matched add suffix
-    msg = isctest.query.create("skipfooX.example4.com", "A")
-    res = isctest.query.udp(msg, "10.53.0.2")
-    isctest.check.rcode(res, dns.rcode.NOTAUTH)
-
-    # test that the skip label is not matched add prefix
-    msg = isctest.query.create("Xskipfoo.example4.com", "A")
-    res = isctest.query.udp(msg, "10.53.0.2")
-    isctest.check.rcode(res, dns.rcode.NOTAUTH)
-
-
-def test_hooks_zone_rndc_reload(servers):
-    ns2 = servers["ns2"]
-    ns2.rndc("reload")
-
-
 def test_hooks_checkconf():
     for filename in glob.glob("conf/good*.conf"):
         isctest.run.cmd([os.environ["CHECKCONF"], filename])

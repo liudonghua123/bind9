@@ -672,12 +672,6 @@ struct dns_zone {
 	dns_skr_t *skr;
 	dns_skrbundle_t *skrbundle;
 
-	/*
-	 * Plugin-related data structures
-	 */
-	void *plugins;
-	void *hooktable;
-
 	/* Configuration object */
 	void *cfg;
 	void (*cfg_detach)(void *);

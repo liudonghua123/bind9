@@ -225,8 +225,6 @@ struct query_ctx {
 
 	dns_view_t *view; /* client view */
 
-	void *zhooks; /* zone hook table */
-
 	isc_result_t result; /* query result */
 	int	     line;   /* line to report error */
 };

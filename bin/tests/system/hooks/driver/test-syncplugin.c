@@ -130,10 +130,6 @@ plugin_register(const cfg_token_t *parameters, const void *cfg,
 	syncplugin_params_t params;
 	ns_hook_t hook;
 	syncplugin_t *inst = NULL;
-	const char *sourcestr = NULL;
-	dns_name_t example2com = DNS_NAME_INITEMPTY;
-	dns_name_t example3com = DNS_NAME_INITEMPTY;
-	dns_name_t example4com = DNS_NAME_INITEMPTY;
 
 	UNUSED(cfg);
 	UNUSED(aclctx);
@@ -154,43 +150,9 @@ plugin_register(const cfg_token_t *parameters, const void *cfg,
 		strncpy(inst->firstlbl, params.firstlbl, len);
 	}
 
-	sourcestr = params.source;
-
-	if (strcmp(sourcestr, "zone") == 0) {
-		if (ctx->source != NS_HOOKSOURCE_ZONE) {
-			result = ISC_R_FAILURE;
-			goto cleanup;
-		}
-		if (ctx->origin == NULL) {
-			result = ISC_R_FAILURE;
-			goto cleanup;
-		}
-
-		CHECK(dns_name_fromstring(&example2com, "example2.com.", NULL,
-					  0, isc_g_mctx));
-		CHECK(dns_name_fromstring(&example3com, "example3.com.", NULL,
-					  0, isc_g_mctx));
-		CHECK(dns_name_fromstring(&example4com, "example4.com.", NULL,
-					  0, isc_g_mctx));
-
-		if (!dns_name_equal(ctx->origin, &example2com) &&
-		    !dns_name_equal(ctx->origin, &example3com) &&
-		    !dns_name_equal(ctx->origin, &example4com))
-		{
-			result = ISC_R_FAILURE;
-			goto cleanup;
-		}
-
-	} else if (strcmp(sourcestr, "view") == 0) {
-		if (ctx->source != NS_HOOKSOURCE_VIEW) {
-			result = ISC_R_FAILURE;
-			goto cleanup;
-		}
-		if (ctx->origin != NULL) {
-			result = ISC_R_FAILURE;
-			goto cleanup;
-		}
-	} else {
+	if (strcmp(params.source, "view") != 0 ||
+	    ctx->source != NS_HOOKSOURCE_VIEW || ctx->origin != NULL)
+	{
 		result = ISC_R_FAILURE;
 		goto cleanup;
 	}
@@ -200,18 +162,6 @@ plugin_register(const cfg_token_t *parameters, const void *cfg,
 
 cleanup:
 	cfg_tokens_clear(&params.tokens);
-	if (dns_name_dynamic(&example2com)) {
-		dns_name_free(&example2com, isc_g_mctx);
-	}
-
-	if (dns_name_dynamic(&example3com)) {
-		dns_name_free(&example3com, isc_g_mctx);
-	}
-
-	if (dns_name_dynamic(&example4com)) {
-		dns_name_free(&example4com, isc_g_mctx);
-	}
-
 	return result;
 }
 

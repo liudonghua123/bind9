@@ -1423,12 +1423,9 @@ ISC_LOOP_TEST_IMPL(ns__query_hookasync_e2e) {
 }
 
 /*
- * Tests covering the correctness of hook call order, i.e. hooks from a zone are
- * called first, then hooks from a view, then the default hook table. And any
- * hook returning NS_HOOK_RETURN interrupt the whole chain
+ * View hooks run before default hooks. NS_HOOK_RETURN stops the chain.
  */
 typedef struct {
-	ns_hook_action_t zonehookactions[2];
 	ns_hook_action_t viewhookactions[2];
 	ns_hook_action_t defaulthookactions[2];
 	const char *expected;
@@ -1440,24 +1437,6 @@ ns__query_test_concat(char *base, const char *tail) {
 
 	strcpy(b, base);
 	snprintf(base, sizeof(b), "%s%s", b, tail);
-}
-
-static ns_hookresult_t
-ns__query_test_zonehook1(void *arg, void *data, isc_result_t *resultp) {
-	UNUSED(arg);
-	UNUSED(resultp);
-
-	ns__query_test_concat(data, "z1");
-	return NS_HOOK_CONTINUE;
-}
-
-static ns_hookresult_t
-ns__query_test_zonehook2(void *arg, void *data, isc_result_t *resultp) {
-	UNUSED(arg);
-	UNUSED(resultp);
-
-	ns__query_test_concat(data, "z2");
-	return NS_HOOK_RETURN;
 }
 
 static ns_hookresult_t
@@ -1524,7 +1503,6 @@ ns__query_test_run_hookchain_test(const ns__query_hook_test_params_t *test) {
 	isc_result_t result;
 	query_ctx_t *qctx = NULL;
 	char buffer[512] = { 0 };
-	ns_hooktable_t *zone_hooktab = NULL;
 	ns_hooktable_t *view_hooktab = NULL;
 
 	const ns_test_qctx_create_params_t qctx_params = {
@@ -1532,12 +1510,6 @@ ns__query_test_run_hookchain_test(const ns__query_hook_test_params_t *test) {
 		.qtype = dns_rdatatype_a,
 		.with_cache = true,
 	};
-
-	const ns_hook_t zonehook1 = { .action = test->zonehookactions[0],
-				      .action_data = buffer };
-
-	const ns_hook_t zonehook2 = { .action = test->zonehookactions[1],
-				      .action_data = buffer };
 
 	const ns_hook_t viewhook1 = { .action = test->viewhookactions[0],
 				      .action_data = buffer };
@@ -1563,13 +1535,6 @@ ns__query_test_run_hookchain_test(const ns__query_hook_test_params_t *test) {
 	result = ns_test_serve_zone("foo", TESTS_DIR "/testdata/query/foo.db",
 				    qctx->client->inner.view);
 	INSIST(result == ISC_R_SUCCESS);
-
-	/*
-	 * Attach hooks to the zone
-	 */
-	if (ns__query_test_setup_hooks(&zonehook1, &zonehook2, &zone_hooktab)) {
-		ns_test_serve_zone_sethooktab(zone_hooktab);
-	}
 
 	/*
 	 * Attach hooks to the view
@@ -1619,60 +1584,18 @@ ns__query_test_run_hookchain_test(const ns__query_hook_test_params_t *test) {
 
 ISC_LOOP_TEST_IMPL(ns__query_hookchain) {
 	const ns__query_hook_test_params_t tests[] = {
-		{ { ns__query_test_zonehook1, ns__query_test_zonehook1 },
-		  { ns__query_test_viewhook1, ns__query_test_viewhook1 },
+		{ { ns__query_test_viewhook1, ns__query_test_viewhook1 },
 		  { ns__query_test_defaulthook1, ns__query_test_defaulthook1 },
-		  "z1z1v1v1d1d1" },
-		{ { ns__query_test_zonehook1, ns__query_test_zonehook1 },
-		  { ns__query_test_viewhook1, ns__query_test_viewhook1 },
+		  "v1v1d1d1" },
+		{ { ns__query_test_viewhook1, NULL },
 		  { ns__query_test_defaulthook2, ns__query_test_defaulthook1 },
-		  "z1z1v1v1d2" },
-		{ { ns__query_test_zonehook2, ns__query_test_zonehook1 },
-		  { ns__query_test_viewhook1, ns__query_test_viewhook1 },
-		  { ns__query_test_defaulthook1, ns__query_test_defaulthook1 },
-		  "z2" },
-		{ { ns__query_test_zonehook1, ns__query_test_zonehook2 },
-		  { ns__query_test_viewhook1, ns__query_test_viewhook1 },
-		  { ns__query_test_defaulthook1, ns__query_test_defaulthook1 },
-		  "z1z2" },
-		{ { ns__query_test_zonehook1, ns__query_test_zonehook1 },
-		  { ns__query_test_viewhook2, ns__query_test_viewhook1 },
-		  { ns__query_test_defaulthook1, ns__query_test_defaulthook1 },
-		  "z1z1v2" },
-		{ { ns__query_test_zonehook1, ns__query_test_zonehook1 },
-		  { ns__query_test_viewhook1, ns__query_test_viewhook2 },
-		  { ns__query_test_defaulthook1, ns__query_test_defaulthook1 },
-		  "z1z1v1v2" },
-		{ { ns__query_test_zonehook1, NULL },
-		  { ns__query_test_viewhook1, ns__query_test_viewhook2 },
-		  { ns__query_test_defaulthook1, ns__query_test_defaulthook1 },
-		  "z1v1v2" },
-		{ { NULL, NULL },
-		  { ns__query_test_viewhook1, ns__query_test_viewhook2 },
-		  { ns__query_test_defaulthook1, ns__query_test_defaulthook1 },
-		  "v1v2" },
-		{ { NULL, NULL },
-		  { ns__query_test_viewhook1, NULL },
-		  { ns__query_test_defaulthook1, ns__query_test_defaulthook1 },
-		  "v1d1d1" },
-		{ { NULL, NULL },
-		  { ns__query_test_viewhook1, NULL },
-		  { NULL, NULL },
-		  "v1" },
-		{ { NULL, NULL },
-		  { ns__query_test_viewhook2, NULL },
-		  { NULL, NULL },
-		  "v2" },
-		{ { ns__query_test_zonehook1, NULL },
-		  { NULL, NULL },
-		  { NULL, NULL },
-		  "z1" },
-		{ { NULL, NULL },
-		  { NULL, NULL },
+		  "v1d2" },
+		{ { ns__query_test_viewhook1, ns__query_test_viewhook2 },
 		  { ns__query_test_defaulthook1, NULL },
-		  "d1" },
-		{ { NULL, NULL }, { NULL, NULL }, { NULL, NULL }, "" },
-
+		  "v1v2" },
+		{ { ns__query_test_viewhook2, NULL }, { NULL, NULL }, "v2" },
+		{ { NULL, NULL }, { ns__query_test_defaulthook1, NULL }, "d1" },
+		{ { NULL, NULL }, { NULL, NULL }, "" },
 	};
 
 	for (size_t i = 0; i < ARRAY_SIZE(tests); i++) {

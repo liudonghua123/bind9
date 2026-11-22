@@ -2879,10 +2879,6 @@ static cfg_clausedef_t zone_only_clauses[] = {
 	  NULL },
 	{ CFG_CLAUSE_PARENTAL_AGENTS, &cfg_type_namesockaddrkeylist,
 	  CFG_ZONE_PRIMARY | CFG_ZONE_SECONDARY, NULL },
-	{ CFG_CLAUSE_PLUGIN, &cfg_type_plugin,
-	  CFG_CLAUSEFLAG_MULTI | CFG_ZONE_PRIMARY | CFG_ZONE_SECONDARY |
-		  CFG_ZONE_REDIRECT | CFG_ZONE_MIRROR,
-	  NULL },
 	{ CFG_CLAUSE_PRIMARIES, &cfg_type_namesockaddrkeylist,
 	  CFG_ZONE_SECONDARY | CFG_ZONE_MIRROR | CFG_ZONE_STUB |
 		  CFG_ZONE_REDIRECT,

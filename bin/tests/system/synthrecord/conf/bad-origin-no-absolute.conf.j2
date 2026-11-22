@@ -1,9 +1,0 @@
-zone 192.in-addr.arpa {
-	type primary;
-	file "file";
-	plugin query "@TOP_BUILDDIR@/synthrecord.@DYLIB@" {
-		prefix dynamic-;
-		origin "example";
-		ttl 60;
-	};
-};

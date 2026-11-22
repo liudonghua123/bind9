@@ -215,12 +215,6 @@ check_self(dns_view_t *view ISC_ATTR_UNUSED, dns_tsigkey_t *key ISC_ATTR_UNUSED,
 	return *(bool *)arg;
 }
 
-static void
-free_object(isc_mem_t *mctx ISC_ATTR_UNUSED, void **object) {
-	(*(unsigned int *)*object)++;
-	*object = NULL;
-}
-
 ISC_LOOP_TEST_IMPL(callbacks) {
 	static const dns_zone_ops_t ops = {
 		.checkmx = check_mx,
@@ -228,8 +222,6 @@ ISC_LOOP_TEST_IMPL(callbacks) {
 		.checkns = check_ns,
 		.checkisservedby = check_servedby,
 		.isself = check_self,
-		.plugins_free = free_object,
-		.hooktable_free = free_object,
 	};
 	static const char contents[] =
 		"$TTL 300\n"
@@ -248,7 +240,6 @@ ISC_LOOP_TEST_IMPL(callbacks) {
 		dns_isselffunc_t isself = NULL;
 		void *isselfarg = NULL;
 		bool self = true;
-		unsigned int freed = 0;
 		FILE *stream = tmpfile();
 		assert_non_null(stream);
 		assert_true(fputs(contents, stream) >= 0);
@@ -286,17 +277,7 @@ ISC_LOOP_TEST_IMPL(callbacks) {
 		assert_int_equal(check_calls[2] != 0, (mask & 4) != 0);
 		assert_int_equal(check_calls[3] != 0, (mask & 4) != 0);
 
-		dns_zone_sethooktable(zone, &freed);
-		dns_zone_setplugins(zone, &freed);
-		dns_zone_unloadplugins(zone);
-		assert_int_equal(freed, 2);
-		dns_zone_unloadplugins(zone);
-		assert_int_equal(freed, 2);
-		dns_zone_setops(zone, &ops);
-		dns_zone_sethooktable(zone, &freed);
-		dns_zone_setplugins(zone, &freed);
 		dns_zone_detach(&zone);
-		assert_int_equal(freed, 4);
 		fclose(stream);
 	}
 	isc_loopmgr_shutdown();

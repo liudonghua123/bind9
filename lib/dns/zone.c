@@ -560,8 +560,6 @@ dns__zone_free(dns_zone_t *zone) {
 	REQUIRE(!LOCKED_ZONE(zone));
 	REQUIRE(zone->timer == NULL);
 
-	dns_zone_unloadplugins(zone);
-
 	isc_refcount_destroy(&zone->references);
 	isc_refcount_destroy(&zone->irefs);
 
@@ -20992,30 +20990,6 @@ cleanup:
 	dns_skr_detach(&skr);
 
 	return result;
-}
-
-void
-dns_zone_setplugins(dns_zone_t *zone, void *plugins) {
-	REQUIRE(DNS_ZONE_VALID(zone));
-	REQUIRE(zone->plugins == NULL);
-	REQUIRE(zone->ops != NULL && zone->ops->plugins_free != NULL);
-
-	zone->plugins = plugins;
-}
-
-void
-dns_zone_unloadplugins(dns_zone_t *zone) {
-	if (zone->hooktable != NULL) {
-		INSIST(zone->ops->hooktable_free);
-		zone->ops->hooktable_free(zone->mctx, &zone->hooktable);
-		INSIST(zone->hooktable == NULL);
-	}
-
-	if (zone->plugins != NULL) {
-		INSIST(zone->ops->plugins_free);
-		zone->ops->plugins_free(zone->mctx, &zone->plugins);
-		INSIST(zone->plugins == NULL);
-	}
 }
 
 bool

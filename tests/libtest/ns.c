@@ -152,22 +152,6 @@ teardown_server(void **state) {
 
 static dns_zone_t *served_zone = NULL;
 
-static void
-free_test_zone_hooks(isc_mem_t *mctx ISC_ATTR_UNUSED, void **tablep) {
-	/* Test hook tables are allocated from isc_g_mctx, not the zone pool. */
-	ns_hooktable_free(isc_g_mctx, tablep);
-}
-
-void
-ns_test_serve_zone_sethooktab(ns_hooktable_t *hooktab) {
-	static const dns_zone_ops_t ops = {
-		.hooktable_free = free_test_zone_hooks,
-	};
-
-	dns_zone_setops(served_zone, &ops);
-	dns_zone_sethooktable(served_zone, hooktab);
-}
-
 isc_result_t
 ns_test_serve_zone(const char *zonename, const char *filename,
 		   dns_view_t *view) {

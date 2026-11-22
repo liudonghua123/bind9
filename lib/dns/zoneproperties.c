@@ -2011,21 +2011,6 @@ dns_zone_setrad(dns_zone_t *zone, dns_name_t *name) {
 	rcu_read_unlock();
 }
 
-void *
-dns_zone_gethooktable(dns_zone_t *zone) {
-	REQUIRE(DNS_ZONE_VALID(zone));
-	return zone->hooktable;
-}
-
-void
-dns_zone_sethooktable(dns_zone_t *zone, void *hooktable) {
-	REQUIRE(DNS_ZONE_VALID(zone));
-	REQUIRE(zone->hooktable == NULL);
-	REQUIRE(zone->ops != NULL && zone->ops->hooktable_free != NULL);
-
-	zone->hooktable = hooktable;
-}
-
 void
 dns_zone_setcfg(dns_zone_t *zone, void *cfg, void (*cfg_detach)(void *)) {
 	REQUIRE(DNS_ZONE_VALID(zone));

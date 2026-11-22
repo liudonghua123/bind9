@@ -1462,26 +1462,6 @@ dns_zone_getrad(dns_zone_t *zone, dns_name_t *name);
  * \li	'name' is a valid name with a buffer.
  */
 
-void *
-dns_zone_gethooktable(dns_zone_t *zone);
-/**<
- * Returns the zone hooktable
- *
- * Requires:
- * \li	'zone' to be a valid zone.
- */
-
-void
-dns_zone_sethooktable(dns_zone_t *zone, void *hooktable);
-/**<
- * Initialize zone hooktable
- *
- * Requires:
- * \li	'zone' to be a valid zone.
- * \li  'hooktable' to be initialized.
- * \li  the operations table to provide 'hooktable_free'.
- */
-
 void
 dns_zone_setcfg(dns_zone_t *zone, void *cfg, void (*cfg_detach)(void *));
 /*%<

@@ -6365,9 +6365,6 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 		dns_zone_rekey(zone, fullsign, false);
 	}
 
-	result = named_zone_loadplugins(zone, config, toptions, zoptions,
-					aclctx);
-
 cleanup:
 	if (zone != NULL) {
 		dns_zone_detach(&zone);

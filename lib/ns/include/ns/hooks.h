@@ -344,44 +344,6 @@ typedef struct cfg_token cfg_token_t;
  *   actions. As long as hook actions have side effects, including
  *   modifying the internal query state, it's not guaranteed safe
  *   to use multiple independent hooks at the same time.)
- *
- * ZONE-SPECIFIC PLUGINS
- *
- * A plugin can be configured at the zone level instead of the view level
- * (either directly inside a zone, or through zone template inclusion). Each
- * zone has its own hooktable and plugin list, so the mechanism described
- * above works in the same way. There are two differences, however:
- *
- * - Zone plugin hooks are called first. Zone template hooks are called
- *   second. View hooks are called third. If any plugin hook at any level
- *   returns NS_HOOK_RETURN, the whole calling chain is stopped and no
- *   subsequent hooks are called. (See the `ns__query_hookchain` unit test
- *   in `tests/ns/query_test.c`.)
- *
- * - When a query hook is called, the `qctx->client->query.authzone`
- *   pointer is checked to determine whether an authoritative zone is
- *   being used to answer the query; if so, the zone's hooktable is used to
- *   call the hooks. As a consequence, a zone plugin won't be called by all
- *   the hook points defined below in `ns_hookpoint_t`. For instance,
- *   `NS_QUERY_SETUP` and `NS_QUERY_QCTX_INITIALIZED` will never be
- *   called in a zone plugin, as they occur before the zone has been
- *   looked up.  `NS_QUERY_DONE_BEGIN` could be called if an
- *   authoritative zone has been used, but in some flows (for
- *   instance, bad cookie handling), it would be skipped.
- *
- * The `plugin_register` function (defined by each plugin and called
- * when the plugin is loaded) has a `ns_pluginctx_t ctx` parameter.
- * This provides to the plugin registering function various contextual
- * informations about the plugin. For instance,  the `ns_hooksource_t source`
- * property indicates whether the plugin has been loaded at the zone level
- * (`NS_HOOKSOURCE_ZONE`) or at the view level (`NS_HOOKSOURCE_VIEW`).
- * While this can be ignored if it doesn't matter where the plugin is
- * loaded, it can also be checked to enforce that the plugin is loaded
- * only at the zone or view level. Another property is `dns_name_t *origin`
- * which indicates the zone name to the plugin if it is loaded at the zone level
- * (this property is NULL otherwise). Note that `ns_pluginctx_t`
- * parameter is defined in a parent stack frame, thus, it is valid only during
- * `plugin_register` execution.
  */
 
 /*!
@@ -414,7 +376,6 @@ typedef enum {
 	NS_QUERY_PREP_RESPONSE_BEGIN,
 	NS_QUERY_DONE_BEGIN,
 	NS_QUERY_DONE_SEND,
-	NS_QUERY_AUTHZONE_ATTACHED,
 
 	/* XXX other files could be added later */
 
@@ -486,19 +447,15 @@ typedef struct ns_hook_resume {
 
 /*
  * Wrapper struct holding hook/plugins owning data structures used and owned by
- * zones and views having registered plugins.
+ * views having registered plugins.
  */
-typedef enum {
-	NS_HOOKSOURCE_UNDEFINED,
-	NS_HOOKSOURCE_VIEW,
-	NS_HOOKSOURCE_ZONE
-} ns_hooksource_t;
+typedef enum { NS_HOOKSOURCE_UNDEFINED, NS_HOOKSOURCE_VIEW } ns_hooksource_t;
 
 typedef struct ns_pluginctx {
-	/* is this a zone or a view plugin */
+	/* Registration scope */
 	ns_hooksource_t source;
 
-	/* origin of the zone if this is a zone plugin, NULL otherwise */
+	/* Reserved; NULL for view plugins. */
 	const dns_name_t *origin;
 } ns_pluginctx_t;
 
@@ -517,7 +474,7 @@ typedef struct ns_hook_data {
  * as well; if not, set NS_PLUGIN_AGE to 0.
  */
 #ifndef NS_PLUGIN_VERSION
-#define NS_PLUGIN_VERSION 6
+#define NS_PLUGIN_VERSION 7
 #define NS_PLUGIN_AGE	  0
 #endif /* ifndef NS_PLUGIN_VERSION */
 

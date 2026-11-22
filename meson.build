@@ -1259,7 +1259,6 @@ wireformat_src = []
 
 filter_a_src = []
 filter_aaaa_src = []
-synthrecord_src = []
 
 fuzz_binaries = {}
 system_test_binaries = {}
@@ -1929,20 +1928,6 @@ shared_library(
     dependencies: [
         libdns_dep,
         libisc_dep,
-        libisccfg_dep,
-        libns_dep,
-    ],
-)
-
-shared_library(
-    'synthrecord',
-    synthrecord_src,
-    implicit_include_directories: false,
-    install: true,
-    install_dir: libdir / 'bind',
-    name_prefix: '',
-    dependencies: [
-        libdns_dep,
         libisccfg_dep,
         libns_dep,
     ],
