@@ -485,38 +485,22 @@ query_addauth_wildcardproof(query_ctx_t *qctx, dns_name_t *name);
  */
 static void
 inc_stats(ns_client_t *client, isc_statscounter_t counter) {
-	dns_zone_t *zone = client->query.authzone;
-	dns_rdatatype_t qtype;
-	dns_rdataset_t *rdataset;
-	isc_stats_t *zonestats;
-	isc_statsmulti_t *querystats = NULL;
-
 	ns_stats_increment(client->manager->sctx->nsstats, counter);
 
-	if (zone == NULL) {
-		return;
+	if (client->query.requeststats != NULL) {
+		isc_stats_increment(client->query.requeststats, counter);
 	}
 
-	/* Do regular response type stats */
-	zonestats = dns_zone_getrequeststats(zone);
-
-	if (zonestats != NULL) {
-		isc_stats_increment(zonestats, counter);
-	}
-
-	/* Do query type statistics
-	 *
-	 * We only increment per-type if we're using the authoritative
-	 * answer counter, preventing double-counting.
+	/* Count each query type once, when counting the authoritative answer.
 	 */
-	if (counter == ns_statscounter_authans) {
-		querystats = dns_zone_getrcvquerystats(zone);
-		if (querystats != NULL) {
-			rdataset = ISC_LIST_HEAD(client->query.qname->list);
-			if (rdataset != NULL) {
-				qtype = rdataset->type;
-				dns_rdatatypestats_increment(querystats, qtype);
-			}
+	if (counter == ns_statscounter_authans &&
+	    client->query.rcvquerystats != NULL)
+	{
+		dns_rdataset_t *rdataset =
+			ISC_LIST_HEAD(client->query.qname->list);
+		if (rdataset != NULL) {
+			dns_rdatatypestats_increment(
+				client->query.rcvquerystats, rdataset->type);
 		}
 	}
 }
@@ -758,6 +742,12 @@ query_reset(ns_client_t *client, bool everything) {
 	}
 	ISC_LIST_INIT(client->query.activeversions);
 
+	if (client->query.requeststats != NULL) {
+		isc_stats_detach(&client->query.requeststats);
+	}
+	if (client->query.rcvquerystats != NULL) {
+		isc_statsmulti_detach(&client->query.rcvquerystats);
+	}
 	if (client->query.authzone != NULL) {
 		dns_zone_detach(&client->query.authzone);
 	}
@@ -5350,6 +5340,20 @@ ns__query_start(query_ctx_t *qctx) {
 		 * is NULL, so there is no zone object to attach.
 		 */
 		if (qctx->is_zone && qctx->zone != NULL) {
+			isc_stats_t *requeststats =
+				dns_zone_getrequeststats(qctx->zone);
+			isc_statsmulti_t *rcvquerystats =
+				dns_zone_getrcvquerystats(qctx->zone);
+
+			if (requeststats != NULL) {
+				isc_stats_attach(requeststats,
+						 &client->query.requeststats);
+			}
+			if (rcvquerystats != NULL) {
+				isc_statsmulti_attach(
+					rcvquerystats,
+					&client->query.rcvquerystats);
+			}
 			dns_zone_attach(qctx->zone,
 					&qctx->client->query.authzone);
 		}

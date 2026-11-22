@@ -20,6 +20,7 @@
 
 #include <isc/buffer.h>
 #include <isc/netaddr.h>
+#include <isc/statsmulti.h>
 #include <isc/types.h>
 
 #include <dns/rdataset.h>
@@ -129,12 +130,14 @@ struct ns_query {
 	unsigned int	  fetchoptions;
 	dns_db_t	 *gluedb;
 	uintptr_t authdb_id; /* Database identity; not an attached reference. */
-	dns_zone_t	*authzone;
-	bool		 isreferral;
-	isc_mutex_t	 fetchlock;
-	ns_hookasync_t	*hookasyncctx;
-	dns_rpz_st_t	*rpz_st;
-	isc_bufferlist_t namebufs;
+	dns_zone_t	 *authzone;
+	isc_stats_t	 *requeststats;
+	isc_statsmulti_t *rcvquerystats;
+	bool		  isreferral;
+	isc_mutex_t	  fetchlock;
+	ns_hookasync_t	 *hookasyncctx;
+	dns_rpz_st_t	 *rpz_st;
+	isc_bufferlist_t  namebufs;
 	ISC_LIST(ns_dbversion_t) activeversions;
 	ISC_LIST(ns_dbversion_t) freeversions;
 	dns_rdataset_t *dns64_aaaa;
