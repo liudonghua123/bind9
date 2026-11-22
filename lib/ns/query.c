@@ -748,9 +748,6 @@ query_reset(ns_client_t *client, bool everything) {
 	if (client->query.rcvquerystats != NULL) {
 		isc_statsmulti_detach(&client->query.rcvquerystats);
 	}
-	if (client->query.authzone != NULL) {
-		dns_zone_detach(&client->query.authzone);
-	}
 
 	if (client->query.dns64_aaaa != NULL) {
 		ns_client_putrdataset(client, &client->query.dns64_aaaa);
@@ -5331,13 +5328,12 @@ ns__query_start(query_ctx_t *qctx) {
 	}
 
 	/*
-	 * Attach to the database which will be used to prepare the answer.
-	 * Update query statistics.
+	 * Record the initial authoritative database and its query statistics.
 	 */
 	if (qctx->fresp == NULL && qctx->client->query.restarts == 0) {
 		/*
-		 * If this is a DLZ zone, qctx->is_zone is true but qctx->zone
-		 * is NULL, so there is no zone object to attach.
+		 * A searched DLZ database has no zone object or zone
+		 * statistics.
 		 */
 		if (qctx->is_zone && qctx->zone != NULL) {
 			isc_stats_t *requeststats =
@@ -5354,8 +5350,6 @@ ns__query_start(query_ctx_t *qctx) {
 					rcvquerystats,
 					&client->query.rcvquerystats);
 			}
-			dns_zone_attach(qctx->zone,
-					&qctx->client->query.authzone);
 		}
 		qctx->client->query.authdb_id = qctx->is_zone
 							? (uintptr_t)qctx->db

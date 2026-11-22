@@ -130,7 +130,6 @@ struct ns_query {
 	unsigned int	  fetchoptions;
 	dns_db_t	 *gluedb;
 	uintptr_t authdb_id; /* Database identity; not an attached reference. */
-	dns_zone_t	 *authzone;
 	isc_stats_t	 *requeststats;
 	isc_statsmulti_t *rcvquerystats;
 	bool		  isreferral;
