@@ -110,7 +110,8 @@ dns_view_create(isc_mem_t *mctx, dns_dispatchmgr_t *dispatchmgr,
 	result = isc_file_sanitize(NULL, name, "nta", buffer, sizeof(buffer));
 	RUNTIME_CHECK(result == ISC_R_SUCCESS);
 
-	view = isc_mem_get(mctx, sizeof(*view));
+	view = isc_mem_getx(mctx, sizeof(*view),
+			    ISC_MEM_ALIGN(ISC_OS_CACHELINE_SIZE));
 	*view = (dns_view_t){
 		.rdclass = rdclass,
 		.name = isc_mem_strdup(mctx, name),
@@ -375,7 +376,8 @@ destroy(dns_view_t *view) {
 	if (view->plugins != NULL && view->plugins_free != NULL) {
 		view->plugins_free(view->mctx, &view->plugins);
 	}
-	isc_mem_putanddetach(&view->mctx, view, sizeof(*view));
+	isc_mem_putanddetachx(&view->mctx, view, sizeof(*view),
+			      ISC_MEM_ALIGN(ISC_OS_CACHELINE_SIZE));
 }
 
 void

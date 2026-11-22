@@ -54,6 +54,7 @@
  */
 
 #include <inttypes.h>
+#include <stdalign.h>
 #include <stdbool.h>
 #include <stdio.h>
 
@@ -61,6 +62,7 @@
 #include <isc/magic.h>
 #include <isc/mutex.h>
 #include <isc/net.h>
+#include <isc/os.h>
 #include <isc/refcount.h>
 #include <isc/rwlock.h>
 #include <isc/stdtime.h>
@@ -204,12 +206,12 @@ struct dns_view {
 	dns_acl_t *matchdestinations;
 	bool	   matchrecursiveonly;
 
-	/* Locked by themselves. */
-	isc_refcount_t references;
-	isc_refcount_t weakrefs;
+	/* Keep each reference count on its own cache line. */
+	alignas(ISC_OS_CACHELINE_SIZE) isc_refcount_t references;
+	alignas(ISC_OS_CACHELINE_SIZE) isc_refcount_t weakrefs;
 
 	/* Under owner's locking control. */
-	ISC_LINK(struct dns_view) link;
+	alignas(ISC_OS_CACHELINE_SIZE) ISC_LINK(struct dns_view) link;
 	dns_viewlist_t *viewlist;
 
 	dns_zone_t     *managed_keys;
