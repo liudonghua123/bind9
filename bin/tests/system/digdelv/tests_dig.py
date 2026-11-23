@@ -692,6 +692,25 @@ def test_json_events_connection_failed(dig, ns3):
 
 
 @isctest.mark.with_json_c
+@pytest.mark.parametrize(
+    "server,options,event",
+    [
+        param("ns2", "+showtruncated truncated.example TXT", "MSG_TRUNCATED"),
+        param("ns3", "+edns=1 +showbadvers a.example", "BADVERS"),
+    ],
+)
+def test_json_events_on_shown_response(dig, servers, server, options, event):
+    """
+    Check that a response dig retries after, when it is printed, carries
+    the retry event itself instead of leaving it to the retry's line.
+    """
+    result = dig(f"+json @{servers[server].ip} {options}")
+    shown, retry = isctest.jsonout.check("dig", result.out)
+    assert [e["type"] for e in shown["events"]] == [event]
+    assert "events" not in retry
+
+
+@isctest.mark.with_json_c
 def test_json_verification_cookie(dig, ns3):
     """
     Check that the cookie verdict is reported in the verification

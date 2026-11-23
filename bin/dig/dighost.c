@@ -3103,6 +3103,40 @@ transfer_failed(dig_lookup_t *lookup, const char *text) {
 }
 
 static void
+retry_comment(dig_query_t *query, isc_buffer_t *b, dns_message_t *msg,
+	      isc_sockaddr_t *peer, bool show, dig_event_t event,
+	      const char *format, ...) ISC_FORMAT_PRINTF(7, 8);
+
+/*
+ * Comment on a response that makes dig retry the lookup and, when
+ * 'show' is set, print that response.  In text mode the comment follows
+ * the message; in JSON mode it is an event of the line that reports the
+ * response, so it has to be recorded before that line is written.
+ */
+static void
+retry_comment(dig_query_t *query, isc_buffer_t *b, dns_message_t *msg,
+	      isc_sockaddr_t *peer, bool show, dig_event_t event,
+	      const char *format, ...) {
+	char text[256];
+	va_list args;
+
+	va_start(args, format);
+	vsnprintf(text, sizeof(text), format, args);
+	va_end(args);
+
+	if (json) {
+		dighost_comments(query->lookup, event, "%s", text);
+	}
+	if (show) {
+		dighost_printmessage(query, b, msg, true);
+		dighost_received(isc_buffer_usedlength(b), peer, query);
+	}
+	if (!json) {
+		dighost_comments(query->lookup, event, "%s", text);
+	}
+}
+
+static void
 send_udp(dig_query_t *query) {
 	dig_query_t *sendquery = NULL;
 	isc_region_t r;
@@ -4319,17 +4353,13 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 	if (msg->rcode == dns_rcode_badvers && msg->opt != NULL &&
 	    (newedns = ednsvers(msg->opt)) < l->edns && l->ednsneg)
 	{
-		if (l->showbadvers) {
-			dighost_printmessage(query, &b, msg, true);
-			dighost_received(isc_buffer_usedlength(&b), &peer,
-					 query);
-		}
 		/*
 		 * Add minimum EDNS version required checks here if needed.
 		 */
-		dighost_comments(l, DIG_EVENT_BADVERS,
-				 "BADVERS, retrying with EDNS version %u.",
-				 (unsigned int)newedns);
+		retry_comment(query, &b, msg, &peer, l->showbadvers,
+			      DIG_EVENT_BADVERS,
+			      "BADVERS, retrying with EDNS version %u.",
+			      (unsigned int)newedns);
 		l->edns = newedns;
 		/*
 		 * Extract the server cookie so it can be sent in the retry.
@@ -4347,16 +4377,12 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 	if ((msg->flags & DNS_MESSAGEFLAG_TC) != 0 && !l->ignore &&
 	    !l->tcp_mode)
 	{
-		if (l->showtruncated) {
-			dighost_printmessage(query, &b, msg, true);
-			dighost_received(isc_buffer_usedlength(&b), &peer,
-					 query);
-		}
 		if (l->cookie == NULL && l->sendcookie && msg->opt != NULL) {
 			process_opt(l, msg);
 		}
-		dighost_comments(l, DIG_EVENT_MSG_TRUNCATED,
-				 "Truncated, retrying in TCP mode.");
+		retry_comment(query, &b, msg, &peer, l->showtruncated,
+			      DIG_EVENT_MSG_TRUNCATED,
+			      "Truncated, retrying in TCP mode.");
 		n = requeue_lookup(l, true);
 		n->tcp_mode = true;
 		if (l->trace && l->trace_root) {
@@ -4370,15 +4396,10 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 	{
 		process_opt(l, msg);
 		if (msg->cc_ok) {
-			if (l->showbadcookie) {
-				dighost_printmessage(query, &b, msg, true);
-				dighost_received(isc_buffer_usedlength(&b),
-						 &peer, query);
-			}
-			dighost_comments(l, DIG_EVENT_BADCOOKIE,
-					 "BADCOOKIE, retrying%s.",
-					 l->seenbadcookie ? " in TCP mode"
-							  : "");
+			retry_comment(query, &b, msg, &peer, l->showbadcookie,
+				      DIG_EVENT_BADCOOKIE,
+				      "BADCOOKIE, retrying%s.",
+				      l->seenbadcookie ? " in TCP mode" : "");
 			n = requeue_lookup(l, true);
 			if (l->seenbadcookie) {
 				n->tcp_mode = true;
