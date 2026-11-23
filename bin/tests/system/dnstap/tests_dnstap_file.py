@@ -123,6 +123,16 @@ def test_yaml_output():
         assert frame["version"] == "xxx"
 
 
+@isctest.mark.with_json_c
+def test_json_output():
+    result = dnstap_read("ns3/dnstap.out.save", "-j")
+    frames = isctest.jsonout.check("dnstap-read", result.out)
+    assert frames
+    for frame in frames:
+        assert frame["identity"] == "ns3"
+        assert frame["version"] == "xxx"
+
+
 def test_hex_output():
     hexdump = dnstap_read("ns3/dnstap.out", "-x").out.splitlines()[-1]
     result = isctest.run.cmd(
