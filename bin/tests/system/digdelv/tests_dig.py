@@ -1943,6 +1943,16 @@ def test_yaml_character_values(dig, ns3):
 
 
 @isctest.mark.with_json_c
+def test_json_slash_not_escaped(dig, ns3):
+    """
+    Check that a slash is written as it is: only the quote and the
+    backslash are escaped in JSON strings.
+    """
+    result = dig(f"@{ns3.ip} +json a/b.example")
+    assert '"QNAME":"a/b.example."' in result.out
+
+
+@isctest.mark.with_json_c
 def test_json_character_values(dig, ns3):
     """
     Check that all 256 character values of a TXT record reach dig +json

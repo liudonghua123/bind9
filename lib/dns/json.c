@@ -47,8 +47,14 @@ dns_json_writeline(FILE *fp, json_object *obj) {
 	REQUIRE(fp != NULL);
 	REQUIRE(obj != NULL);
 
+	/*
+	 * Only the quote and the backslash are escaped; json-c would
+	 * otherwise write every slash of a name or of base64 rdata as "\/".
+	 */
 	fprintf(fp, "%s\n",
-		json_object_to_json_string_ext(obj, JSON_C_TO_STRING_PLAIN));
+		json_object_to_json_string_ext(
+			obj, JSON_C_TO_STRING_PLAIN |
+				     JSON_C_TO_STRING_NOSLASHESCAPE));
 	fflush(fp);
 	json_object_put(obj);
 }
