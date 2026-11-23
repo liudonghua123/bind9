@@ -763,6 +763,18 @@ def test_json_bad_key_not_on_stdout(dig, ns3):
 
 
 @isctest.mark.with_json_c
+def test_json_bad_option_value_not_on_stdout(dig, ns3):
+    """
+    Check that the complaint about an option value that is not a number
+    goes to stderr, wherever +json is on the command line.
+    """
+    result = dig(f"+tries=abc +json @{ns3.ip} a.example", raise_on_exception=False)
+    assert result.rc != 0
+    assert result.out == ""
+    assert "invalid tries 'abc'" in result.err
+
+
+@isctest.mark.with_json_c
 def test_json_error_line(dig, ns3):
     """
     Check that a lookup that gets no response ends in an ERROR line,

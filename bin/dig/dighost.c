@@ -934,8 +934,8 @@ parse_uint_helper(uint32_t *uip, const char *value, uint32_t max,
 		result = ISC_R_RANGE;
 	}
 	if (result != ISC_R_SUCCESS) {
-		printf("invalid %s '%s': %s\n", desc, value,
-		       isc_result_totext(result));
+		fprintf(stderr, "invalid %s '%s': %s\n", desc, value,
+			isc_result_totext(result));
 		return result;
 	}
 	*uip = n;
