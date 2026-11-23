@@ -876,6 +876,17 @@ requeue_lookup(dig_lookup_t *lookold, bool servers) {
 	return looknew;
 }
 
+/*
+ * Report a TSIG key that could not be set up; the lookups go on without
+ * it.  The text modes have always said so on stdout; in JSON mode stdout
+ * carries JSON lines only, and this is not about any one lookup.
+ */
+static void
+key_failed(const char *keyname, isc_result_t result) {
+	fprintf(json ? stderr : stdout, ";; Couldn't create key %s: %s\n",
+		keyname, isc_result_totext(result));
+}
+
 void
 setup_text_key(void) {
 	isc_result_t result;
@@ -905,8 +916,7 @@ setup_text_key(void) {
 				    (int)secretsize, isc_g_mctx, &tsigkey);
 cleanup:
 	if (result != ISC_R_SUCCESS) {
-		printf(";; Couldn't create key %s: %s\n", keynametext,
-		       isc_result_totext(result));
+		key_failed(keynametext, result);
 	} else {
 		dst_key_setbits(tsigkey->key, digestbits);
 	}
@@ -1198,8 +1208,7 @@ setup_file_key(void) {
 			dst_key_name(dstkey), hmac_alg, dstkey, false, false,
 			NULL, 0, 0, isc_g_mctx, &tsigkey);
 		if (result != ISC_R_SUCCESS) {
-			printf(";; Couldn't create key %s: %s\n", keynametext,
-			       isc_result_totext(result));
+			key_failed(keynametext, result);
 		}
 	}
 
