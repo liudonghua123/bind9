@@ -803,6 +803,36 @@ json_verification(dig_query_t *query, dns_message_t *msg) {
 
 	return obj;
 }
+
+/*
+ * The query of 'query' as it went out on the wire.  The message dig
+ * built is not that: the padding is added while it is rendered, so the
+ * rendered query is parsed back.
+ */
+static json_object *
+json_query_message(dig_query_t *query) {
+	dig_lookup_t *lookup = query->lookup;
+	dns_message_t *msg = NULL;
+	json_object *obj = NULL;
+	isc_region_t r;
+	isc_buffer_t b;
+	isc_result_t result;
+
+	isc_buffer_usedregion(&lookup->renderbuf, &r);
+	isc_buffer_init(&b, r.base, r.length);
+	isc_buffer_add(&b, r.length);
+
+	dns_message_create(isc_g_mctx, NULL, NULL, DNS_MESSAGE_INTENTPARSE,
+			   &msg);
+	result = dns_message_parse(msg, &b,
+				   DNS_MESSAGEPARSE_PRESERVEORDER |
+					   DNS_MESSAGEPARSE_BESTEFFORT);
+	obj = dns_json_message(result == ISC_R_SUCCESS ? msg : lookup->sendmsg,
+			       &query->time_sent, lookup->use_usec, r.length);
+	dns_message_detach(&msg);
+
+	return obj;
+}
 #endif /* ifdef HAVE_JSON_C */
 
 /*
@@ -848,12 +878,7 @@ printmessage(dig_query_t *query, const isc_buffer_t *msgbuf, dns_message_t *msg,
 			if (lookup->qr && query->msg_count == 0) {
 				json_object_object_add(
 					line, "queryMessage",
-					dns_json_message(
-						lookup->sendmsg,
-						&query->time_sent,
-						lookup->use_usec,
-						isc_buffer_usedlength(
-							&lookup->renderbuf)));
+					json_query_message(query));
 			}
 			json_object_object_add(
 				line, "responseMessage",

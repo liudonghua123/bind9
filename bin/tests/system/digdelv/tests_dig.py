@@ -536,6 +536,21 @@ def test_json_query_message(dig, ns3):
 
 
 @isctest.mark.with_json_c
+def test_json_query_message_padding(dig, ns3):
+    """
+    Check that queryMessage describes the query as it went out on the
+    wire: the padding dig adds while rendering is reported with its
+    length.
+    """
+    result = dig(f"+json +qr +padding=128 @{ns3.ip} a.example")
+    query = isctest.jsonout.check("dig", result.out)[0]["queryMessage"]
+    assert query["messageLength"] == 128
+    options = {option["name"]: option for option in query["EDNS"]["options"]}
+    assert "valueHEX" not in options["PADDING"]
+    assert options["PADDING"]["value"]["LENGTH"] > 0
+
+
+@isctest.mark.with_json_c
 @pytest.mark.parametrize(
     "options,name,expected",
     [
