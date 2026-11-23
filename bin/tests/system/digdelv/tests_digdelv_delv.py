@@ -385,6 +385,7 @@ def test_json_negative(delv, ns3, qtype, qname, status, rcodename):
     assert isinstance(detail["negativeTTL"], int)
     assert "answerRRs" not in detail
     assert "SOA" in [rr["TYPEname"] for rr in detail["authorityRRs"]]
+    assert all("TTL" not in rr for rr in detail["authorityRRs"])
 
 
 @isctest.mark.with_json_c

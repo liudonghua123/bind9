@@ -628,8 +628,14 @@ print_json(const dns_name_t *query_name, dns_namelist_t *namelist,
 					dns_name_init(&found);
 					dns_ncache_current(rdataset, &found,
 							   &rds);
+					/*
+					 * The proof records live in the
+					 * negative cache entry and have no TTL
+					 * of their own: it is "negativeTTL".
+					 */
 					dns_json_addrdataset(&proof, isc_g_mctx,
-							     &found, &rds);
+							     &found, &rds,
+							     false);
 					dns_rdataset_disassociate(&rds);
 				}
 				if (proof != NULL) {
@@ -654,7 +660,8 @@ print_json(const dns_name_t *query_name, dns_namelist_t *namelist,
 				trust = rdataset->trust;
 			}
 			dns_json_addrdataset(&answers, isc_g_mctx,
-					     dns_name(response_name), rdataset);
+					     dns_name(response_name), rdataset,
+					     true);
 		}
 	}
 

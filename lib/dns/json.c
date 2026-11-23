@@ -250,7 +250,8 @@ rdata_string(isc_mem_t *mctx, dns_rdata_t *rdata) {
 
 /*
  * One RFC 8427 resource record object.  'rdata' is NULL for a question
- * entry, which has no TTL and no rdata.
+ * entry, which has no TTL and no rdata.  "TTL" is left out when 'ttl' is
+ * false, for records that have none of their own.
  *
  * An OPT record that the parser did not accept as the message's EDNS
  * record (wrong owner or section, or a second OPT) stays an ordinary
@@ -260,7 +261,7 @@ rdata_string(isc_mem_t *mctx, dns_rdata_t *rdata) {
  */
 static json_object *
 json_rr(isc_mem_t *mctx, const dns_name_t *name, const dns_rdataset_t *rds,
-	dns_rdata_t *rdata) {
+	dns_rdata_t *rdata, bool ttl) {
 	json_object *obj = json_object_new_object();
 
 	add_name(obj, "NAME", name);
@@ -285,8 +286,10 @@ json_rr(isc_mem_t *mctx, const dns_name_t *name, const dns_rdataset_t *rds,
 		char key[sizeof("rdata") + DNS_RDATATYPE_FORMATSIZE];
 		json_object *typename = NULL;
 
-		json_object_object_add(obj, "TTL",
-				       json_object_new_int64(rds->ttl));
+		if (ttl) {
+			json_object_object_add(obj, "TTL",
+					       json_object_new_int64(rds->ttl));
+		}
 
 		RUNTIME_CHECK(
 			json_object_object_get_ex(obj, "TYPEname", &typename));
@@ -311,7 +314,7 @@ json_rr(isc_mem_t *mctx, const dns_name_t *name, const dns_rdataset_t *rds,
  */
 static void
 add_rdataset(json_object **arrayp, isc_mem_t *mctx, const dns_name_t *name,
-	     dns_rdataset_t *rds) {
+	     dns_rdataset_t *rds, bool ttl) {
 	DNS_RDATASET_FOREACH(rds) {
 		dns_rdata_t rdata = DNS_RDATA_INIT;
 
@@ -320,7 +323,7 @@ add_rdataset(json_object **arrayp, isc_mem_t *mctx, const dns_name_t *name,
 			*arrayp = json_object_new_array();
 		}
 		json_object_array_add(*arrayp,
-				      json_rr(mctx, name, rds, &rdata));
+				      json_rr(mctx, name, rds, &rdata, ttl));
 	}
 }
 
@@ -337,13 +340,13 @@ json_section(dns_message_t *msg, dns_section_t section) {
 				if (array == NULL) {
 					array = json_object_new_array();
 				}
-				json_object_array_add(array,
-						      json_rr(msg->mctx,
-							      dns_name(name),
-							      rds, NULL));
+				json_object_array_add(
+					array,
+					json_rr(msg->mctx, dns_name(name), rds,
+						NULL, false));
 			} else {
 				add_rdataset(&array, msg->mctx, dns_name(name),
-					     rds);
+					     rds, true);
 			}
 		}
 	}
@@ -367,11 +370,11 @@ add_section(json_object *obj, const char *key, dns_message_t *msg,
 
 		rds = dns_message_getsig0(msg, &owner);
 		if (rds != NULL) {
-			add_rdataset(&array, msg->mctx, owner, rds);
+			add_rdataset(&array, msg->mctx, owner, rds, true);
 		}
 		rds = dns_message_gettsig(msg, &owner);
 		if (rds != NULL) {
-			add_rdataset(&array, msg->mctx, owner, rds);
+			add_rdataset(&array, msg->mctx, owner, rds, true);
 		}
 	}
 
@@ -1001,13 +1004,14 @@ dns_json_addrcode(json_object *obj, const char *key, const char *namekey,
 
 void
 dns_json_addrdataset(json_object **arrayp, isc_mem_t *mctx,
-		     const dns_name_t *owner, dns_rdataset_t *rdataset) {
+		     const dns_name_t *owner, dns_rdataset_t *rdataset,
+		     bool ttl) {
 	REQUIRE(arrayp != NULL);
 	REQUIRE(mctx != NULL);
 	REQUIRE(owner != NULL);
 	REQUIRE(rdataset != NULL);
 
-	add_rdataset(arrayp, mctx, owner, rdataset);
+	add_rdataset(arrayp, mctx, owner, rdataset, ttl);
 }
 
 json_object *

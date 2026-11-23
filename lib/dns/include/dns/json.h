@@ -150,11 +150,13 @@ dns_json_addrcode(struct json_object *obj, const char *key, const char *namekey,
 
 void
 dns_json_addrdataset(struct json_object **arrayp, isc_mem_t *mctx,
-		     const dns_name_t *owner, dns_rdataset_t *rdataset);
+		     const dns_name_t *owner, dns_rdataset_t *rdataset,
+		     bool ttl);
 /*%<
  * Append one RFC 8427 resource record object per record of 'rdataset',
  * owned by 'owner', to '*arrayp', creating the array on the first record
- * when '*arrayp' is NULL.
+ * when '*arrayp' is NULL.  The objects have a "TTL" member only when
+ * 'ttl' is true.
  *
  * Requires:
  *\li	'arrayp', 'mctx', 'owner' and 'rdataset' are not NULL.
