@@ -86,8 +86,8 @@ dns_json_addsockaddr(json_object *obj, const char *addrkey, const char *portkey,
 }
 
 json_object *
-dns_json_envelope(const char *protocol, const isc_sockaddr_t *peer,
-		  const isc_sockaddr_t *local) {
+dns_json_envelope(json_object *events, const char *protocol,
+		  const isc_sockaddr_t *peer, const isc_sockaddr_t *local) {
 	json_object *obj = NULL;
 	int pf;
 
@@ -96,6 +96,9 @@ dns_json_envelope(const char *protocol, const isc_sockaddr_t *peer,
 
 	obj = json_object_new_object();
 	json_object_object_add(obj, "type", json_object_new_string("MESSAGE"));
+	if (events != NULL) {
+		json_object_object_add(obj, "events", events);
+	}
 
 	pf = isc_sockaddr_pf(peer);
 	if (pf == PF_INET || pf == PF_INET6) {

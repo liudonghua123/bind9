@@ -77,11 +77,13 @@ dns_json_addsockaddr(struct json_object *obj, const char *addrkey,
  */
 
 struct json_object *
-dns_json_envelope(const char *protocol, const isc_sockaddr_t *peer,
-		  const isc_sockaddr_t *local);
+dns_json_envelope(struct json_object *events, const char *protocol,
+		  const isc_sockaddr_t *peer, const isc_sockaddr_t *local);
 /*%<
  * Create the top-level object of a MESSAGE line with the members that
- * describe the exchange: "type", "socketFamily" ("INET" or "INET6"),
+ * describe the exchange: "type", "events" ('events', an array the
+ * object takes over, when it is not NULL: what happened before the
+ * exchange comes first), "socketFamily" ("INET" or "INET6"),
  * "socketProtocol" ('protocol': "UDP", "TCP", "DOT", "DOH" or "DOQ"),
  * "responseAddress"/"responsePort" from 'peer' and, when 'local' is not
  * NULL, "queryAddress"/"queryPort" from it.  The socket members are

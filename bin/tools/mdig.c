@@ -247,9 +247,9 @@ recvresponse(void *arg) {
 		 * address, which is reported as the query address, as
 		 * dig does.
 		 */
-		json_object *line =
-			dns_json_envelope(tcp_mode ? "TCP" : "UDP", &dstaddr,
-					  have_src ? &srcaddr : &bind_any);
+		json_object *line = dns_json_envelope(
+			NULL, tcp_mode ? "TCP" : "UDP", &dstaddr,
+			have_src ? &srcaddr : &bind_any);
 		isc_time_t now = isc_time_now();
 
 		json_object_object_add(

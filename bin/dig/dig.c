@@ -656,19 +656,24 @@ json_socket_protocol(const dig_lookup_t *lookup) {
 }
 
 /*
- * The top-level object of the MESSAGE line for a response to 'query'.
+ * The top-level object of the MESSAGE line for a response to 'query',
+ * with the pending events of its lookup.
  */
 static json_object *
 json_envelope(dig_query_t *query) {
+	dig_lookup_t *lookup = query->lookup;
+	json_object *events = lookup->json_events;
 	isc_sockaddr_t local;
 	const isc_sockaddr_t *localp = NULL;
+
+	lookup->json_events = NULL;
 
 	if (query->handle != NULL) {
 		local = isc_nmhandle_localaddr(query->handle);
 		localp = &local;
 	}
 
-	return dns_json_envelope(json_socket_protocol(query->lookup),
+	return dns_json_envelope(events, json_socket_protocol(lookup),
 				 &query->sockaddr, localp);
 }
 
@@ -869,7 +874,6 @@ printmessage(dig_query_t *query, const isc_buffer_t *msgbuf, dns_message_t *msg,
 				json_object_object_add(line, "verification",
 						       verification);
 			}
-			json_take_events(lookup, line);
 
 			/*
 			 * The query was sent once; a zone transfer carries
