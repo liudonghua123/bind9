@@ -84,9 +84,25 @@ def protobuf_field(number, wire_type, payload):
 
     if wire_type == 2:
         payload = varint(len(payload)) + payload
+    elif wire_type == 5:
+        payload = struct.pack("<I", payload)
     else:
         payload = varint(payload)
     return varint((number << 3) | wire_type) + payload
+
+
+def write_fstrm(path, frames):
+    """
+    Write an fstrm file of the given data frames, with the control
+    frames of large-answer.fstrm around them.
+    """
+    control, _ = fstrm_frames("large-answer.fstrm")
+    with open(path, "wb") as f:
+        f.write(control[0])
+        for frame in frames:
+            f.write(struct.pack(">I", len(frame)) + frame)
+        for frame in control[1:]:
+            f.write(frame)
 
 
 @isctest.mark.with_json_c
@@ -96,18 +112,13 @@ def test_dnstap_read_json_rejected_frame():
     modes skip, is an ERROR line carrying the identity and version the
     frame had.  The frame is a Dnstap protobuf with an undefined type.
     """
-    start, frames = fstrm_frames("large-answer.fstrm")
+    _, frames = fstrm_frames("large-answer.fstrm")
     rejected = (
         protobuf_field(1, 2, b"sheep")  # identity
         + protobuf_field(2, 2, b"BIND 9.x")  # version
         + protobuf_field(15, 0, 99)  # type: not MESSAGE
     )
-    with open("dnstap.out.rejected", "wb") as f:
-        f.write(start[0])
-        for frame in frames + [rejected]:
-            f.write(struct.pack(">I", len(frame)) + frame)
-        for frame in start[1:]:
-            f.write(frame)
+    write_fstrm("dnstap.out.rejected", frames + [rejected])
 
     result = isctest.run.cmd(
         [isctest.vars.ALL["DNSTAPREAD"], "-j", "dnstap.out.rejected"]
@@ -120,6 +131,85 @@ def test_dnstap_read_json_rejected_frame():
         "identity": "sheep",
         "version": "BIND 9.x",
     }
+
+
+@isctest.mark.with_json_c
+def test_dnstap_read_json_unparsable_message():
+    """
+    Check that a well-formed frame whose DNS message does not parse,
+    which the text output shows with a question of "?", is an ERROR
+    line carrying the identity and version of the frame.
+    """
+    message = (
+        protobuf_field(1, 0, 5)  # type: CLIENT_QUERY
+        + protobuf_field(2, 0, 1)  # socket_family: INET
+        + protobuf_field(3, 0, 1)  # socket_protocol: UDP
+        + protobuf_field(10, 2, b"\x12\x34\x01")  # query_message: truncated header
+    )
+    frame = (
+        protobuf_field(1, 2, b"sheep")  # identity
+        + protobuf_field(2, 2, b"BIND 9.x")  # version
+        + protobuf_field(14, 2, message)
+        + protobuf_field(15, 0, 1)  # type: MESSAGE
+    )
+    write_fstrm("dnstap.out.unparsable", [frame])
+
+    result = dnstap_read("dnstap.out.unparsable", "-j")
+    assert isctest.jsonout.check("dnstap-read", result.out) == [
+        {
+            "type": "ERROR",
+            "error": {"text": "DNS message does not parse"},
+            "identity": "sheep",
+            "version": "BIND 9.x",
+        }
+    ]
+
+
+@isctest.mark.with_json_c
+def test_dnstap_read_json_minimal_frame():
+    """
+    Check that a frame with nothing but the message type, the DNS
+    message and its time is a line of just these: the identity, the
+    version and the socket members are optional in dnstap and left out
+    when the frame does not have them.
+    """
+    (expected,) = isctest.jsonout.check(
+        "dnstap-read", dnstap_read("large-answer.fstrm", "-j").out
+    )
+    wire = bytes.fromhex(dnstap_read("large-answer.fstrm", "-x").out.splitlines()[-1])
+    message = (
+        protobuf_field(1, 0, 6)  # type: CLIENT_RESPONSE
+        + protobuf_field(12, 0, 86400)  # response_time_sec
+        + protobuf_field(13, 5, 0)  # response_time_nsec
+        + protobuf_field(14, 2, wire)  # response_message
+    )
+    frame = protobuf_field(14, 2, message) + protobuf_field(15, 0, 1)
+    write_fstrm("dnstap.out.minimal", [frame])
+
+    (line,) = isctest.jsonout.check(
+        "dnstap-read", dnstap_read("dnstap.out.minimal", "-j").out
+    )
+    assert set(line) == {"type", "responseMessage"}
+    assert line["type"] == "CLIENT_RESPONSE"
+    assert line["responseMessage"]["dateString"] == "1970-01-02T00:00:00.000Z"
+    assert line["responseMessage"]["dateSeconds"] == 86400
+    for member in ("dateString", "dateSeconds"):
+        del line["responseMessage"][member]
+        del expected["responseMessage"][member]
+    assert line["responseMessage"] == expected["responseMessage"]
+
+
+@isctest.mark.with_json_c
+@pytest.mark.parametrize("options", ["-y", "-x", "-p", "-t"])
+def test_dnstap_read_json_overrides_other_formats(options):
+    """
+    Check that -j selects the JSON output whichever other format option
+    it is combined with, in either order.
+    """
+    expected = dnstap_read("large-answer.fstrm", "-j").out
+    assert isctest.jsonout.check("dnstap-read", expected)
+    assert dnstap_read("large-answer.fstrm", "-j", options).out == expected
+    assert dnstap_read("large-answer.fstrm", options, "-j").out == expected
 
 
 def test_dnstap_dispatch_socket_addresses(ns3):

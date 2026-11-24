@@ -133,6 +133,114 @@ def test_json_output():
         assert frame["version"] == "xxx"
 
 
+MESSAGE_TYPES = {
+    "AQ": "AUTH_QUERY",
+    "AR": "AUTH_RESPONSE",
+    "CQ": "CLIENT_QUERY",
+    "CR": "CLIENT_RESPONSE",
+    "FQ": "FORWARDER_QUERY",
+    "FR": "FORWARDER_RESPONSE",
+    "RQ": "RESOLVER_QUERY",
+    "RR": "RESOLVER_RESPONSE",
+    "UQ": "UPDATE_QUERY",
+    "UR": "UPDATE_RESPONSE",
+}
+
+
+@isctest.mark.with_json_c
+@pytest.mark.parametrize(
+    "path",
+    [
+        "ns1/dnstap.out.save",
+        "ns2/dnstap.out.save",
+        "ns3/dnstap.out.save",
+        "ns5/dnstap.out.save",
+        "ns2/dnstap.out",
+        "ns3/dnstap.out",
+        "ns5/dnstap.out",
+    ],
+)
+def test_json_matches_text_output(path):
+    """
+    Check that every frame is one JSON line saying what the text line
+    of the frame says: the message type, both socket addresses, the
+    protocol, the message size and the question.
+
+    Each line of the text output looks like:
+
+        22-Jun-2022 12:09:06.168 RQ 10.53.0.3:56306 -> 10.53.0.2:7523 UDP 54b example/IN/A
+    """
+    text = dnstap_read(path).out.splitlines()
+    frames = isctest.jsonout.check("dnstap-read", dnstap_read(path, "-j").out)
+    assert frames
+    assert len(frames) == len(text)
+    for line, frame in zip(text, frames):
+        _, _, mtype, source, arrow, destination, protocol, size, question = line.split()
+        direction = "query" if arrow == "->" else "response"
+        message = frame[f"{direction}Message"]
+        assert frame["type"] == MESSAGE_TYPES[mtype]
+        assert frame["socketFamily"] == "INET"
+        assert frame["socketProtocol"] == protocol
+        assert f"{frame['queryAddress']}:{frame['queryPort']}" == source
+        assert f"{frame['responseAddress']}:{frame['responsePort']}" == destination
+        assert f"{message['messageLength']}b" == size
+        assert message["QR"] == (0 if direction == "query" else 1)
+        assert (
+            "/".join(
+                [
+                    message["QNAME"].rstrip(".") or ".",
+                    message["QCLASSname"],
+                    message["QTYPEname"],
+                ]
+            )
+            == question
+        )
+
+
+@isctest.mark.with_json_c
+def test_json_update_frames():
+    """
+    Check that the frames of a dynamic update carry the UPDATE opcode,
+    the zone as the question and the added record in the query only.
+    """
+    frames = isctest.jsonout.check(
+        "dnstap-read", dnstap_read("ns2/dnstap.out", "-j").out
+    )
+    request, response = frames
+    assert request["type"] == "UPDATE_QUERY"
+    assert response["type"] == "UPDATE_RESPONSE"
+    for message in (request["queryMessage"], response["responseMessage"]):
+        assert message["Opcodename"] == "UPDATE"
+        assert message["QNAME"] == "example."
+        assert message["QTYPEname"] == "SOA"
+    (record,) = request["queryMessage"]["authorityRRs"]
+    assert record["NAME"] == "b.example."
+    assert record["TTL"] == 3600
+    assert record["rdataA"] == "10.10.10.10"
+    assert response["responseMessage"]["RCODEname"] == "NOERROR"
+    assert "authorityRRs" not in response["responseMessage"]
+
+
+@isctest.mark.with_json_c
+def test_json_query_zone():
+    """
+    Check that the frames of a resolver's outgoing queries name the zone
+    cut the query was sent for.
+    """
+    frames = isctest.jsonout.check(
+        "dnstap-read", dnstap_read("ns3/dnstap.out.save", "-j").out
+    )
+    zones = {
+        frame["queryZone"] for frame in frames if frame["type"].startswith("RESOLVER_")
+    }
+    assert zones == {".", "example."}
+    assert all(
+        "queryZone" not in frame
+        for frame in frames
+        if frame["type"].startswith("CLIENT_")
+    )
+
+
 def test_hex_output():
     hexdump = dnstap_read("ns3/dnstap.out", "-x").out.splitlines()[-1]
     result = isctest.run.cmd(
