@@ -68,6 +68,8 @@ typedef struct quic_conn_state_node {
 
 struct isc__quic_stream {
 	int64_t id;
+	bool rdopen;
+	bool wropen;
 	void *data;
 	size_t last_acked_offset;
 	ISC_LIST(isc__quic_stream_data_t) ack_data;
@@ -1505,6 +1507,10 @@ recv_stream_data_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 		.stream_data = stream->data,
 	};
 
+	if (flags & NGTCP2_STREAM_DATA_FLAG_FIN) {
+		stream->rdopen = false;
+	}
+
 	if (conn->cb != NULL && conn->cb->data_read != NULL) {
 		if (conn->cb->data_read(conn, conn->cbarg, info,
 					(isc_constregion_t){ datalen, data }) !=
@@ -1566,6 +1572,12 @@ stream_open_cb(ngtcp2_conn *ngconn, int64_t stream_id, void *user_data) {
 	stream = isc_mem_get(conn->mem.user_data, sizeof(*stream));
 	*stream = (isc__quic_stream_t){
 		.id = stream_id,
+		.rdopen = true,
+		/*
+		 * Unidirectional streams have their second least significant
+		 * bit set. (RFC9000, Section 2.1)
+		 */
+		.wropen = (stream_id & 0x02) == 0x00,
 		.ack_data = ISC_LIST_INITIALIZER,
 		.link = ISC_LINK_INITIALIZER,
 	};
@@ -1787,6 +1799,8 @@ stream_reset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, int64_t stream_id,
 	isc__quic_stream_t *stream = stream_user_data;
 	isc_quic_conn_t *conn = user_data;
 	isc_result_t result;
+
+	stream->rdopen = false;
 
 	if (conn->cb != NULL && conn->cb->stream_reset != NULL) {
 		result = conn->cb->stream_reset(
@@ -2034,6 +2048,8 @@ recv_stop_sending_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 	isc_quic_conn_t *conn = user_data;
 	isc_mem_t *mctx = conn->mem.user_data;
 
+	stream->wropen = false;
+
 	/*
 	 * `STOP_SENDING` does not close the stream yet but no data will be
 	 * acked from now on.
@@ -2060,6 +2076,9 @@ stream_close2_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 	isc_result_t result;
 	bool rx, tx;
 	int r = 0;
+
+	stream->rdopen = false;
+	stream->wropen = false;
 
 	ISC_LIST_FOREACH(stream->ack_data, data, link) {
 		ISC_LIST_DEQUEUE(stream->ack_data, data, link);
@@ -3003,18 +3022,104 @@ isc_quic_conn_push_packet(isc_quic_conn_t *conn, isc_constregion_t packet,
 isc_result_t
 isc_quic_conn_shutdown_stream(isc_quic_conn_t *conn, int64_t stream_id,
 			      uint64_t application_code) {
+	isc__quic_stream_t *stream;
+
 	REQUIRE(VALID_CONNECTION(conn));
 	REQUIRE(stream_id >= 0);
+
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+	stream = ngtcp2_conn_get_stream_user_data2(conn->inner, stream_id);
+#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
+	stream = ngtcp2_conn_get_stream_user_data(conn->inner, stream_id);
+#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
+
+	if (stream == NULL) {
+		return ISC_R_NOTFOUND;
+	} else if (!stream->rdopen && !stream->wropen) {
+		return ISC_R_CONNECTIONRESET;
+	}
 
 	switch (ngtcp2_conn_shutdown_stream(conn->inner, 0x00, stream_id,
 					    application_code))
 	{
 	case 0:
+		stream->rdopen = false;
+		stream->wropen = false;
 		return ISC_R_SUCCESS;
 	case NGTCP2_ERR_NOMEM:
 		return ISC_R_NOMEMORY;
 	default:
 		return ISC_R_FAILURE;
+	}
+}
+
+isc_result_t
+isc_quic_conn_shutdown_stream_read(isc_quic_conn_t *conn, int64_t stream_id,
+				   uint64_t application_code) {
+	isc__quic_stream_t *stream;
+
+	REQUIRE(VALID_CONNECTION(conn));
+	REQUIRE(stream_id >= 0);
+
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+	stream = ngtcp2_conn_get_stream_user_data2(conn->inner, stream_id);
+#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
+	stream = ngtcp2_conn_get_stream_user_data(conn->inner, stream_id);
+#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
+
+	if (stream == NULL) {
+		return ISC_R_NOTFOUND;
+	} else if (!stream->rdopen) {
+		return ISC_R_CONNECTIONRESET;
+	}
+
+	switch (ngtcp2_conn_shutdown_stream_read(conn->inner, 0x00, stream_id,
+						 application_code))
+	{
+	case 0:
+		stream->rdopen = false;
+		return ISC_R_SUCCESS;
+	case NGTCP2_ERR_NOMEM:
+		return ISC_R_NOMEMORY;
+	case NGTCP2_ERR_INVALID_ARGUMENT:
+		return ISC_R_CONNECTIONRESET;
+	default:
+		return ISC_R_DEFAULT;
+	}
+}
+
+isc_result_t
+isc_quic_conn_shutdown_stream_write(isc_quic_conn_t *conn, int64_t stream_id,
+				    uint64_t application_code) {
+	isc__quic_stream_t *stream;
+
+	REQUIRE(VALID_CONNECTION(conn));
+	REQUIRE(stream_id >= 0);
+
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+	stream = ngtcp2_conn_get_stream_user_data2(conn->inner, stream_id);
+#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
+	stream = ngtcp2_conn_get_stream_user_data(conn->inner, stream_id);
+#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
+
+	if (stream == NULL) {
+		return ISC_R_NOTFOUND;
+	} else if (!stream->wropen) {
+		return ISC_R_CONNECTIONRESET;
+	}
+
+	switch (ngtcp2_conn_shutdown_stream_write(conn->inner, 0x00, stream_id,
+						  application_code))
+	{
+	case 0:
+		stream->wropen = false;
+		return ISC_R_SUCCESS;
+	case NGTCP2_ERR_NOMEM:
+		return ISC_R_NOMEMORY;
+	case NGTCP2_ERR_INVALID_ARGUMENT:
+		return ISC_R_CONNECTIONRESET;
+	default:
+		return ISC_R_DEFAULT;
 	}
 }
 
@@ -3074,6 +3179,8 @@ isc_quic_conn_open_bidi_stream(isc_quic_conn_t *conn, int64_t *stream_idp,
 
 	*stream = (isc__quic_stream_t){
 		.id = *stream_idp,
+		.rdopen = true,
+		.wropen = true,
 		.data = user_data,
 		.ack_data = ISC_LIST_INITIALIZER,
 		.link = ISC_LINK_INITIALIZER,
@@ -3089,19 +3196,28 @@ isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
 			       void *dataarg, bool fin, const uint8_t *data,
 			       size_t len) {
 	isc__quic_stream_data_t *outgoing;
+	isc__quic_stream_t *stream;
 
 	REQUIRE(VALID_CONNECTION(conn));
 	REQUIRE(data != NULL && len != 0);
 
 #if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
-	if (ngtcp2_conn_get_stream_user_data2(conn->inner, stream_id) == NULL) {
-		return ISC_R_NOTFOUND;
-	}
+	stream = ngtcp2_conn_get_stream_user_data2(conn->inner, stream_id);
 #else  /* NGTCP2_VERSION_NUM >= 0x011700 */
-	if (ngtcp2_conn_get_stream_user_data(conn->inner, stream_id) == NULL) {
+	stream = ngtcp2_conn_get_stream_user_data(conn->inner, stream_id);
+#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
+
+	if (stream == NULL) {
 		return ISC_R_NOTFOUND;
 	}
-#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
+
+	if (!stream->wropen) {
+		return ISC_R_CONNECTIONRESET;
+	}
+
+	if (fin) {
+		stream->wropen = false;
+	}
 
 	outgoing = isc_mem_get(conn->mem.user_data,
 			       STRUCT_FLEX_SIZE(outgoing, bytes, len));
