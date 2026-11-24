@@ -200,6 +200,30 @@ def test_dnstap_read_json_minimal_frame():
 
 
 @isctest.mark.with_json_c
+def test_dnstap_read_json_frame_without_time():
+    """
+    Check that the message of a frame that does not say when it was
+    captured has no dateString and dateSeconds, and is otherwise the
+    same.
+    """
+    (expected,) = isctest.jsonout.check(
+        "dnstap-read", dnstap_read("large-answer.fstrm", "-j").out
+    )
+    wire = bytes.fromhex(dnstap_read("large-answer.fstrm", "-x").out.splitlines()[-1])
+    message = protobuf_field(1, 0, 6) + protobuf_field(14, 2, wire)
+    frame = protobuf_field(14, 2, message) + protobuf_field(15, 0, 1)
+    write_fstrm("dnstap.out.notime", [frame])
+
+    (line,) = isctest.jsonout.check(
+        "dnstap-read", dnstap_read("dnstap.out.notime", "-j").out
+    )
+    for member in ("dateString", "dateSeconds"):
+        assert member not in line["responseMessage"]
+        del expected["responseMessage"][member]
+    assert line["responseMessage"] == expected["responseMessage"]
+
+
+@isctest.mark.with_json_c
 @pytest.mark.parametrize("options", ["-y", "-x", "-p", "-t"])
 def test_dnstap_read_json_overrides_other_formats(options):
     """

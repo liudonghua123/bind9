@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "dnstap-read.schema.json",
   "title": "dnstap-read -j output line",
-  "description": "One line per dnstap frame (JSON Lines). type is the frame's dnstap Message.Type; a *_QUERY frame carries queryMessage and a *_RESPONSE frame responseMessage, never both. Every envelope member other than type is optional in the dnstap protobuf and is emitted only when the frame has it. A frame dns_dt_parse() rejects is an ERROR line.",
+  "description": "One line per dnstap frame (JSON Lines). type is the frame's dnstap Message.Type; a *_QUERY frame carries queryMessage and a *_RESPONSE frame responseMessage, never both. Every envelope member other than type is optional in the dnstap protobuf and is emitted only when the frame has it, and so are dateString and dateSeconds of the message, which come from the frame's query or response time. A frame dns_dt_parse() rejects is an ERROR line.",
   "oneOf": [
     { "$ref": "#/$defs/frameLine" },
     { "$ref": "#/$defs/errorLine" }
@@ -44,8 +44,8 @@
           "description": "Zone name for resolver and auth frames.",
           "$ref": "common.schema.json#/$defs/dnsName"
         },
-        "queryMessage": { "$ref": "common.schema.json#/$defs/wireMessage" },
-        "responseMessage": { "$ref": "common.schema.json#/$defs/wireMessage" }
+        "queryMessage": { "$ref": "common.schema.json#/$defs/capturedMessage" },
+        "responseMessage": { "$ref": "common.schema.json#/$defs/capturedMessage" }
       },
       "required": ["type"],
       "unevaluatedProperties": false

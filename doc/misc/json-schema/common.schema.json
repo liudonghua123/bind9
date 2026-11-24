@@ -249,7 +249,7 @@
     },
     "messageMembers": {
       "title": "DNS message object members (RFC 8427 section 3, plus extensions)",
-      "description": "Every member is optional here, as in the RFC; wireMessage below lists what a parsed wire message always carries. Section arrays are omitted when empty. QNAME/QTYPE/QCLASS appear only when the message has a question section (e.g. not on the later messages of an AXFR).",
+      "description": "Every member is optional here, as in the RFC; capturedMessage and wireMessage below list what a parsed wire message always carries. Section arrays are omitted when empty. QNAME/QTYPE/QCLASS appear only when the message has a question section (e.g. not on the later messages of an AXFR).",
       "type": "object",
       "properties": {
         "ID": { "$ref": "#/$defs/uint16" },
@@ -288,16 +288,22 @@
         "EDNS": { "$ref": "#/$defs/edns" }
       }
     },
-    "wireMessage": {
-      "title": "A parsed wire message (dig, mdig, dnstap-read)",
-      "description": "messageMembers with the header, timestamp and length always present.",
+    "capturedMessage": {
+      "title": "A parsed wire message (dnstap-read)",
+      "description": "messageMembers with the header and length always present. The timestamp is there only when the source recorded one.",
       "allOf": [ { "$ref": "#/$defs/messageMembers" } ],
       "required": [
         "ID", "QR", "Opcode", "Opcodename", "AA", "TC", "RD", "RA", "AD", "CD",
         "RCODE", "RCODEname", "QDCOUNT", "ANCOUNT", "NSCOUNT", "ARCOUNT",
-        "dateString", "dateSeconds", "messageLength"
+        "messageLength"
       ],
       "unevaluatedProperties": false
+    },
+    "wireMessage": {
+      "title": "A parsed wire message the tool sent or received itself (dig, mdig)",
+      "description": "capturedMessage with the timestamp always present.",
+      "allOf": [ { "$ref": "#/$defs/capturedMessage" } ],
+      "required": ["dateString", "dateSeconds"]
     },
     "transport": {
       "title": "Session parameters below the DNS message",
