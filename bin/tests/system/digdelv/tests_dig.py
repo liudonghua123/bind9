@@ -763,6 +763,18 @@ def test_json_bad_key_not_on_stdout(dig, ns3):
 
 
 @isctest.mark.with_json_c
+def test_json_trace_unresolvable_server_not_on_stdout(dig, ns1):
+    """
+    Check that +trace reports a name server whose address it cannot
+    find on stderr in JSON mode, leaving only JSON lines on stdout.
+    """
+    result = dig(f"+json +trace @{ns1.ip} a.example", raise_on_exception=False)
+    assert isctest.jsonout.check("dig", result.out)
+    assert "couldn't get address for 'a.root-servers.nil'" in result.err
+    assert "couldn't get address" not in result.out
+
+
+@isctest.mark.with_json_c
 def test_json_bad_option_value_not_on_stdout(dig, ns3):
     """
     Check that the complaint about an option value that is not a number

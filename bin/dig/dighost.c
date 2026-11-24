@@ -1928,8 +1928,14 @@ followup_lookup(dns_message_t *msg, dig_query_t *query, dns_section_t section) {
 			debug("adding server %s", namestr);
 			num = getaddresses(lookup, namestr, &lresult);
 			if (lresult != ISC_R_SUCCESS) {
-				printf("couldn't get address for '%s': %s\n",
-				       namestr, isc_result_totext(lresult));
+				/*
+				 * In JSON mode stdout carries JSON lines
+				 * only; the lookup goes on with the other
+				 * servers.
+				 */
+				fprintf(json ? stderr : stdout,
+					"couldn't get address for '%s': %s\n",
+					namestr, isc_result_totext(lresult));
 				if (addresses_result == ISC_R_SUCCESS) {
 					addresses_result = lresult;
 					strlcpy(bad_namestr, namestr,
