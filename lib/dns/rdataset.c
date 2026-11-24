@@ -335,29 +335,7 @@ towire_answer(dns_rdataset_t *rdataset, const dns_name_t *name,
 		}
 	}
 
-	/* Render the first RR and remember where its owner name was written. */
-	{
-		dns_rdata_t rdata = DNS_RDATA_INIT;
-
-		*rrbuffer = *target;
-		CHECK(towire_addowner(name, cctx, target, owner_coffp));
-		CHECK(towire_addtypeclass(rdataset, target,
-					  sizeof(dns_ttl_t) + 2));
-		towire_addttl(rdataset, target, &rdlen);
-
-		dns_rdataset_current(rdataset, &rdata);
-		CHECK(towire_addrdata(&rdata, cctx, target, &rdlen));
-		added++;
-
-		result = dns_rdataset_next(rdataset);
-		if (result == ISC_R_NOMORE && start + 1 == count) {
-			result = ISC_R_SUCCESS;
-		} else if (result != ISC_R_SUCCESS) {
-			goto cleanup;
-		}
-	}
-
-	for (size_t i = start + 1; i < count; i++) {
+	for (size_t i = start; i < count; i++) {
 		dns_rdata_t rdata = DNS_RDATA_INIT;
 
 		*rrbuffer = *target;
