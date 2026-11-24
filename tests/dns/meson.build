@@ -68,7 +68,7 @@ flaky_dns_tests = [
     'qpdb',
 ]
 
-_all_dns_tests = dns_tests + ['geoip', 'dnstap']
+_all_dns_tests = dns_tests + ['geoip', 'dnstap', 'json']
 run_command(
     check_test_registration,
     meson.current_source_dir(),
@@ -82,6 +82,10 @@ endif
 
 if config.has('HAVE_DNSTAP')
     dns_tests += 'dnstap'
+endif
+
+if config.has('HAVE_JSON_C')
+    dns_tests += 'json'
 endif
 
 master_data = []
@@ -129,6 +133,7 @@ foreach unit : dns_tests
 
             cmocka_dep,
             dnstap_dep,
+            json_c_dep,
             maxminddb_dep,
         ],
     )
