@@ -690,6 +690,14 @@ isc_quic_conn_shutdown_stream(isc_quic_conn_t *conn, int64_t stream_id,
  */
 
 isc_result_t
+isc_quic_conn_shutdown_stream_read(isc_quic_conn_t *conn, int64_t stream_id,
+				   uint64_t application_code);
+
+isc_result_t
+isc_quic_conn_shutdown_stream_write(isc_quic_conn_t *conn, int64_t stream_id,
+				    uint64_t application_code);
+
+isc_result_t
 isc_quic_conn_open_bidi_stream(isc_quic_conn_t *conn, int64_t *stream_idp,
 			       void *user_data);
 /**<
