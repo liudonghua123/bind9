@@ -421,6 +421,119 @@ def test_json_warning_event(delv, ns3):
     assert "hint file will be ignored" not in result.err
 
 
+@pytest.fixture(name="delv_secure")
+def delv_secure_fixture(named_port):
+    """
+    delv validating from the trust anchor of the test root zone.
+    """
+    return isctest.run.EnvCmd("DELV", f"-a ns1/anchor.dnskey +root -p {named_port}")
+
+
+@isctest.mark.with_json_c
+def test_json_validated(delv_secure, ns3):
+    """
+    Check that a validated answer is reported as such, with the
+    signature listed as a record next to the data it covers.
+    """
+    result = delv_secure(f"+json @{ns3.ip} a a.example")
+    data = isctest.jsonout.check("delv", result.out)[0]
+    assert data["status"] == "success"
+    (detail,) = data["details"]
+    assert detail["validation"] == "fully_validated"
+    address, rrsig = detail["answerRRs"]
+    assert address["NAME"] == "a.example."
+    assert address["rdataA"] == "10.0.0.1"
+    assert rrsig["TYPEname"] == "RRSIG"
+    assert rrsig["rdataRRSIG"].startswith("A ")
+    assert rrsig["TTL"] == address["TTL"]
+
+
+@isctest.mark.with_json_c
+def test_json_negative_validated(delv_secure, ns3):
+    """
+    Check that a validated negative answer carries its proof: the SOA
+    and NSEC records with their signatures.
+    """
+    result = delv_secure(f"+json @{ns3.ip} a this-does-not-exist.example")
+    data = isctest.jsonout.check("delv", result.out)[0]
+    assert data["status"] == "ncache nxdomain"
+    (detail,) = data["details"]
+    assert detail["validation"] == "negative_response_fully_validated"
+    assert detail["RCODEname"] == "NXDOMAIN"
+    assert {rr["TYPEname"] for rr in detail["authorityRRs"]} == {
+        "SOA",
+        "NSEC",
+        "RRSIG",
+    }
+    assert all("TTL" not in rr for rr in detail["authorityRRs"])
+
+
+@isctest.mark.with_json_c
+def test_json_reverse_lookup(delv, ns3):
+    """
+    Check that the name built by -x is the QNAME of the result.
+    """
+    result = delv(f"+json @{ns3.ip} -x 10.0.0.1")
+    data = isctest.jsonout.check("delv", result.out)[0]
+    assert data["QNAME"] == "1.0.0.10.in-addr.arpa."
+    assert data["QTYPEname"] == "PTR"
+    assert data["status"] == "ncache nxdomain"
+
+
+@isctest.mark.with_json_c
+@pytest.mark.parametrize(
+    "options",
+    [
+        param("+multi", id="multi"),
+        param("+nocrypto", id="nocrypto"),
+        param("+nottl +noclass", id="nottl-noclass"),
+    ],
+)
+def test_json_ignores_display_options(delv, ns3, options):
+    """
+    Check that the options shaping the text output leave the JSON
+    result complete: the signature is listed, the TTL and class are
+    present and the rdata is the single-line presentation form.
+    """
+    result = delv(f"+json {options} @{ns3.ip} soa example")
+    lines = isctest.jsonout.check("delv", result.out)
+    assert len(lines) == 1
+    soa, rrsig = lines[0]["details"][0]["answerRRs"]
+    assert soa["CLASSname"] == "IN"
+    assert isinstance(soa["TTL"], int)
+    assert Re(r"^mname1\. \. \d+ 20 20 1814400 3600$").match(soa["rdataSOA"])
+    assert Re(r"^SOA \d+ 1 300 \d{14} \d{14} \d+ example\. [A-Za-z0-9+/= ]+$").match(
+        rrsig["rdataRRSIG"]
+    )
+
+
+@isctest.mark.with_json_c
+def test_json_and_yaml_last_wins(delv, ns3):
+    """
+    Check that the last of +json and +yaml selects the format.
+    """
+    result = delv(f"+yaml +json @{ns3.ip} a a.example")
+    assert len(isctest.jsonout.check("delv", result.out)) == 1
+
+    result = delv(f"+json +yaml @{ns3.ip} a a.example")
+    assert parse_yaml(result.out)["type"] == "DELV_RESULT"
+
+
+@isctest.mark.with_json_c
+def test_json_resolution_failure(delv, ns3):
+    """
+    Check that a lookup that gets no answer is still one RESULT line,
+    with the failure as its status and no details.
+    """
+    result = delv(f"+json @{ns3.ip} -p 1 a a.example", raise_on_exception=False)
+    lines = isctest.jsonout.check("delv", result.out)
+    assert len(lines) == 1
+    assert lines[0]["type"] == "RESULT"
+    assert lines[0]["QNAME"] == "a.example."
+    assert lines[0]["status"] == "failure"
+    assert lines[0]["details"] == []
+
+
 @pytest.mark.usefixtures("ns1")
 def test_ns_output(delv):
     """

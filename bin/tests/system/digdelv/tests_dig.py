@@ -791,6 +791,181 @@ def test_json_error_line(dig, ns3):
     assert "queryMessage" not in lines[0]
 
 
+@isctest.mark.with_json_c
+@pytest.mark.parametrize(
+    "options",
+    [
+        param("+json +short", id="short-after"),
+        param("+short +json", id="short-before"),
+        param("+yaml +json", id="yaml-before"),
+    ],
+)
+def test_json_overrides_other_formats(dig, ns3, options):
+    """
+    Check that +json wins over +short wherever it is, and over a +yaml
+    that precedes it.
+    """
+    result = dig(f"{options} @{ns3.ip} a.example")
+    lines = isctest.jsonout.check("dig", result.out)
+    assert len(lines) == 1
+    assert lines[0]["responseMessage"]["answerRRs"][0]["rdataA"] == "10.0.0.1"
+
+
+@isctest.mark.with_json_c
+def test_json_overridden_by_later_yaml(dig, ns3):
+    """
+    Check that the last of +json and +yaml selects the format.
+    """
+    result = dig(f"+json +yaml @{ns3.ip} a.example")
+    message = parse_yaml(result.out)[0]["message"]
+    assert message["response_message_data"]["status"] == "NOERROR"
+
+
+@isctest.mark.with_json_c
+@pytest.mark.parametrize(
+    "options",
+    [
+        param("+noall +answer", id="noall-answer"),
+        param("+noquestion +noauthority +noadditional", id="nosections"),
+        param("+multi", id="multi"),
+        param("+ttlunits +ttlid", id="ttlunits"),
+        param("+nocrypto", id="nocrypto"),
+        param("+nocmd +nostats", id="nocmd-nostats"),
+    ],
+)
+def test_json_ignores_display_options(dig, ns2, options):
+    """
+    Check that the options shaping the text output leave the JSON
+    message complete: every section is present, the TTL is a number and
+    the rdata is the single-line presentation form.
+    """
+    result = dig(f"+json +norec +dnssec {options} @{ns2.ip} weeks.example")
+    lines = isctest.jsonout.check("dig", result.out)
+    assert len(lines) == 1
+    message = lines[0]["responseMessage"]
+    assert message["questionRRs"] == [
+        {
+            "NAME": "weeks.example.",
+            "TYPE": 1,
+            "TYPEname": "A",
+            "CLASS": 1,
+            "CLASSname": "IN",
+        }
+    ]
+    address, rrsig = message["answerRRs"]
+    assert address["TTL"] == 1814400
+    assert address["rdataA"] == "10.53.0.2"
+    assert Re(r"^A \d+ 2 1814400 \d{14} \d{14} \d+ example\. [A-Za-z0-9+/= ]+$").match(
+        rrsig["rdataRRSIG"]
+    )
+    assert {rr["TYPEname"] for rr in message["authorityRRs"]} == {"NS", "RRSIG"}
+    assert {rr["TYPEname"] for rr in message["additionalRRs"]} == {
+        "A",
+        "AAAA",
+        "RRSIG",
+    }
+    assert message["EDNS"]["flags"] == ["DO"]
+
+
+@isctest.mark.with_json_c
+def test_json_several_lookups(dig, ns3):
+    """
+    Check that every lookup on the command line gets its own MESSAGE
+    line, in order, each with its own question and transport.
+    """
+    result = dig(f"+json @{ns3.ip} a.example A b.example AAAA +tcp")
+    first, second = isctest.jsonout.check("dig", result.out)
+    assert first["socketProtocol"] == "UDP"
+    assert first["responseMessage"]["QNAME"] == "a.example."
+    assert first["responseMessage"]["QTYPEname"] == "A"
+    assert second["socketProtocol"] == "TCP"
+    assert second["responseMessage"]["QNAME"] == "b.example."
+    assert second["responseMessage"]["QTYPEname"] == "AAAA"
+
+
+@isctest.mark.with_json_c
+def test_json_batch_file(dig, ns3, tmp_path):
+    """
+    Check that +json given on the command line applies to every line of
+    a -f batch file, and that a line that fails is an ERROR line after
+    the MESSAGE lines of the lines before it.
+    """
+    batch = tmp_path / "batch.txt"
+    batch.write_text(
+        f"@{ns3.ip} a.example A\n"
+        f"@{ns3.ip} b.example AAAA\n"
+        f"+tries=1 +time=1 @{ns3.ip} -p 1 +tcp c.example A\n",
+        encoding="utf-8",
+    )
+    result = dig(f"+json -f {batch}", raise_on_exception=False)
+    first, second, failed = isctest.jsonout.check("dig", result.out)
+    assert first["responseMessage"]["QNAME"] == "a.example."
+    assert second["responseMessage"]["QNAME"] == "b.example."
+    assert second["responseMessage"]["QTYPEname"] == "AAAA"
+    assert failed["type"] == "ERROR"
+    assert failed["error"] == {"text": "no servers could be reached"}
+
+
+@isctest.mark.with_json_c
+def test_json_header_only(dig, ns2):
+    """
+    Check that the response to a +header-only query has no question
+    members and no section arrays, only the header and EDNS.
+    """
+    result = dig(f"+json +norec +header-only @{ns2.ip} example")
+    message = isctest.jsonout.check("dig", result.out)[0]["responseMessage"]
+    assert message["QDCOUNT"] == 0
+    for member in ("QNAME", "QTYPE", "QTYPEname", "QCLASS", "QCLASSname"):
+        assert member not in message
+    for section in ("questionRRs", "answerRRs", "authorityRRs", "additionalRRs"):
+        assert section not in message
+    assert message["EDNS"]["version"] == 0
+
+
+@isctest.mark.with_json_c
+def test_json_reverse_lookup(dig, ns3):
+    """
+    Check the question and the NXDOMAIN answer of a -x lookup.
+    """
+    result = dig(f"+json -x 10.0.0.1 @{ns3.ip}")
+    message = isctest.jsonout.check("dig", result.out)[0]["responseMessage"]
+    assert message["QNAME"] == "1.0.0.10.in-addr.arpa."
+    assert message["QTYPEname"] == "PTR"
+    assert message["RCODE"] == 3
+    assert message["RCODEname"] == "NXDOMAIN"
+    assert "answerRRs" not in message
+    assert [rr["TYPEname"] for rr in message["authorityRRs"]] == ["SOA"]
+
+
+@isctest.mark.with_json_c
+def test_json_chaos_class(dig, ns2):
+    """
+    Check that a class other than IN is reported on the question and on
+    the records.
+    """
+    result = dig(f"+json +norec @{ns2.ip} -c CH -t TXT version.bind")
+    message = isctest.jsonout.check("dig", result.out)[0]["responseMessage"]
+    assert message["QCLASS"] == 3
+    assert message["QCLASSname"] == "CH"
+    (answer,) = message["answerRRs"]
+    assert answer["CLASS"] == 3
+    assert answer["CLASSname"] == "CH"
+    assert Re(r'^"[^"]+"$').match(answer["rdataTXT"])
+
+
+@isctest.mark.with_json_c
+def test_json_noedns(dig, ns3):
+    """
+    Check that a response without an OPT record has no EDNS member and
+    no cookie verdict.
+    """
+    result = dig(f"+json +noedns @{ns3.ip} a.example")
+    line = isctest.jsonout.check("dig", result.out)[0]
+    assert "EDNS" not in line["responseMessage"]
+    assert line["responseMessage"]["ARCOUNT"] == 0
+    assert "verification" not in line
+
+
 def test_local_reserved_warning(dig, ns3):
     """
     Check that dig warns about .local queries.

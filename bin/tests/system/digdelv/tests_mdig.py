@@ -160,3 +160,94 @@ def test_json_error_line(mdig, ns3):
     assert isctest.jsonout.check("mdig", result.out) == [
         {"type": "ERROR", "error": {"text": "response failed with connection refused"}}
     ]
+
+
+@isctest.mark.with_json_c
+def test_json_tcp(mdig, ns3):
+    """
+    Check that a +tcp query is reported with the TCP socket protocol.
+    """
+    result = mdig(f"+json +tcp @{ns3.ip} a.example")
+    lines = isctest.jsonout.check("mdig", result.out)
+    assert len(lines) == 1
+    assert lines[0]["socketProtocol"] == "TCP"
+    assert lines[0]["responseMessage"]["answerRRs"][0]["rdataA"] == "10.0.0.1"
+
+
+@isctest.mark.with_json_c
+def test_json_several_queries(mdig, ns3):
+    """
+    Check that each query of a pipelined run gets its own MESSAGE line.
+    The responses are printed as they arrive, in no particular order.
+    """
+    result = mdig(f"+json @{ns3.ip} a.example b.example -t AAAA c.example")
+    lines = isctest.jsonout.check("mdig", result.out)
+    questions = {
+        (line["responseMessage"]["QNAME"], line["responseMessage"]["QTYPEname"])
+        for line in lines
+    }
+    assert len(lines) == 3
+    assert questions == {
+        ("a.example.", "A"),
+        ("b.example.", "A"),
+        ("c.example.", "AAAA"),
+    }
+
+
+@isctest.mark.with_json_c
+def test_json_edns_options(mdig, ns3):
+    """
+    Check the EDNS object of a response: the options the server answers
+    are decoded, with their wire form next to the value.
+    """
+    result = mdig(f"+json +nsid +cookie @{ns3.ip} a.example")
+    edns = isctest.jsonout.check("mdig", result.out)[0]["responseMessage"]["EDNS"]
+    assert edns["flags"] == []
+    assert edns["udpsize"] == 1232
+    options = {option["name"]: option for option in edns["options"]}
+    assert set(options) == {"NSID", "COOKIE"}
+    assert options["NSID"]["code"] == 3
+    assert options["NSID"]["valueHEX"] == "6E7333"
+    assert options["NSID"]["value"] == {"TEXT": "ns3"}
+    cookie = options["COOKIE"]
+    assert cookie["valueHEX"] == cookie["value"]["CLIENT"] + cookie["value"]["SERVER"]
+
+
+@isctest.mark.with_json_c
+def test_json_noedns(mdig, ns3):
+    """
+    Check that a response without an OPT record has no EDNS member.
+    """
+    result = mdig(f"+json +noedns @{ns3.ip} a.example")
+    message = isctest.jsonout.check("mdig", result.out)[0]["responseMessage"]
+    assert message["ARCOUNT"] == 0
+    assert "EDNS" not in message
+
+
+@isctest.mark.with_json_c
+def test_json_dnssec(mdig, ns2):
+    """
+    Check that +dnssec sets the DO flag and that the signatures are
+    listed as records of their own in every section.
+    """
+    result = mdig(f"+json +norec +dnssec @{ns2.ip} -t SOA example")
+    message = isctest.jsonout.check("mdig", result.out)[0]["responseMessage"]
+    assert message["AA"] == 1
+    assert message["EDNS"]["flags"] == ["DO"]
+    assert [rr["TYPEname"] for rr in message["answerRRs"]] == ["SOA", "RRSIG"]
+    assert message["answerRRs"][1]["rdataRRSIG"].startswith("SOA ")
+    assert "RRSIG" in [rr["TYPEname"] for rr in message["authorityRRs"]]
+    assert "RRSIG" in [rr["TYPEname"] for rr in message["additionalRRs"]]
+
+
+@isctest.mark.with_json_c
+def test_json_and_yaml_last_wins(mdig, ns3):
+    """
+    Check that the last of +json and +yaml selects the format.
+    """
+    result = mdig(f"+yaml +json @{ns3.ip} a.example")
+    assert len(isctest.jsonout.check("mdig", result.out)) == 1
+
+    result = mdig(f"+json +yaml @{ns3.ip} a.example")
+    response = parse_yaml(result.out)[0]["message"]["response_message_data"]
+    assert response["status"] == "NOERROR"
