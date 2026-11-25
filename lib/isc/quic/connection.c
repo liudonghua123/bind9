@@ -273,6 +273,10 @@ stream_reset_cb(ngtcp2_conn *ngconn, int64_t stream_id, uint64_t final_size,
 		uint64_t app_error_code, void *user_data,
 		void *stream_user_data);
 
+static int
+recv_new_token_cb(ngtcp2_conn *ngconn, const uint8_t *token, size_t tokenlen,
+		  void *user_data);
+
 static void
 delete_crypto_aead_ctx_cb(ngtcp2_conn *ngconn, ngtcp2_crypto_aead_ctx *ngctx,
 			  void *user_data);
@@ -341,6 +345,7 @@ static const ngtcp2_callbacks client_cb = {
 	.remove_connection_id = remove_connection_id_cb,
 	.update_key = update_key_cb,
 	.stream_reset = stream_reset_cb,
+	.recv_new_token = recv_new_token_cb,
 	.delete_crypto_aead_ctx = delete_crypto_aead_ctx_cb,
 	.delete_crypto_cipher_ctx = delete_crypto_cipher_ctx_cb,
 #ifndef NGTCP2_CALLBACKS_V3
@@ -1910,6 +1915,19 @@ stream_reset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, int64_t stream_id,
 	return 0;
 }
 
+static int
+recv_new_token_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, const uint8_t *token,
+		  size_t tokenlen, void *user_data) {
+	isc_quic_conn_t *conn = user_data;
+
+	if (conn->cb != NULL && conn->cb->new_token != NULL) {
+		conn->cb->new_token(conn, conn->cbarg,
+				    (isc_constregion_t){ tokenlen, token });
+	}
+
+	return 0;
+}
+
 static void
 delete_crypto_aead_ctx_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 			  ngtcp2_crypto_aead_ctx *ngctx,
@@ -2760,8 +2778,8 @@ isc_quic_conn_client_create(isc_mem_t *mctx, isc_quic_router_t *router,
 			    const isc_quic_conn_callbacks_t *callbacks,
 			    void *callback_arg,
 			    const isc_quic_conn_options_t *options,
-			    isc_quic_version_t version, const char *sni,
-			    const isc_sockaddr_t *local,
+			    isc_quic_version_t version, isc_constregion_t token,
+			    const char *sni, const isc_sockaddr_t *local,
 			    const isc_sockaddr_t *peer,
 			    isc_quic_conn_t **connp) {
 	ngtcp2_transport_params transport_params;
@@ -2775,6 +2793,7 @@ isc_quic_conn_client_create(isc_mem_t *mctx, isc_quic_router_t *router,
 	int r;
 
 	REQUIRE(connp != NULL && *connp == NULL);
+	REQUIRE(token.base == NULL || token.length != 0);
 	REQUIRE(options != NULL &&
 		options->handshake_timeout != isc_quic_timestamp_invalid &&
 		options->idle_timeout != isc_quic_timestamp_invalid &&
@@ -2811,6 +2830,10 @@ isc_quic_conn_client_create(isc_mem_t *mctx, isc_quic_router_t *router,
 	settings.handshake_timeout = options->handshake_timeout != 0
 					     ? options->handshake_timeout
 					     : UINT64_MAX;
+	if (token.base != NULL) {
+		settings.token = token.base;
+		settings.tokenlen = token.length;
+	}
 
 	common_transport_params(&transport_params);
 	transport_params.max_idle_timeout = options->idle_timeout;
