@@ -650,8 +650,8 @@ def check_remove_cds(
 @pytest.mark.parametrize(
     "zone, notifytype, endpoint",
     [
-        param("model2.multisigner", "yes", "ns1"),
-        param("model2.explicit-notify", "explicit", "ns1"),
+        param("model2.multisigner", "yes", "ans6"),
+        param("model2.explicit-notify", "explicit", "ans6"),
         param("model2.no-notify", "no", None),
         param("model2.update-any", "yes", None),  # no additional endpoints configured
     ],
@@ -694,8 +694,12 @@ def test_multisigner(zone, notifytype, endpoint, servers, default_algorithm):
     if notifytype != "no" and endpoint is not None:
         # Explicit notify endpoint.
         server = servers[endpoint]
+        # ns3 has send-report-channel configured, ns4 does not.
+        reportchannel = "REPORTCHANNEL multisigner.rad."
+        msg3 = f"Received from {ns3.ip}: {zone}. NOTIFY CDS {reportchannel}"
+        msg4 = f"Received from {ns4.ip}: {zone}. NOTIFY CDS -"
         with server.watch_log_from_start() as watcher:
-            watcher.wait_for_line(f"received NOTIFY(CDS) for zone '{zone}': NOTIMP")
+            watcher.wait_for_all([msg3, msg4])
 
     keys3 = isctest.kasp.keydir_to_keylist(zone, ns3.identifier)
     ksks3 = [k for k in keys3 if k.is_ksk()]

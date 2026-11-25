@@ -9,16 +9,23 @@ options {
 	allow-transfer { any; };
 	key-directory ".";
 	dnssec-validation yes;
+	send-report-channel "multisigner.rad.";
 };
 
 {% include "_common/controls.conf.j2" %}
+
+zone "multisigner.rad." {
+	type primary;
+	file "multisigner.rad.db";
+	log-report-channel yes;
+};
 
 zone "model2.multisigner." {
 	type primary;
 	allow-update { any; };
 	notify-cfg CDS {
 		notify yes;
-		notify-endpoints { 10.53.0.1; };
+		notify-endpoints { 10.53.0.6; };
 	};
 	file "model2.multisigner.db";
 	dnssec-policy model2;
@@ -30,7 +37,7 @@ zone "model2.explicit-notify." {
 	allow-update { any; };
 	notify-cfg CDS {
 		notify explicit;
-		notify-endpoints { 10.53.0.1; };
+		notify-endpoints { 10.53.0.6; };
 	};
 	file "model2.explicit-notify.db";
 	dnssec-policy model2;
@@ -42,7 +49,7 @@ zone "model2.no-notify." {
 	allow-update { any; };
 	notify-cfg CDS {
 		notify no;
-		notify-endpoints { 10.53.0.1; };
+		notify-endpoints { 10.53.0.6; };
 	};
 	file "model2.no-notify.db";
 	dnssec-policy model2;
