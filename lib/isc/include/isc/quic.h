@@ -221,6 +221,16 @@ struct isc_quic_conn_callbacks {
 
 	/**
 	 * \brief
+	 * Callback function for when a client has received a new token.
+	 *
+	 * \note
+	 * Never called from the server-side.
+	 */
+	void (*new_token)(isc_quic_conn_t *conn, void *cbarg,
+			  isc_constregion_t token);
+
+	/**
+	 * \brief
 	 * Callback function for when the remote endpoint has opened a new
 	 * stream.
 	 */
@@ -631,8 +641,8 @@ isc_quic_conn_client_create(isc_mem_t *mctx, isc_quic_router_t *router,
 			    const isc_quic_conn_callbacks_t *callbacks,
 			    void			    *callback_arg,
 			    const isc_quic_conn_options_t   *options,
-			    isc_quic_version_t version, const char *sni,
-			    const isc_sockaddr_t *local,
+			    isc_quic_version_t version, isc_constregion_t token,
+			    const char *sni, const isc_sockaddr_t *local,
 			    const isc_sockaddr_t *peer,
 			    isc_quic_conn_t	**connp);
 /**<
