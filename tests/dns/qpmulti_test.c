@@ -23,6 +23,7 @@
 #include <cmocka.h>
 
 #include <isc/assertions.h>
+#include <isc/atomic.h>
 #include <isc/lib.h>
 #include <isc/log.h>
 #include <isc/loop.h>
@@ -80,8 +81,12 @@ setup_logging(void) {
 		ISC_LOGCATEGORY_DEFAULT, ISC_LOGMODULE_DEFAULT);
 }
 
+/*
+ * Reference counts are changed by the RCU reclamation thread as well as
+ * by the test's own transactions, so they must be atomic.
+ */
 static struct {
-	uint32_t refcount;
+	atomic_uint_fast32_t refcount;
 	bool in_ro;
 	bool in_rw;
 	uint8_t len;
@@ -93,15 +98,15 @@ static void
 item_attach(void *ctx, void *pval, uint32_t ival) {
 	INSIST(ctx == NULL);
 	INSIST(pval == &item[ival]);
-	item[ival].refcount++;
+	atomic_fetch_add_relaxed(&item[ival].refcount, 1);
 }
 
 static void
 item_detach(void *ctx, void *pval, uint32_t ival) {
 	assert_null(ctx);
 	assert_ptr_equal(pval, &item[ival]);
-	assert_int_not_equal(item[ival].refcount, 0);
-	item[ival].refcount--;
+	assert_int_not_equal(atomic_fetch_sub_relaxed(&item[ival].refcount, 1),
+			     0);
 }
 
 static size_t
@@ -226,13 +231,9 @@ one_transaction(dns_qpmulti_t *qpm) {
 	dns_qp_t *qpw = NULL;
 
 	bool snap = isc_random_uniform(2) == 0;
-	bool update = isc_random_uniform(2) != 0;
-	bool rollback = update && isc_random_uniform(4) == 0;
 	size_t count = isc_random_uniform(TRANSACTION_SIZE);
 
-	TRACE("transaction %s %s %s size %zu", snap ? "snapshot" : "query",
-	      update ? "update" : "write", rollback ? "rollback" : "commit",
-	      count);
+	TRACE("transaction %s size %zu", snap ? "snapshot" : "query", count);
 
 	/*
 	 * We need to take care to avoid lock order inversion:
@@ -247,11 +248,7 @@ one_transaction(dns_qpmulti_t *qpm) {
 	}
 
 	/* take mutex */
-	if (update) {
-		dns_qpmulti_update(qpm, &qpw);
-	} else {
-		dns_qpmulti_write(qpm, &qpw);
-	}
+	dns_qpmulti_write(qpm, &qpw);
 
 	if (!snap) {
 		dns_qpmulti_query(qpm, &qpr);
@@ -301,35 +298,18 @@ one_transaction(dns_qpmulti_t *qpm) {
 		dns_qpread_destroy(qpm, &qpr);
 	}
 
-	if (rollback) {
-		TRACE("transaction rollback");
-		dns_qpmulti_rollback(qpm, &qpw);
-		/* mutex is now dropped */
-		dns_qpmulti_query(qpm, &qpr);
-		for (size_t i = 0; i < ARRAY_SIZE(item); i++) {
-			if (snap) {
-				ASSERT(checkkey(qps, i, item[i].in_ro,
-						"rollback ro"));
-			}
-			item[i].in_rw = item[i].in_ro;
-			ASSERT(checkkey(&qpr, i, item[i].in_rw, "rollback rw"));
+	TRACE("transaction commit");
+	dns_qpmulti_commit(qpm, &qpw);
+	/* mutex is now dropped */
+	dns_qpmulti_query(qpm, &qpr);
+	for (size_t i = 0; i < ARRAY_SIZE(item); i++) {
+		if (snap) {
+			ASSERT(checkkey(qps, i, item[i].in_ro, "commit ro"));
 		}
-		dns_qpread_destroy(qpm, &qpr);
-	} else {
-		TRACE("transaction commit");
-		dns_qpmulti_commit(qpm, &qpw);
-		/* mutex is now dropped */
-		dns_qpmulti_query(qpm, &qpr);
-		for (size_t i = 0; i < ARRAY_SIZE(item); i++) {
-			if (snap) {
-				ASSERT(checkkey(qps, i, item[i].in_ro,
-						"commit ro"));
-			}
-			item[i].in_ro = item[i].in_rw;
-			ASSERT(checkkey(&qpr, i, item[i].in_rw, "commit rw"));
-		}
-		dns_qpread_destroy(qpm, &qpr);
+		item[i].in_ro = item[i].in_rw;
+		ASSERT(checkkey(&qpr, i, item[i].in_rw, "commit rw"));
 	}
+	dns_qpread_destroy(qpm, &qpr);
 
 	if (snap) {
 		TRACE("snapshot destroy");
@@ -337,9 +317,7 @@ one_transaction(dns_qpmulti_t *qpm) {
 		dns_qpsnap_destroy(qpm, &qps);
 	}
 
-	TRACE("completed %s %s %s size %zu", snap ? "snapshot" : "query",
-	      update ? "update" : "write", rollback ? "rollback" : "commit",
-	      count);
+	TRACE("completed %s size %zu", snap ? "snapshot" : "query", count);
 
 	if (!ok) {
 		TRACE("transaction failed");
@@ -391,9 +369,96 @@ ISC_RUN_TEST_IMPL(qpmulti_memusage) {
 	dns_qpmulti_destroy(&qpm);
 }
 
+/*
+ * Every slot below the frontier that holds no chunk must be on the free
+ * list exactly once, and nothing else may be.
+ */
+static void
+check_free_slots(dns_qpmulti_t *qpm) {
+	dns_qp_t *qp = &qpm->writer;
+	unsigned int listed = 0, empty = 0;
+
+	LOCK(&qpm->mutex);
+	assert_true(qp->chunk_frontier <= qp->chunk_max);
+	for (dns_qpchunk_t c = qp->free_slot; c != INVALID_CHUNK;
+	     c = qp->usage[c].reclaim_next)
+	{
+		assert_true(c < qp->chunk_frontier);
+		assert_false(qp->usage[c].exists);
+		assert_true(++listed <= qp->chunk_frontier);
+	}
+	for (dns_qpchunk_t c = 0; c < qp->chunk_max; c++) {
+		if (c < qp->chunk_frontier && !qp->usage[c].exists) {
+			empty++;
+		} else if (c >= qp->chunk_frontier) {
+			assert_false(qp->usage[c].exists);
+		}
+	}
+	assert_int_equal(listed, empty);
+	UNLOCK(&qpm->mutex);
+}
+
+/* Empty reader chunks must be reclaimed when the bump allocator moves on. */
+ISC_RUN_TEST_IMPL(qpmulti_reclaim_bump) {
+	dns_qpmulti_t *qpm = NULL;
+	dns_qp_t *qp = NULL;
+
+	dns_qpmulti_create(isc_g_mctx, &test_methods, NULL, &qpm);
+	for (size_t i = 0; i < 4 * QP_CHUNK_SIZE; i++) {
+		dns_qpmulti_write(qpm, &qp);
+		dns_qpmulti_commit(qpm, &qp);
+	}
+	rcu_barrier();
+	check_free_slots(qpm);
+
+	dns_qp_memusage_t mu = dns_qpmulti_memusage(qpm);
+	dns_qpmulti_destroy(&qpm);
+	rcu_barrier();
+
+	assert_int_equal(mu.leaves, 0);
+	assert_int_equal(mu.chunk_count, 1);
+}
+
+/* Leave empty mutable chunks below the automatic recycling threshold. */
+static void
+empty_mutable_chunks(dns_qp_t *qp, size_t i) {
+	item[i].len = 1;
+	item[i].key[0] = SHIFT_BITMAP + i;
+
+	for (size_t n = 0; n < 3 * QP_CHUNK_SIZE; n++) {
+		assert_int_equal(dns_qp_insert(qp, &item[i], i), ISC_R_SUCCESS);
+		assert_int_equal(dns_qp_deletekey(qp, item[i].key, item[i].len,
+						  NULL, NULL),
+				 ISC_R_SUCCESS);
+	}
+}
+
+ISC_RUN_TEST_IMPL(qpmulti_reclaim_mutable) {
+	dns_qpmulti_t *qpm = NULL;
+	dns_qp_t *qp = NULL;
+
+	dns_qpmulti_create(isc_g_mctx, &test_methods, NULL, &qpm);
+	dns_qpmulti_write(qpm, &qp);
+	empty_mutable_chunks(qp, 0);
+	dns_qpmulti_commit(qpm, &qp);
+	dns_qpmulti_write(qpm, &qp);
+	dns_qpmulti_commit(qpm, &qp);
+	rcu_barrier();
+
+	dns_qp_memusage_t mu = dns_qpmulti_memusage(qpm);
+	dns_qpmulti_destroy(&qpm);
+	rcu_barrier();
+
+	assert_int_equal(mu.leaves, 0);
+	assert_int_equal(mu.chunk_count, 1);
+	assert_int_equal(atomic_load_relaxed(&item[0].refcount), 0);
+}
+
 ISC_TEST_LIST_START
 ISC_TEST_ENTRY(qpmulti)
 ISC_TEST_ENTRY(qpmulti_memusage)
+ISC_TEST_ENTRY(qpmulti_reclaim_bump)
+ISC_TEST_ENTRY(qpmulti_reclaim_mutable)
 ISC_TEST_LIST_END
 
 ISC_TEST_MAIN

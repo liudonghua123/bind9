@@ -64,7 +64,6 @@
  */
 static atomic_uint_fast64_t compact_time;
 static atomic_uint_fast64_t recycle_time;
-static atomic_uint_fast64_t rollback_time;
 
 /* for LOG_STATS() format strings */
 #define PRItime " %" PRIu64 " ns "
@@ -425,20 +424,11 @@ chunk_get_raw(dns_qp_t *qp, size_t len) {
 }
 
 static void
-chunk_free_raw(dns_qp_t *qp, void *ptr) {
-	if (qp->write_protect) {
+chunk_free_raw(isc_mem_t *mctx, bool write_protect, void *ptr) {
+	if (write_protect) {
 		RUNTIME_CHECK(munmap(ptr, chunk_size_raw()) == 0);
 	} else {
-		isc_mem_free(qp->mctx, ptr);
-	}
-}
-
-static void *
-chunk_shrink_raw(dns_qp_t *qp, void *ptr, size_t bytes) {
-	if (qp->write_protect) {
-		return ptr;
-	} else {
-		return isc_mem_reallocate(qp->mctx, ptr, bytes);
+		isc_mem_free(mctx, ptr);
 	}
 }
 
@@ -459,9 +449,7 @@ write_protect(dns_qp_t *qp, dns_qpchunk_t chunk) {
 #else
 
 #define chunk_get_raw(qp, size) isc_mem_allocate(qp->mctx, size)
-#define chunk_free_raw(qp, ptr) isc_mem_free(qp->mctx, ptr)
-
-#define chunk_shrink_raw(qp, ptr, size) isc_mem_reallocate(qp->mctx, ptr, size)
+#define chunk_free_raw(mctx, write_protect, ptr) isc_mem_free(mctx, ptr)
 
 #define write_protect(qp, chunk)
 
@@ -477,14 +465,34 @@ write_protect(dns_qp_t *qp, dns_qpchunk_t chunk) {
  * it can have an immutable prefix and a mutable suffix.
  */
 static inline bool
+chunk_immutable(dns_qp_t *qp, dns_qpchunk_t chunk) {
+	return qp->transaction_mode != QP_NONE &&
+	       qp->usage[chunk].generation < qp->generation;
+}
+
+static inline bool
 cells_immutable(dns_qp_t *qp, dns_qpref_t ref) {
 	dns_qpchunk_t chunk = ref_chunk(ref);
 	dns_qpcell_t cell = ref_cell(ref);
+	if (qp->transaction_mode == QP_NONE) {
+		return false;
+	}
 	if (chunk == qp->bump) {
 		return cell < qp->fender;
 	} else {
-		return qp->usage[chunk].immutable;
+		return chunk_immutable(qp, chunk);
 	}
+}
+
+static void
+maybe_reclaim_chunk(dns_qp_t *qp, dns_qpchunk_t chunk);
+
+static void
+qp_init_reclaim(dns_qp_t *qp) {
+	qp->reclaim_head = INVALID_CHUNK;
+	qp->reclaim_tail = INVALID_CHUNK;
+	qp->free_slot = INVALID_CHUNK;
+	qp->chunk_frontier = 0;
 }
 
 /*
@@ -508,6 +516,10 @@ next_capacity(uint32_t prev_capacity, uint32_t size) {
  */
 static dns_qpref_t
 chunk_alloc(dns_qp_t *qp, dns_qpchunk_t chunk, dns_qpweight_t size) {
+	dns_qpchunk_t old_bump = qp->bump;
+	bool had_old_bump = old_bump < qp->chunk_max &&
+			    qp->usage[old_bump].exists;
+
 	INSIST(qp->base->ptr[chunk] == NULL);
 	INSIST(qp->usage[chunk].used == 0);
 	INSIST(qp->usage[chunk].free == 0);
@@ -517,12 +529,18 @@ chunk_alloc(dns_qp_t *qp, dns_qpchunk_t chunk, dns_qpweight_t size) {
 	qp->base->ptr[chunk] =
 		chunk_get_raw(qp, qp->chunk_capacity * sizeof(dns_qpnode_t));
 
-	qp->usage[chunk] = (qp_usage_t){ .exists = true,
+	qp->usage[chunk] = (qp_usage_t){ .generation = qp->generation,
+					 .reclaim_next = INVALID_CHUNK,
+					 .exists = true,
 					 .used = size,
 					 .capacity = qp->chunk_capacity };
 	qp->used_count += size;
 	qp->bump = chunk;
 	qp->fender = 0;
+
+	if (had_old_bump) {
+		maybe_reclaim_chunk(qp, old_bump);
+	}
 
 	if (qp->write_protect) {
 		TRACE("chunk %u base %p", chunk, qp->base->ptr[chunk]);
@@ -567,19 +585,25 @@ realloc_chunk_arrays(dns_qp_t *qp, dns_qpchunk_t newmax) {
 
 /*
  * There was no space in the bump chunk, so find a place to put a fresh
- * chunk in the chunk arrays, then allocate some twigs from it.
+ * chunk in the chunk arrays, then allocate some twigs from it. Slots
+ * that have held a chunk before are kept on a list by chunk_detach(),
+ * so this never has to scan the arrays; the rest are handed out in
+ * order from the frontier.
  */
 static dns_qpref_t
 alloc_slow(dns_qp_t *qp, dns_qpweight_t size) {
-	dns_qpchunk_t chunk;
+	dns_qpchunk_t chunk = qp->free_slot;
 
-	for (chunk = 0; chunk < qp->chunk_max; chunk++) {
-		if (!qp->usage[chunk].exists) {
-			return chunk_alloc(qp, chunk, size);
-		}
+	if (chunk != INVALID_CHUNK) {
+		INSIST(chunk < qp->chunk_frontier);
+		INSIST(!qp->usage[chunk].exists);
+		qp->free_slot = qp->usage[chunk].reclaim_next;
+		return chunk_alloc(qp, chunk, size);
 	}
-	ENSURE(chunk == qp->chunk_max);
-	realloc_chunk_arrays(qp, GROWTH_FACTOR(chunk));
+	if (qp->chunk_frontier == qp->chunk_max) {
+		realloc_chunk_arrays(qp, GROWTH_FACTOR(qp->chunk_max));
+	}
+	chunk = qp->chunk_frontier++;
 	return chunk_alloc(qp, chunk, size);
 }
 
@@ -627,14 +651,17 @@ free_twigs(dns_qp_t *qp, dns_qpref_t twigs, dns_qpweight_t size) {
 	ENSURE(qp->free_count <= qp->used_count);
 	ENSURE(qp->usage[chunk].free <= qp->usage[chunk].used);
 
-	if (cells_immutable(qp, twigs)) {
+	bool immutable = cells_immutable(qp, twigs);
+	if (immutable) {
 		qp->hold_count += size;
 		ENSURE(qp->free_count >= qp->hold_count);
-		return false;
 	} else {
 		zero_twigs(ref_ptr(qp, twigs), size);
-		return true;
 	}
+	if (qp->usage[chunk].used == qp->usage[chunk].free) {
+		maybe_reclaim_chunk(qp, chunk);
+	}
+	return !immutable;
 }
 
 /*
@@ -664,6 +691,28 @@ chunk_usage(dns_qp_t *qp, dns_qpchunk_t chunk) {
 	return qp->usage[chunk].used - qp->usage[chunk].free;
 }
 
+static void
+maybe_reclaim_chunk(dns_qp_t *qp, dns_qpchunk_t chunk) {
+	qp_usage_t *usage = &qp->usage[chunk];
+
+	if (qp->transaction_mode == QP_NONE || chunk == qp->bump ||
+	    !usage->exists || usage->discounted || usage->reclaim_candidate ||
+	    chunk_usage(qp, chunk) != 0)
+	{
+		return;
+	}
+
+	usage->reclaim_candidate = true;
+	usage->reclaim_next = INVALID_CHUNK;
+	if (qp->reclaim_tail != INVALID_CHUNK) {
+		qp->usage[qp->reclaim_tail].reclaim_next = chunk;
+	} else {
+		qp->reclaim_head = chunk;
+	}
+	qp->reclaim_tail = chunk;
+	qp->reclaim_count++;
+}
+
 /*
  * We remove each empty chunk from the total counts when the chunk is
  * freed, or when it is scheduled for safe memory reclamation. We check
@@ -682,34 +731,92 @@ chunk_discount(dns_qp_t *qp, dns_qpchunk_t chunk) {
 }
 
 /*
- * When a chunk is being recycled, we need to detach any leaves that
- * remain, and free any `base` arrays that have been marked as unused.
+ * A chunk that has been taken away from the writer, whose leaves and
+ * packed readers still need detaching before its memory is freed.
+ */
+typedef struct qp_freechunk {
+	dns_qpnode_t *base;
+	dns_qpcell_t used;
+} qp_freechunk_t;
+
+/*
+ * What chunk_release() needs from the trie, copied while the mutex is
+ * held so that nothing is read from the writer once it is dropped.
+ */
+typedef struct qp_release {
+	isc_mem_t *mctx;
+	const dns_qpmethods_t *methods;
+	void *uctx;
+	bool write_protect;
+} qp_release_t;
+
+static void
+release_context(dns_qp_t *qp, qp_release_t *rel) {
+	*rel = (qp_release_t){
+		.mctx = qp->mctx,
+		.methods = qp->methods,
+		.uctx = qp->uctx,
+		.write_protect = qp->write_protect,
+	};
+}
+
+/*
+ * Take a chunk away from the writer: remove it from the total counts
+ * and from the chunk arrays, so that its slot can be reused. This needs
+ * the writer mutex, but the scan and free in chunk_release() do not, so
+ * a caller that holds the mutex on behalf of other threads can drop it
+ * in between and keep them waiting for a bounded time only.
  */
 static void
-chunk_free(dns_qp_t *qp, dns_qpchunk_t chunk) {
+chunk_detach(dns_qp_t *qp, dns_qpchunk_t chunk, qp_freechunk_t *fc) {
 	if (qp->write_protect) {
 		TRACE("chunk %u base %p", chunk, qp->base->ptr[chunk]);
 	}
+	*fc = (qp_freechunk_t){
+		.base = qp->base->ptr[chunk],
+		.used = qp->usage[chunk].used,
+	};
+	chunk_discount(qp, chunk);
+	qp->base->ptr[chunk] = NULL;
+	qp->usage[chunk] = (qp_usage_t){ .reclaim_next = qp->free_slot };
+	qp->free_slot = chunk;
+}
 
-	dns_qpnode_t *n = qp->base->ptr[chunk];
-	for (dns_qpcell_t count = qp->usage[chunk].used; count > 0;
-	     count--, n++)
-	{
+/*
+ * When a chunk is being freed, we need to detach any leaves that
+ * remain, and free any `base` arrays that have been marked as unused.
+ * Nothing is read from the trie itself, so once the chunk has been
+ * detached this is safe without the writer mutex.
+ */
+static void
+chunk_release(const qp_release_t *rel, const qp_freechunk_t *fc) {
+	dns_qpnode_t *base = fc->base;
+	dns_qpnode_t *n = base;
+
+	for (dns_qpcell_t count = fc->used; count > 0; count--, n++) {
 		if (node_tag(n) == LEAF_TAG && node_pointer(n) != NULL) {
-			detach_leaf(qp, n);
+			rel->methods->detach(rel->uctx, leaf_pval(n),
+					     leaf_ival(n));
 		} else if (count > 1 && reader_valid(n)) {
 			dns_qpreader_t qpr;
 			unpack_reader(&qpr, n);
 			/* pairs with dns_qpmulti_commit() */
 			if (qpbase_unref(&qpr)) {
-				isc_mem_free(qp->mctx, qpr.base);
+				isc_mem_free(rel->mctx, qpr.base);
 			}
 		}
 	}
-	chunk_discount(qp, chunk);
-	chunk_free_raw(qp, qp->base->ptr[chunk]);
-	qp->base->ptr[chunk] = NULL;
-	qp->usage[chunk] = (qp_usage_t){};
+	chunk_free_raw(rel->mctx, rel->write_protect, base);
+}
+
+static void
+chunk_free(dns_qp_t *qp, dns_qpchunk_t chunk) {
+	qp_release_t rel;
+	qp_freechunk_t fc;
+
+	release_context(qp, &rel);
+	chunk_detach(qp, chunk, &fc);
+	chunk_release(&rel, &fc);
 }
 
 /*
@@ -719,14 +826,41 @@ static void
 recycle(dns_qp_t *qp) {
 	unsigned int nfree = 0;
 
+	if (qp->transaction_mode != QP_NONE && qp->reclaim_count == 0) {
+		return;
+	}
+
 	isc_nanosecs_t start = isc_time_monotonic();
 
-	for (dns_qpchunk_t chunk = 0; chunk < qp->chunk_max; chunk++) {
-		if (chunk != qp->bump && chunk_usage(qp, chunk) == 0 &&
-		    qp->usage[chunk].exists && !qp->usage[chunk].immutable)
-		{
-			chunk_free(qp, chunk);
-			nfree++;
+	if (qp->transaction_mode == QP_NONE) {
+		for (dns_qpchunk_t chunk = 0; chunk < qp->chunk_max; chunk++) {
+			if (chunk != qp->bump && chunk_usage(qp, chunk) == 0 &&
+			    qp->usage[chunk].exists)
+			{
+				chunk_free(qp, chunk);
+				nfree++;
+			}
+		}
+	} else {
+		/*
+		 * Recycle unpublished empty chunks before the next transaction
+		 * makes them immutable. Keep shared chunks queued for RCU.
+		 */
+		dns_qpchunk_t *link = &qp->reclaim_head;
+		qp->reclaim_tail = INVALID_CHUNK;
+		while (*link != INVALID_CHUNK) {
+			dns_qpchunk_t chunk = *link;
+			qp_usage_t *usage = &qp->usage[chunk];
+
+			if (chunk_immutable(qp, chunk)) {
+				qp->reclaim_tail = chunk;
+				link = &usage->reclaim_next;
+			} else {
+				*link = usage->reclaim_next;
+				qp->reclaim_count--;
+				chunk_free(qp, chunk);
+				nfree++;
+			}
 		}
 	}
 
@@ -742,7 +876,14 @@ recycle(dns_qp_t *qp) {
 }
 
 /*
- * asynchronous cleanup
+ * How many chunks the RCU callback detaches per mutex acquisition. It
+ * does the expensive part, detaching every leaf in a chunk, without
+ * the mutex, so writers only ever wait for the bookkeeping.
+ */
+#define QP_RECLAIM_BATCH 32
+
+/*
+ * asynchronous cleanup, after a grace period
  */
 static void
 reclaim_chunks_cb(struct rcu_head *arg) {
@@ -750,45 +891,53 @@ reclaim_chunks_cb(struct rcu_head *arg) {
 	REQUIRE(QPRCU_VALID(rcuctx));
 	dns_qpmulti_t *multi = rcuctx->multi;
 	REQUIRE(QPMULTI_VALID(multi));
-
-	LOCK(&multi->mutex);
 	dns_qp_t *qp = &multi->writer;
+	qp_release_t rel;
+	unsigned int nfree = 0;
 
-	/*
-	 * If chunk_max is zero, chunks have already been freed.
-	 */
-	if (qp->chunk_max != 0) {
-		unsigned int nfree = 0;
-		isc_nanosecs_t start = isc_time_monotonic();
+	isc_nanosecs_t start = isc_time_monotonic();
 
-		INSIST(QP_VALID(qp));
+	for (unsigned int i = 0; i < rcuctx->count; i += QP_RECLAIM_BATCH) {
+		qp_freechunk_t batch[QP_RECLAIM_BATCH];
+		unsigned int n = 0;
 
-		for (unsigned int i = 0; i < rcuctx->count; i++) {
-			dns_qpchunk_t chunk = rcuctx->chunk[i];
-			if (qp->usage[chunk].snapshot) {
-				/* clean up when snapshot is destroyed */
-				qp->usage[chunk].snapfree = true;
-			} else {
-				chunk_free(qp, chunk);
-				nfree++;
+		LOCK(&multi->mutex);
+		if (i == 0) {
+			release_context(qp, &rel);
+		}
+		/*
+		 * If chunk_max is zero, the trie has been destroyed and
+		 * all its chunks have already been freed.
+		 */
+		if (qp->chunk_max != 0) {
+			INSIST(QP_VALID(qp));
+			for (unsigned int k = i;
+			     k < i + QP_RECLAIM_BATCH && k < rcuctx->count; k++)
+			{
+				dns_qpchunk_t chunk = rcuctx->chunk[k];
+				if (qp->usage[chunk].snapshot) {
+					/* clean up when snapshot is destroyed
+					 */
+					qp->usage[chunk].snapfree = true;
+				} else {
+					chunk_detach(qp, chunk, &batch[n++]);
+				}
 			}
 		}
+		UNLOCK(&multi->mutex);
 
-		isc_nanosecs_t time = isc_time_monotonic() - start;
-		recycle_time += time;
-
-		if (nfree > 0) {
-			LOG_STATS("qp reclaim" PRItime "free %u chunks", time,
-				  nfree);
-			LOG_STATS(
-				"qp reclaim leaf %u live %u used %u free %u "
-				"hold %u",
-				qp->leaf_count, qp->used_count - qp->free_count,
-				qp->used_count, qp->free_count, qp->hold_count);
+		for (unsigned int k = 0; k < n; k++) {
+			chunk_release(&rel, &batch[k]);
 		}
+		nfree += n;
 	}
 
-	UNLOCK(&multi->mutex);
+	isc_nanosecs_t time = isc_time_monotonic() - start;
+	atomic_fetch_add_relaxed(&recycle_time, time);
+
+	if (nfree > 0) {
+		LOG_STATS("qp reclaim" PRItime "free %u chunks", time, nfree);
+	}
 
 	dns_qpmulti_detach(&multi);
 	isc_mem_putanddetach(&rcuctx->mctx, rcuctx,
@@ -803,39 +952,41 @@ static void
 reclaim_chunks(dns_qpmulti_t *multi) {
 	dns_qp_t *qp = &multi->writer;
 
-	unsigned int count = 0;
-	for (dns_qpchunk_t chunk = 0; chunk < qp->chunk_max; chunk++) {
-		if (chunk != qp->bump && chunk_usage(qp, chunk) == 0 &&
-		    qp->usage[chunk].exists && qp->usage[chunk].immutable &&
-		    !qp->usage[chunk].discounted)
-		{
-			count++;
-		}
-	}
-
-	if (count == 0) {
+	if (qp->reclaim_count == 0) {
 		return;
 	}
 
-	qp_rcuctx_t *rcuctx =
-		isc_mem_get(qp->mctx, STRUCT_FLEX_SIZE(rcuctx, chunk, count));
+	qp_rcuctx_t *rcuctx = isc_mem_get(
+		qp->mctx, STRUCT_FLEX_SIZE(rcuctx, chunk, qp->reclaim_count));
 	*rcuctx = (qp_rcuctx_t){
 		.magic = QPRCU_MAGIC,
 		.multi = multi,
-		.count = count,
+		.count = qp->reclaim_count,
 	};
 	isc_mem_attach(qp->mctx, &rcuctx->mctx);
 
 	unsigned int i = 0;
-	for (dns_qpchunk_t chunk = 0; chunk < qp->chunk_max; chunk++) {
-		if (chunk != qp->bump && chunk_usage(qp, chunk) == 0 &&
-		    qp->usage[chunk].exists && qp->usage[chunk].immutable &&
-		    !qp->usage[chunk].discounted)
-		{
-			rcuctx->chunk[i++] = chunk;
-			chunk_discount(qp, chunk);
-		}
+	for (dns_qpchunk_t chunk = qp->reclaim_head; chunk != INVALID_CHUNK;) {
+		qp_usage_t *usage = &qp->usage[chunk];
+		dns_qpchunk_t next = usage->reclaim_next;
+
+		INSIST(chunk != qp->bump);
+		INSIST(chunk_usage(qp, chunk) == 0);
+		INSIST(usage->exists);
+		INSIST(chunk_immutable(qp, chunk));
+		INSIST(!usage->discounted);
+		INSIST(usage->reclaim_candidate);
+
+		usage->reclaim_candidate = false;
+		usage->reclaim_next = INVALID_CHUNK;
+		rcuctx->chunk[i++] = chunk;
+		chunk_discount(qp, chunk);
+		chunk = next;
 	}
+	INSIST(i == rcuctx->count);
+	qp->reclaim_head = INVALID_CHUNK;
+	qp->reclaim_tail = INVALID_CHUNK;
+	qp->reclaim_count = 0;
 
 	/*
 	 * Reference the qpmulti object to keep it from being
@@ -844,16 +995,17 @@ reclaim_chunks(dns_qpmulti_t *multi) {
 	dns_qpmulti_ref(multi);
 	call_rcu(&rcuctx->rcu_head, reclaim_chunks_cb);
 
-	LOG_STATS("qp will reclaim %u chunks", count);
+	LOG_STATS("qp will reclaim %u chunks", rcuctx->count);
 }
 
 /*
  * When a snapshot is destroyed, clean up chunks that need free()ing
  * and are not used by any remaining snapshots.
  */
-static void
-marksweep_chunks(dns_qpmulti_t *multi) {
-	unsigned int nfree = 0;
+static unsigned int
+marksweep_chunks(dns_qpmulti_t *multi, qp_freechunk_t **batchp) {
+	unsigned int nfree = 0, n = 0;
+	qp_freechunk_t *batch = NULL;
 
 	isc_nanosecs_t start = isc_time_monotonic();
 
@@ -873,13 +1025,28 @@ marksweep_chunks(dns_qpmulti_t *multi) {
 		qpw->usage[chunk].snapshot = qpw->usage[chunk].snapmark;
 		qpw->usage[chunk].snapmark = false;
 		if (qpw->usage[chunk].snapfree && !qpw->usage[chunk].snapshot) {
-			chunk_free(qpw, chunk);
 			nfree++;
 		}
 	}
 
+	/*
+	 * Detach the chunks now, but leave freeing them to the caller
+	 * once it has dropped the mutex.
+	 */
+	if (nfree > 0) {
+		batch = isc_mem_cget(qpw->mctx, nfree, sizeof(*batch));
+		for (dns_qpchunk_t chunk = 0; chunk < qpw->chunk_max; chunk++) {
+			if (qpw->usage[chunk].snapfree &&
+			    !qpw->usage[chunk].snapshot)
+			{
+				chunk_detach(qpw, chunk, &batch[n++]);
+			}
+		}
+		INSIST(n == nfree);
+	}
+
 	isc_nanosecs_t time = isc_time_monotonic() - start;
-	recycle_time += time;
+	atomic_fetch_add_relaxed(&recycle_time, time);
 
 	if (nfree > 0) {
 		LOG_STATS("qp marksweep" PRItime "free %u chunks", time, nfree);
@@ -888,6 +1055,9 @@ marksweep_chunks(dns_qpmulti_t *multi) {
 			qpw->leaf_count, qpw->used_count - qpw->free_count,
 			qpw->used_count, qpw->free_count, qpw->hold_count);
 	}
+
+	*batchp = batch;
+	return nfree;
 }
 
 /***********************************************************************
@@ -1124,22 +1294,14 @@ dns_qpmulti_memusage(dns_qpmulti_t *multi) {
 
 	dns_qp_memusage_t memusage = dns_qp_memusage(qp);
 
-	if (qp->transaction_mode == QP_UPDATE && qp->usage != NULL) {
-		memusage.bytes -= qp->usage[qp->bump].capacity;
-		memusage.bytes += qp->usage[qp->bump].used *
-				  sizeof(dns_qpnode_t);
-	}
-
 	UNLOCK(&multi->mutex);
 	return memusage;
 }
 
 void
-dns_qp_gctime(isc_nanosecs_t *compact_p, isc_nanosecs_t *recycle_p,
-	      isc_nanosecs_t *rollback_p) {
+dns_qp_gctime(isc_nanosecs_t *compact_p, isc_nanosecs_t *recycle_p) {
 	*compact_p = atomic_load_relaxed(&compact_time);
 	*recycle_p = atomic_load_relaxed(&recycle_time);
-	*rollback_p = atomic_load_relaxed(&rollback_time);
 }
 
 /***********************************************************************
@@ -1158,19 +1320,19 @@ transaction_open(dns_qpmulti_t *multi, dns_qp_t **qptp) {
 	INSIST(QP_VALID(qp));
 
 	/*
-	 * Mark existing chunks as immutable.
-	 *
-	 * Aside: The bump chunk is special: in a series of write
-	 * transactions the bump chunk is reused; the first part (up
-	 * to fender) is immutable, the rest mutable. But we set its
-	 * immutable flag so that when the bump chunk fills up, the
-	 * first part continues to be treated as immutable. (And the
-	 * rest of the chunk too, but that's OK.)
+	 * Mark existing chunks as immutable by advancing the mutable
+	 * generation. The bump chunk is special: in a series of write
+	 * transactions the prefix up to fender is immutable, while the suffix
+	 * stays mutable so the allocator can keep appending to it.
 	 */
-	for (dns_qpchunk_t chunk = 0; chunk < qp->chunk_max; chunk++) {
-		if (qp->usage[chunk].exists) {
-			qp->usage[chunk].immutable = true;
-			write_protect(qp, chunk);
+	INSIST(qp->generation < UINT64_MAX);
+	qp->generation++;
+
+	if (qp->write_protect) {
+		for (dns_qpchunk_t chunk = 0; chunk < qp->chunk_max; chunk++) {
+			if (qp->usage[chunk].exists) {
+				write_protect(qp, chunk);
+			}
 		}
 	}
 
@@ -1184,16 +1346,10 @@ transaction_open(dns_qpmulti_t *multi, dns_qp_t **qptp) {
 }
 
 /*
- * a write is light
- *
- * We need to ensure we allocate from a fresh chunk if the last transaction
- * shrunk the bump chunk; but usually in a sequence of write transactions
- * we just put `fender` at the point where we started this generation.
- *
- * (Aside: Instead of keeping the previous transaction's mode, I
- * considered forcing allocation into the slow path by fiddling with
- * the bump chunk's usage counters. But that is troublesome because
- * `chunk_free()` needs to know how much of the chunk to scan.)
+ * The first transaction on a trie has no bump chunk yet and allocates
+ * one; after that a sequence of write transactions keeps the same bump
+ * chunk and just puts `fender` at the point where this generation
+ * started.
  */
 void
 dns_qpmulti_write(dns_qpmulti_t *multi, dns_qp_t **qptp) {
@@ -1208,92 +1364,21 @@ dns_qpmulti_write(dns_qpmulti_t *multi, dns_qp_t **qptp) {
 	qp->transaction_mode = QP_WRITE;
 }
 
-/*
- * an update is heavier
- *
- * We always reset the allocator to the start of a fresh chunk,
- * because the previous transaction was probably an update that shrunk
- * the bump chunk. It simplifies rollback because `fender` is always zero.
- *
- * To rollback a transaction, we need to reset all the allocation
- * counters to their previous state, in particular we need to un-free
- * any nodes that were copied to make them mutable. This means we need
- * to make a copy of basically the whole `dns_qp_t writer`: everything
- * but the chunks holding the trie nodes.
- *
- * We do most of the transaction setup before creating the rollback
- * state so that after rollback we have a correct idea of which chunks
- * are immutable, and so we have the correct transaction mode to make
- * the next transaction allocate a new bump chunk. The exception is
- * resetting the allocator, which we do after creating the rollback
- * state; if this transaction is rolled back then the next transaction
- * will start from the rollback state and also reset the allocator as
- * one of its first actions.
- */
-void
-dns_qpmulti_update(dns_qpmulti_t *multi, dns_qp_t **qptp) {
-	dns_qp_t *qp = transaction_open(multi, qptp);
-	TRACE("");
-
-	qp->transaction_mode = QP_UPDATE;
-
-	dns_qp_t *rollback = isc_mem_allocate(qp->mctx, sizeof(*rollback));
-	memmove(rollback, qp, sizeof(*rollback));
-	/* can be uninitialized on the first transaction */
-	if (rollback->base != NULL) {
-		INSIST(QPBASE_VALID(rollback->base));
-		INSIST(qp->usage != NULL && qp->chunk_max > 0);
-		/* paired with either _commit() or _rollback() */
-		isc_refcount_increment(&rollback->base->refcount);
-		size_t usage_bytes = sizeof(qp->usage[0]) * qp->chunk_max;
-		rollback->usage = isc_mem_allocate(qp->mctx, usage_bytes);
-		memmove(rollback->usage, qp->usage, usage_bytes);
-	}
-	INSIST(multi->rollback == NULL);
-	multi->rollback = rollback;
-
-	alloc_reset(qp);
-}
-
 void
 dns_qpmulti_commit(dns_qpmulti_t *multi, dns_qp_t **qptp) {
 	REQUIRE(QPMULTI_VALID(multi));
 	REQUIRE(qptp != NULL && *qptp == &multi->writer);
-	REQUIRE(multi->writer.transaction_mode == QP_WRITE ||
-		multi->writer.transaction_mode == QP_UPDATE);
+	REQUIRE(multi->writer.transaction_mode == QP_WRITE);
 
 	dns_qp_t *qp = *qptp;
 	TRACE("");
-
-	if (qp->transaction_mode == QP_UPDATE) {
-		INSIST(multi->rollback != NULL);
-		/* paired with dns_qpmulti_update() */
-		if (qpbase_unref(multi->rollback)) {
-			isc_mem_free(qp->mctx, multi->rollback->base);
-		}
-		if (multi->rollback->usage != NULL) {
-			isc_mem_free(qp->mctx, multi->rollback->usage);
-		}
-		isc_mem_free(qp->mctx, multi->rollback);
-	}
-	INSIST(multi->rollback == NULL);
 
 	/* not the first commit? */
 	if (multi->reader_ref != INVALID_REF) {
 		INSIST(cells_immutable(qp, multi->reader_ref));
 		free_twigs(qp, multi->reader_ref, READER_SIZE);
 	}
-
-	if (qp->transaction_mode == QP_UPDATE) {
-		/* minimize memory overhead */
-		compact(qp);
-		multi->reader_ref = alloc_twigs(qp, READER_SIZE);
-		qp->base->ptr[qp->bump] = chunk_shrink_raw(
-			qp, qp->base->ptr[qp->bump],
-			qp->usage[qp->bump].used * sizeof(dns_qpnode_t));
-	} else {
-		multi->reader_ref = alloc_twigs(qp, READER_SIZE);
-	}
+	multi->reader_ref = alloc_twigs(qp, READER_SIZE);
 
 	/* anchor a new version of the trie */
 	dns_qpnode_t *reader = ref_ptr(qp, multi->reader_ref);
@@ -1304,69 +1389,10 @@ dns_qpmulti_commit(dns_qpmulti_t *multi, dns_qp_t **qptp) {
 	rcu_assign_pointer(multi->reader, reader); /* COMMIT */
 
 	/* clean up what we can right now */
-	if (qp->transaction_mode == QP_UPDATE || QP_NEEDGC(qp)) {
-		recycle(qp);
-	}
+	recycle(qp);
 
 	/* schedule the rest for later */
 	reclaim_chunks(multi);
-
-	*qptp = NULL;
-	UNLOCK(&multi->mutex);
-}
-
-/*
- * Throw away everything that was allocated during this transaction.
- */
-void
-dns_qpmulti_rollback(dns_qpmulti_t *multi, dns_qp_t **qptp) {
-	unsigned int nfree = 0;
-
-	REQUIRE(QPMULTI_VALID(multi));
-	REQUIRE(multi->writer.transaction_mode == QP_UPDATE);
-	REQUIRE(qptp != NULL && *qptp == &multi->writer);
-
-	dns_qp_t *qp = *qptp;
-	TRACE("");
-
-	isc_nanosecs_t start = isc_time_monotonic();
-
-	for (dns_qpchunk_t chunk = 0; chunk < qp->chunk_max; chunk++) {
-		if (qp->base->ptr[chunk] != NULL && !qp->usage[chunk].immutable)
-		{
-			chunk_free(qp, chunk);
-			/*
-			 * we need to clear its base pointer in the rollback
-			 * trie, in case the arrays were resized
-			 */
-			if (chunk < multi->rollback->chunk_max) {
-				INSIST(!multi->rollback->usage[chunk].exists);
-				multi->rollback->base->ptr[chunk] = NULL;
-			}
-			nfree++;
-		}
-	}
-
-	/*
-	 * multi->rollback->base and multi->writer->base are the same,
-	 * unless there was a realloc_chunk_arrays() during the transaction
-	 */
-	if (qpbase_unref(qp)) {
-		/* paired with dns_qpmulti_update() */
-		isc_mem_free(qp->mctx, qp->base);
-	}
-	isc_mem_free(qp->mctx, qp->usage);
-
-	/* reset allocator state */
-	INSIST(multi->rollback != NULL);
-	memmove(qp, multi->rollback, sizeof(*qp));
-	isc_mem_free(qp->mctx, multi->rollback);
-	INSIST(multi->rollback == NULL);
-
-	isc_nanosecs_t time = isc_time_monotonic() - start;
-	atomic_fetch_add_relaxed(&rollback_time, time);
-
-	LOG_STATS("qp rollback" PRItime "free %u chunks", time, nfree);
 
 	*qptp = NULL;
 	UNLOCK(&multi->mutex);
@@ -1478,12 +1504,22 @@ dns_qpsnap_destroy(dns_qpmulti_t *multi, dns_qpsnap_t **qpsp) {
 	 * eagerly reclaim chunks that are now unused, so that memory does
 	 * not accumulate when a trie has a lot of updates and snapshots
 	 */
-	marksweep_chunks(multi);
+	qp_release_t rel;
+	qp_freechunk_t *batch = NULL;
+	unsigned int nfree = marksweep_chunks(multi, &batch);
 
+	release_context(&multi->writer, &rel);
 	isc_mem_free(multi->writer.mctx, qp);
 
 	*qpsp = NULL;
 	UNLOCK(&multi->mutex);
+
+	for (unsigned int i = 0; i < nfree; i++) {
+		chunk_release(&rel, &batch[i]);
+	}
+	if (batch != NULL) {
+		isc_mem_cput(rel.mctx, batch, nfree, sizeof(*batch));
+	}
 }
 
 /***********************************************************************
@@ -1500,6 +1536,7 @@ dns_qp_create(isc_mem_t *mctx, const dns_qpmethods_t *methods, void *uctx,
 
 	dns_qp_t *qp = isc_mem_get(mctx, sizeof(*qp));
 	QP_INIT(qp, methods, uctx);
+	qp_init_reclaim(qp);
 	isc_mem_attach(mctx, &qp->mctx);
 	alloc_reset(qp);
 	TRACE("");
@@ -1519,15 +1556,13 @@ dns_qpmulti_create(isc_mem_t *mctx, const dns_qpmethods_t *methods, void *uctx,
 	ISC_LIST_INIT(multi->snapshots);
 
 	/*
-	 * Do not waste effort allocating a bump chunk that will be thrown
-	 * away when a transaction is opened. dns_qpmulti_update() always
-	 * allocates; to ensure dns_qpmulti_write() does too, pretend the
-	 * previous transaction was an update
+	 * The first write transaction allocates the bump chunk, see
+	 * write_setup(), so there is no point in allocating one here.
 	 */
 	dns_qp_t *qp = &multi->writer;
 	QP_INIT(qp, methods, uctx);
+	qp_init_reclaim(qp);
 	isc_mem_attach(mctx, &qp->mctx);
-	qp->transaction_mode = QP_UPDATE;
 	TRACE("");
 	*qpmp = multi;
 }
@@ -1626,7 +1661,6 @@ dns_qpmulti_destroy(dns_qpmulti_t **qpmp) {
 	*qpmp = NULL;
 
 	REQUIRE(QP_VALID(qp));
-	REQUIRE(multi->rollback == NULL);
 	REQUIRE(ISC_LIST_EMPTY(multi->snapshots));
 
 	rcuctx = isc_mem_get(qp->mctx, STRUCT_FLEX_SIZE(rcuctx, chunk, 0));

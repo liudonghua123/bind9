@@ -227,7 +227,8 @@ ref_cell(dns_qpref_t ref) {
  * to a value that should trigger an obvious bug. See qp_init()
  * and get_root() below.
  */
-#define INVALID_REF ((dns_qpref_t)~0UL)
+#define INVALID_REF   ((dns_qpref_t)~0UL)
+#define INVALID_CHUNK ((dns_qpchunk_t)~0U)
 
 /***********************************************************************
  *
@@ -246,8 +247,7 @@ ref_cell(dns_qpref_t ref) {
  * `base` array.
  *
  * In multithreaded code, the `usage` array is only used when the
- * `dns_qpmulti_t` mutex is held, and there is only one version of
- * it in active use (maybe with a snapshot for rollback support).
+ * `dns_qpmulti_t` mutex is held, and there is only one version of it.
  *
  * The two arrays are separate because they have rather different
  * access patterns, different lifetimes, and different element sizes.
@@ -258,25 +258,30 @@ ref_cell(dns_qpref_t ref) {
  * in use in a chunk, we only need to know how many of them there are.
  *
  * After we have finished allocating from a chunk, the `used` counter
- * is the size we need to know for shrinking the chunk and for
- * scanning it to detach leaf values before the chunk is free()d. The
- * `free` counter tells us when the chunk needs compacting and when it
- * has become empty.
+ * is the size we need to know for scanning it to detach leaf values
+ * before the chunk is free()d. The `free` counter tells us when the
+ * chunk needs compacting and when it has become empty.
  *
  * The `exists` flag allows the chunk scanning loops to look at the
  * usage array only.
  *
- * In multithreaded code, we mark chunks as `immutable` when a modify
- * transaction is opened. (We don't mark them immutable on commit,
- * because the old bump chunk must remain mutable between write
- * transactions, but it must become immutable when an update
- * transaction is opened.)
+ * In multithreaded code, we record the transaction generation in which
+ * a chunk was allocated. When a modify transaction is opened, we advance
+ * the trie's generation instead of stamping every existing chunk.
+ * Chunks from older generations are immutable; chunks allocated in the
+ * current generation are mutable. The bump chunk is a special case:
+ * its prefix before `fender` is immutable, and its suffix remains
+ * mutable so lightweight write transactions can keep appending to it.
  *
  * There are a few flags used to mark which chunks are still needed by
  * snapshots after the chunks have passed their normal reclamation
  * phase.
  */
 typedef struct qp_usage {
+	/*% transaction generation in which this chunk was allocated [MT] */
+	uint64_t generation;
+	/*% next empty chunk waiting for recycling or RCU reclamation [MT] */
+	dns_qpchunk_t reclaim_next;
 	/*% the allocation point, increases monotonically */
 	dns_qpcell_t used : QP_USAGE_BITS;
 	/*% the actual size of the allocation */
@@ -285,10 +290,10 @@ typedef struct qp_usage {
 	dns_qpcell_t free : QP_USAGE_BITS;
 	/*% qp->base->ptr[chunk] != NULL */
 	bool exists : 1;
-	/*% is this chunk shared? [MT] */
-	bool immutable : 1;
 	/*% already subtracted from multi->*_count [MT] */
 	bool discounted : 1;
+	/*% listed for recycling or reclamation after a grace period [MT] */
+	bool reclaim_candidate : 1;
 	/*% is a snapshot using this chunk? [MT] */
 	bool snapshot : 1;
 	/*% tried to free it but a snapshot needs it [MT] */
@@ -335,7 +340,6 @@ typedef struct qp_rcuctx {
 	struct rcu_head rcu_head;
 	isc_mem_t *mctx;
 	dns_qpmulti_t *multi;
-	ISC_LINK(struct qp_rcuctx) link;
 	dns_qpchunk_t count;
 	dns_qpchunk_t chunk[] ISC_ATTR_COUNTED_BY(count);
 } qp_rcuctx_t;
@@ -448,12 +452,11 @@ struct dns_qpsnap {
  *
  * There are some flags that alter the behaviour of write transactions.
  *
- *  - The `transaction_mode` indicates whether the current transaction is a
- *    light write or a heavy update, or (between transactions) the previous
- *    transaction's mode, because the setup for the next transaction
- *    depends on how the previous one committed. The mode is set at the
- *    start of each transaction. It is QP_NONE in a single-threaded qp-trie
- *    to detect if part of a `dns_qpmulti_t` is passed to dns_qp_destroy().
+ *  - The `transaction_mode` says whether the trie is modified inside
+ *    write transactions, and keeps that value between them, because the
+ *    setup for the next transaction depends on how the previous one
+ *    committed. It is QP_NONE in a single-threaded qp-trie, which also
+ *    detects if part of a `dns_qpmulti_t` is passed to dns_qp_destroy().
  *
  *  - The `compact_all` flag is used when every node in the trie should be
  *    copied. (Usually compation aims to avoid moving nodes out of
@@ -495,8 +498,16 @@ struct dns_qp {
 	dns_qpcell_t hold_count;
 	/*% capacity of last allocated chunk, for exponential chunk growth */
 	dns_qpcell_t chunk_capacity;
+	/*% empty chunks waiting for recycling or RCU reclamation [MT] */
+	dns_qpchunk_t reclaim_head, reclaim_tail, reclaim_count;
+	/*% chunk slots freed for reuse, linked through `reclaim_next` */
+	dns_qpchunk_t free_slot;
+	/*% slots at or above this index have never held a chunk */
+	dns_qpchunk_t chunk_frontier;
+	/*% current mutable transaction generation [MT] */
+	uint64_t generation;
 	/*% what kind of transaction was most recently started [MT] */
-	enum { QP_NONE, QP_WRITE, QP_UPDATE } transaction_mode : 2;
+	enum { QP_NONE, QP_WRITE } transaction_mode : 2;
 	/*% compact the entire trie [MT] */
 	bool compact_all : 1;
 	/*% optionally when compiled with fuzzing support [MT] */
@@ -511,8 +522,7 @@ struct dns_qp {
  * description of what it points to.
  *
  * The main object under the protection of the mutex is the `writer`
- * containing all the allocator state. There can be a backup copy when
- * we want to be able to rollback an update transaction.
+ * containing all the allocator state.
  *
  * There is a `reader_ref` which corresponds to the `reader` pointer
  * (`ref_ptr(multi->reader_ref) == multi->reader`). The `reader_ref` is
@@ -535,8 +545,6 @@ struct dns_qpmulti {
 	dns_qpref_t reader_ref;
 	/*% the main working structure */
 	dns_qp_t writer;
-	/*% saved allocator state to support rollback */
-	dns_qp_t *rollback;
 	/*% all snapshots of this trie */
 	ISC_LIST(dns_qpsnap_t) snapshots;
 	/*% refcount for memory reclamation */
