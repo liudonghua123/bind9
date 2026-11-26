@@ -655,6 +655,23 @@ def test_json_transfer_failed(dig, ns2):
 
 
 @isctest.mark.with_json_c
+def test_json_bad_packet_error_line(dig, ans7):
+    """
+    Check that a response dig cannot parse, here because of a malformed
+    EDNS option, is reported as an ERROR line and not passed over in
+    silence.
+    """
+    result = dig(f"+json +qr @{ans7.ip} bad-option.example")
+    lines = isctest.jsonout.check("dig", result.out)
+    assert lines == [
+        {
+            "type": "ERROR",
+            "error": {"text": "Got bad packet: malformed OPT option"},
+        }
+    ]
+
+
+@isctest.mark.with_json_c
 def test_json_events_on_error_line(dig, ans6):
     """
     Check that the warnings of a lookup that ends without a response

@@ -11,6 +11,7 @@
 
 from collections.abc import AsyncGenerator
 
+import dns.edns
 import dns.rcode
 
 from isctest.asyncserver import AsyncDnsServer, QueryContext, ResponseHandler
@@ -59,9 +60,25 @@ class SilentThenServfailHandler(ResponseHandler):
         self.counter += 1
 
 
+class BadOptionHandler(ResponseHandler):
+    """
+    Handler that responds with a COOKIE option too short to be valid.
+    """
+
+    matcher = Domain("bad-option.example")
+
+    async def get_responses(
+        self, qctx: QueryContext
+    ) -> AsyncGenerator[DnsResponseSend, None]:
+        cookie = dns.edns.GenericOption(dns.edns.OptionType.COOKIE, b"\x01\x02\x03")
+        qctx.response.use_edns(0, options=[cookie])
+        yield DnsResponseSend(qctx.response)
+
+
 def main() -> None:
     server = AsyncDnsServer()
     server.install_response_handlers(
+        BadOptionHandler(),
         CloseHandler(),
         SilentHandler(),
         SilentThenServfailHandler(),

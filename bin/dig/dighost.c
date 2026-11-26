@@ -4249,7 +4249,10 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 				"Warning: Message parser reports malformed "
 				"message packet.");
 	} else if (result != ISC_R_SUCCESS) {
-		if (!yaml && !json) {
+		if (json) {
+			dighost_error(l, "Got bad packet: %s",
+				      isc_result_totext(result));
+		} else if (!yaml) {
 			printf(";; Got bad packet: %s\n",
 			       isc_result_totext(result));
 			hex_dump(&b);
