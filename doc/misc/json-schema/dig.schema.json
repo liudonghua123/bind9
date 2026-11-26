@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "dig.schema.json",
   "title": "dig +json output line",
-  "description": "One line of dig +json (JSON Lines): a MESSAGE line per response dig prints, or an ERROR line when a lookup ends without a response. Every line is one level deep. mdig uses mdig.schema.json, which narrows this one.",
+  "description": "One line of dig +json (JSON Lines): a MESSAGE line per response dig prints, or an ERROR line when a lookup ends without a response or a TSIG key cannot be set up. Every line is one level deep. mdig uses mdig.schema.json, which narrows this one.",
   "oneOf": [
     { "$ref": "#/$defs/messageLine" },
     { "$ref": "#/$defs/errorLine" }
@@ -35,7 +35,7 @@
     },
     "errorLine": {
       "title": "ERROR line",
-      "description": "The lookup ended without a response to print: a dighost_error() text (no servers could be reached, a failed transfer, ...). Never carries a message object or the socket members; events that ended the lookup are attached here.",
+      "description": "The lookup ended without a response to print: a dighost_error() text (no servers could be reached, a failed transfer, ...). The one error line that ends no lookup reports a TSIG key that could not be set up; dig goes on without the key. Never carries a message object or the socket members; events that ended the lookup are attached here.",
       "type": "object",
       "properties": {
         "type": { "const": "ERROR" },

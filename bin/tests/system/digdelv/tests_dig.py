@@ -752,14 +752,19 @@ def test_json_timestamp_precision(dig, ns3):
 
 
 @isctest.mark.with_json_c
-def test_json_bad_key_not_on_stdout(dig, ns3):
+def test_json_bad_key_error_line(dig, ns3):
     """
-    Check that the complaint about an unusable -y key goes to stderr in
-    JSON mode, leaving only JSON lines on stdout.
+    Check that an unusable -y key is reported as an ERROR line in JSON
+    mode, ahead of the response to the query dig then sends without it.
     """
     result = dig(f"+json -y hmac-sha256:key:not!base64 @{ns3.ip} a.example")
-    assert len(isctest.jsonout.check("dig", result.out)) == 1
-    assert "Couldn't create key" in result.err
+    error, message = isctest.jsonout.check("dig", result.out)
+    assert error == {
+        "type": "ERROR",
+        "error": {"text": "Couldn't create key key: bad base64 encoding"},
+    }
+    assert message["type"] == "MESSAGE"
+    assert "Couldn't create key" not in result.err
 
 
 @isctest.mark.with_json_c
