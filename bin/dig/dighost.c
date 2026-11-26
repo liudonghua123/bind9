@@ -1566,8 +1566,15 @@ _destroy_lookup(dig_lookup_t *lookup) {
 		dns_message_detach(&lookup->sendmsg);
 	}
 #ifdef HAVE_JSON_C
+	/*
+	 * Events still pending belong to a lookup that was given up, or
+	 * whose response was not shown, after the last line it wrote.
+	 * Whatever path led here, they are not dropped.
+	 */
 	if (lookup->json_events != NULL) {
-		json_object_put(lookup->json_events);
+		dighost_error(lookup, "lookup ended without a response to "
+				      "print");
+		INSIST(lookup->json_events == NULL);
 	}
 #endif /* ifdef HAVE_JSON_C */
 	if (lookup->querysig != NULL) {

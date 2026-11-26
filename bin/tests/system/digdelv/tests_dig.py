@@ -672,6 +672,22 @@ def test_json_bad_packet_error_line(dig, ans7):
 
 
 @isctest.mark.with_json_c
+def test_json_events_of_abandoned_lookup(dig, ans7):
+    """
+    Check that the events of a lookup dig gives up without printing a
+    response or an error of its own, here on a TCP response with the
+    wrong ID, are written on an ERROR line instead of being dropped.
+    """
+    result = dig(f"+json +tcp @{ans7.ip} bad-id.example")
+    (line,) = isctest.jsonout.check("dig", result.out)
+    assert line["type"] == "ERROR"
+    assert line["error"] == {"text": "lookup ended without a response to print"}
+    (event,) = line["events"]
+    assert event["type"] == "ID_MISMATCH"
+    assert re.fullmatch(r"ERROR: ID mismatch: expected ID \d+, got \d+", event["text"])
+
+
+@isctest.mark.with_json_c
 def test_json_events_on_error_line(dig, ans6):
     """
     Check that the warnings of a lookup that ends without a response

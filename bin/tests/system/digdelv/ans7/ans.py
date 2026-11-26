@@ -28,6 +28,20 @@ class SilentHandler(IgnoreAllQueries):
     matcher = Domain("silent.example")
 
 
+class BadIdHandler(ResponseHandler):
+    """
+    Handler that responds with a message ID other than the query's.
+    """
+
+    matcher = Domain("bad-id.example")
+
+    async def get_responses(
+        self, qctx: QueryContext
+    ) -> AsyncGenerator[DnsResponseSend, None]:
+        qctx.response.id = qctx.query.id ^ 0xFFFF
+        yield DnsResponseSend(qctx.response)
+
+
 class CloseHandler(ResponseHandler):
     """
     Handler that doesn't respond and closes TCP connection.
@@ -78,6 +92,7 @@ class BadOptionHandler(ResponseHandler):
 def main() -> None:
     server = AsyncDnsServer()
     server.install_response_handlers(
+        BadIdHandler(),
         BadOptionHandler(),
         CloseHandler(),
         SilentHandler(),
