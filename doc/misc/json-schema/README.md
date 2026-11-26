@@ -15,9 +15,8 @@ examples below against the schemas.
 | `dnstap-read.schema.json` | one frame line (fourteen types) or `ERROR` |
 
 `examples/<tool>-*.jsonl` are valid outputs, one object per line as
-the tools write them; `examples/dig-invalid.jsonl` is twenty
-deliberately broken dig lines, every one of which the dig schema must
-reject.
+the tools write them; `examples/dig-invalid.jsonl` holds deliberately
+broken dig lines, every one of which the dig schema must reject.
 
 To check output by hand, from `bin/tests/system`:
 
