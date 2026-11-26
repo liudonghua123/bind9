@@ -419,7 +419,8 @@ assign values to options like the timeout interval. They have the form
 .. option:: +json, +nojson
 
    This option prints the result as a single JSON object on one line.
-   It requires :program:`delv` to be built with json-c.
+   It requires :program:`delv` to be built with json-c. It cannot be
+   used together with :option:`+yaml`.
 
 .. option:: +yaml, +noyaml
 
