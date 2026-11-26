@@ -814,13 +814,11 @@ def test_json_error_line(dig, ns3):
     [
         param("+json +short", id="short-after"),
         param("+short +json", id="short-before"),
-        param("+yaml +json", id="yaml-before"),
     ],
 )
-def test_json_overrides_other_formats(dig, ns3, options):
+def test_json_overrides_short(dig, ns3, options):
     """
-    Check that +json wins over +short wherever it is, and over a +yaml
-    that precedes it.
+    Check that +json wins over +short wherever it is.
     """
     result = dig(f"{options} @{ns3.ip} a.example")
     lines = isctest.jsonout.check("dig", result.out)
@@ -829,13 +827,19 @@ def test_json_overrides_other_formats(dig, ns3, options):
 
 
 @isctest.mark.with_json_c
-def test_json_overridden_by_later_yaml(dig, ns3):
+@pytest.mark.parametrize("options", ["+json +yaml", "+yaml +json"])
+def test_json_and_yaml_rejected(dig, ns3, options):
     """
-    Check that the last of +json and +yaml selects the format.
+    Check that dig refuses +json together with +yaml, in either order,
+    and that turning one of them off again makes the other usable.
     """
-    result = dig(f"+json +yaml @{ns3.ip} a.example")
-    message = parse_yaml(result.out)[0]["message"]
-    assert message["response_message_data"]["status"] == "NOERROR"
+    result = dig(f"{options} @{ns3.ip} a.example", raise_on_exception=False)
+    assert result.rc != 0
+    assert result.out == ""
+    assert "only one of +json and +yaml allowed" in result.err
+
+    result = dig(f"+yaml +noyaml +json @{ns3.ip} a.example")
+    assert len(isctest.jsonout.check("dig", result.out)) == 1
 
 
 @isctest.mark.with_json_c

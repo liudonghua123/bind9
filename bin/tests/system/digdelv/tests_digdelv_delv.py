@@ -508,15 +508,19 @@ def test_json_ignores_display_options(delv, ns3, options):
 
 
 @isctest.mark.with_json_c
-def test_json_and_yaml_last_wins(delv, ns3):
+@pytest.mark.parametrize("options", ["+json +yaml", "+yaml +json"])
+def test_json_and_yaml_rejected(delv, ns3, options):
     """
-    Check that the last of +json and +yaml selects the format.
+    Check that delv refuses +json together with +yaml, in either order,
+    and that turning one of them off again makes the other usable.
     """
-    result = delv(f"+yaml +json @{ns3.ip} a a.example")
-    assert len(isctest.jsonout.check("delv", result.out)) == 1
+    result = delv(f"{options} @{ns3.ip} a a.example", raise_on_exception=False)
+    assert result.rc != 0
+    assert result.out == ""
+    assert "only one of +json and +yaml allowed" in result.err
 
-    result = delv(f"+json +yaml @{ns3.ip} a a.example")
-    assert parse_yaml(result.out)["type"] == "DELV_RESULT"
+    result = delv(f"+yaml +noyaml +json @{ns3.ip} a a.example")
+    assert len(isctest.jsonout.check("delv", result.out)) == 1
 
 
 @isctest.mark.with_json_c
