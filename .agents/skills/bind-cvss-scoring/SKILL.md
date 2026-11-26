@@ -16,8 +16,14 @@ description: >-
 
 Sources, in order of authority:
 
-- `doc/arm/security.inc.rst`, "Security Assumptions" — what can and
-  cannot be the basis for CVE assignment. Read this first.
+- `doc/arm/security.inc.rst` — what can and cannot be the basis for
+  CVE assignment. Read this first. The rules themselves are in
+  `doc/arm/threat-model.inc.rst`, "Threat Model", which it pulls in
+  with an `include` directive — read that file too.
+- The ISC CVSS scoring guidelines
+  (https://kb.isc.org/docs/isc-cvss-scoring-guidelines), linked from
+  the threat model — the reference for the metric readings in Steps 2
+  and 3.
 - `SECURITY.md` — reporting: a crash with a `REQUIRE`, `INSIST` or
   `ASSERT` failure is a potential security vulnerability; report it
   through a confidential GitLab issue (`Security_issue` template),
@@ -30,7 +36,9 @@ Sources, in order of authority:
 
 BIND 9 assumes access to the following is limited to trusted parties.
 An issue that can only be triggered through one of them is a bug, not a
-vulnerability — no CVE, no security-sensitive handling, no CVSS score:
+vulnerability — no CVE, no security-sensitive handling, no CVSS score.
+The lists below summarize the threat model and are not exhaustive;
+where they differ from it or omit something, the threat model wins:
 
 - **All files on disk** — zone files, configuration files, key files,
   and the temporary files BIND keeps next to them. Needing write access
@@ -51,9 +59,10 @@ Also out of scope by definition:
 
 - Problems only reachable with DNS classes other than IN (CH, HS)
   configured on views or zones.
-- Resolver traffic amplification below **100 packets** for a given
-  scenario — resolvers amplify by design; BIND's own limits are subject
-  to change.
+- Resolver traffic amplification that stays within `max-query-count`
+  outgoing queries per client query — resolvers amplify by design;
+  BIND's own limits are subject to change. Other amplification is
+  judged against the threat model's "Performance Impact" baselines.
 - Unexpected behavior caused by protocol non-conformant servers, when
   the effect is **limited to the domains those servers host**. If the
   effect escapes them (the whole resolver crashes or stalls, other
@@ -61,10 +70,12 @@ Also out of scope by definition:
   to pass the other checks here; once it does, Step 2's "assume a
   misbehaving server exists" rule applies when scoring it.
 - Resource exhaustion of an authoritative server by an *authorized*
-  data source (zone transfer or UPDATE) abusing the intentionally
-  lenient defaults (unlimited zone size, long transfer timeouts) is a
-  deployment-limits matter (`server_resource_limits`,
-  `zone_transfers`), not automatically a CVE.
+  data source (zone transfer or UPDATE) that stays within the
+  configured limits, however lenient the defaults (unlimited zone
+  size, long transfer timeouts) — a deployment-limits matter
+  (`server_resource_limits`, `zone_transfers`). Exceeding a configured
+  limit, crashing the server or affecting other zones is not excluded
+  by this rule.
 
 Note what is NOT on the trusted list: a zone **primary** is an
 untrusted data source to its secondaries (normal, RPZ and catalog zones
@@ -160,7 +171,9 @@ disqualify an otherwise eligible issue; that access is PR:H (Step 3).
 - **R (Required)** — a user or admin must act as part of the attack.
   For `named` that only means an admin having to run a specific `rndc`
   command after the attacker's move. Otherwise it is command-line tools
-  such as `dig`.
+  such as `dig` — but their crashes, assertion failures, hangs and
+  wrong output caused by malicious responses are ordinary bugs, not
+  vulnerabilities (Step 1); only a worse impact gets scored.
 
 ### Scope (S)
 
