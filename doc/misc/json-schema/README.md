@@ -12,7 +12,7 @@ examples below against the schemas.
 | `dig.schema.json` | one dig line: `MESSAGE` or `ERROR` |
 | `mdig.schema.json` | dig's schema minus `queryMessage` |
 | `delv.schema.json` | the single `RESULT` object |
-| `dnstap-read.schema.json` | one frame line (fourteen types) or `ERROR` |
+| `dnstap-read.schema.json` | one frame line or `ERROR` |
 
 `examples/<tool>-*.jsonl` are valid outputs, one object per line as
 the tools write them; `examples/dig-invalid.jsonl` holds deliberately
