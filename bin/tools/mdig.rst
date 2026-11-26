@@ -309,7 +309,8 @@ The local query options are:
 .. option:: +json, +nojson
 
    This toggles printing of the responses as JSON, one object per line.
-   It requires :program:`mdig` to be built with json-c.
+   It requires :program:`mdig` to be built with json-c. It cannot be
+   used together with :option:`+yaml`.
 
 .. option:: +nsid, +nonsid
 

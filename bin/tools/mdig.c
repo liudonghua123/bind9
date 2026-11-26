@@ -1403,10 +1403,10 @@ plus_option(char *option, struct query *query, bool global) {
 	case 'j': /* json */
 		FULLCHECK("json");
 #ifdef HAVE_JSON_C
-		json = state;
-		if (state) {
-			yaml = false;
+		if (state && yaml) {
+			fatal("only one of +json and +yaml allowed");
 		}
+		json = state;
 #else  /* ifdef HAVE_JSON_C */
 		if (state) {
 			fatal("JSON support not enabled");
@@ -1630,9 +1630,11 @@ plus_option(char *option, struct query *query, bool global) {
 		break;
 	case 'y': /* yaml */
 		FULLCHECK("yaml");
+		if (state && json) {
+			fatal("only one of +json and +yaml allowed");
+		}
 		yaml = state;
 		if (state) {
-			json = false;
 			display_rrcomments = 1;
 		}
 		break;

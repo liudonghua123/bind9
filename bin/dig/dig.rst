@@ -471,7 +471,7 @@ abbreviation is unambiguous; for example, :option:`+cd` is equivalent to
 
    When enabled, this option prints the responses (and, if :option:`+qr` is in use, also the
    outgoing queries) as JSON, one object per line. It requires :program:`dig`
-   to be built with json-c.
+   to be built with json-c. It cannot be used together with :option:`+yaml`.
 
 .. option:: +keepalive, +nokeepalive
 
