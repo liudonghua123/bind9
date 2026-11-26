@@ -1,15 +1,15 @@
 ---
 name: bind-cvss-scoring
 description: >-
-        Deciding whether a BIND 9 issue is CVE-eligible under the ARM's
-        security assumptions and scoring it with CVSS 3.1 the way ISC does —
-        base metrics only, severity not risk, assume detailed configuration
-        knowledge and vulnerable configurations, with the DNS-specific
-        reading of every base metric. Use whenever asked to produce, check,
-        or argue a CVSS vector or score for a BIND 9 issue, to rate an issue
-        Low/Medium/High/Critical, to say whether something is a security
-        vulnerability at all, or when a confidential security issue or CVE
-        needs a severity.
+  Deciding whether a BIND 9 issue is CVE-eligible under the ARM's
+  security assumptions and scoring it with CVSS 3.1 the way ISC does —
+  base metrics only, severity not risk, assume detailed configuration
+  knowledge and vulnerable configurations, with the DNS-specific
+  reading of every base metric. Use whenever asked to produce, check,
+  or argue a CVSS vector or score for a BIND 9 issue, to rate an issue
+  Low/Medium/High/Critical, to say whether something is a security
+  vulnerability at all, or when a confidential security issue or CVE
+  needs a severity.
 ---
 
 # Scoring BIND 9 vulnerabilities — ISC CVSS 3.1 guidelines
@@ -131,17 +131,17 @@ disqualify an otherwise eligible issue; that access is PR:H (Step 3).
   configured key (TSIG — a shared secret, so this is AC:H as well).
   What counts as XFR *privilege*:
   - bare IP-based `allow-transfer` on the public internet is not a
-        security boundary by itself (unauthenticated, not
-        cryptographically protected, and not something anyone should
-        deploy) — it is "allow-query and friends", so PR:N;
+    security boundary by itself (unauthenticated, not
+    cryptographically protected, and not something anyone should
+    deploy) — it is "allow-query and friends", so PR:N;
   - XFR gated by credentials (SIG(0), GSSAPI, mutually authenticated
-        DoT/DoH/DoQ) or confined to a genuinely protected network or
-        channel (IPsec/VPN, internal network) is normally AC:L/PR:L — a
-        client certificate or private key is a credential, not a shared
-        secret;
+    DoT/DoH/DoQ) or confined to a genuinely protected network or
+    channel (IPsec/VPN, internal network) is normally AC:L/PR:L — a
+    client certificate or private key is a credential, not a shared
+    secret;
   - XFR requiring a shared secret, such as TSIG, is AC:H/PR:L; do not
-        assign AC:H merely because a credential or private key is
-        required.
+    assign AC:H merely because a credential or private key is
+    required.
   Encryption alone (DoT/DoH/DoQ without client authentication) does
   not establish XFR privilege.
 - **H (High)** — administrative privileges on the target system, or
@@ -210,7 +210,7 @@ Computed with the CVSS 3.1 formula; use them as anchors, not as a
 lookup table.
 
 | Pattern | Vector | Score |
-|---|---|---|
+| --- | --- | --- |
 | Repeatably triggerable crash/assertion via crafted query or response, no privileges | `AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H` | 7.5 High |
 | Same, but needs a race, on-path position, or a guessed query ID | `AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H` | 5.9 Medium |
 | Same, but needs XFR privilege for a zone | `AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H` | 6.5 Medium |
