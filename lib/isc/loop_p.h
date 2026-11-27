@@ -96,6 +96,7 @@ typedef struct isc_loopmgr {
 
 	/* signal handling */
 	atomic_bool blocking;
+	bool signals_owned;
 
 	/* pause/resume */
 	isc_barrier_t pausing;

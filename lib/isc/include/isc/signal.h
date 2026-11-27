@@ -37,3 +37,6 @@ isc_signal_stop(void);
 /*%<
  * Stop the signal thread and join it before returning.
  */
+
+bool
+isc_signal_active(void);

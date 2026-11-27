@@ -108,3 +108,8 @@ isc_signal_stop(void) {
 	signals.count = 0;
 	isc_mem_detach(&signals.mctx);
 }
+
+bool
+isc_signal_active(void) {
+	return signals.mctx != NULL;
+}

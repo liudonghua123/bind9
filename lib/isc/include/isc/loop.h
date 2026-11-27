@@ -85,6 +85,8 @@ isc_loopmgr_run(const isc_signal_callback_t *callbacks, size_t count);
  * the table is indexed by signal number; entries with a NULL callback are
  * skipped. The table must remain valid until this function returns. Signal
  * callbacks run on the signal thread and must not block or use RCU.
+ * If a signal thread is already active, pass NULL and zero; its owner must
+ * stop it before destroying the loop manager.
  */
 
 void

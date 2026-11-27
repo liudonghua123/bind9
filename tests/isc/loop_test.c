@@ -199,6 +199,27 @@ ISC_RUN_TEST_IMPL(isc_loopmgr_signal_thread) {
 	assert_int_equal(atomic_load(&scheduled), 2);
 }
 
+static void
+stop_loopmgr(void *arg ISC_ATTR_UNUSED) {
+	isc_loopmgr_stop();
+}
+
+ISC_RUN_TEST_IMPL(external_signals) {
+	const isc_signal_callback_t callbacks[] = {
+		[SIGTERM] = { .cb = request_shutdown },
+	};
+
+	isc_signal_start(isc_g_mctx, callbacks, ARRAY_SIZE(callbacks));
+	isc_loop_setup(isc_loop_main(), stop_loopmgr, NULL);
+	isc_loopmgr_run(NULL, 0);
+
+	/* Normal loop completion must neither cancel work nor stop signals. */
+	assert_false(isc_loopmgr_shuttingdown());
+	assert_true(isc_signal_active());
+	send_signal(SIGTERM);
+	isc_signal_stop();
+}
+
 ISC_TEST_LIST_START
 ISC_TEST_ENTRY(signal_without_loopmgr)
 ISC_TEST_ENTRY_CUSTOM(isc_loopmgr, setup_loopmgr, teardown_loopmgr)
@@ -208,6 +229,7 @@ ISC_TEST_ENTRY_CUSTOM(isc_loopmgr_sigint, setup_loopmgr, teardown_loopmgr)
 ISC_TEST_ENTRY_CUSTOM(isc_loopmgr_sigterm, setup_loopmgr, teardown_loopmgr)
 ISC_TEST_ENTRY_CUSTOM(isc_loopmgr_signal_thread, setup_loopmgr,
 		      teardown_loopmgr)
+ISC_TEST_ENTRY_CUSTOM(external_signals, setup_loopmgr, teardown_loopmgr)
 ISC_TEST_LIST_END
 
 ISC_TEST_MAIN

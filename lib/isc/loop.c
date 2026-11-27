@@ -201,7 +201,9 @@ shutdown_cb(uv_async_t *handle) {
 	/* Mark this loop as shutting down */
 	loop->shuttingdown = true;
 
-	if (DEFAULT_LOOP(loopmgr) == CURRENT_LOOP(loopmgr)) {
+	if (DEFAULT_LOOP(loopmgr) == CURRENT_LOOP(loopmgr) &&
+	    loopmgr->signals_owned)
+	{
 		/* Join before teardown can release signal callback state. */
 		isc_signal_stop();
 	}
@@ -472,12 +474,17 @@ isc_loopmgr_run(const isc_signal_callback_t *callbacks, size_t count) {
 	ignore_signal(SIGPIPE, SIG_IGN);
 
 	isc__thread_initialize();
-	if (callbacks == NULL) {
-		REQUIRE(count == 0);
-		callbacks = defaults;
-		count = ARRAY_SIZE(defaults);
+	isc__loopmgr->signals_owned = !isc_signal_active();
+	if (isc__loopmgr->signals_owned) {
+		if (callbacks == NULL) {
+			REQUIRE(count == 0);
+			callbacks = defaults;
+			count = ARRAY_SIZE(defaults);
+		}
+		isc_signal_start(isc__loopmgr->mctx, callbacks, count);
+	} else {
+		REQUIRE(callbacks == NULL && count == 0);
 	}
-	isc_signal_start(isc__loopmgr->mctx, callbacks, count);
 
 	/*
 	 * The thread 0 is this one.

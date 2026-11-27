@@ -197,4 +197,5 @@ void
 isc__thread_shutdown(void) {
 	set_thread_call_rcu_data(NULL);
 	call_rcu_data_free(isc__thread_call_rcu_data);
+	isc__thread_call_rcu_data = NULL;
 }
