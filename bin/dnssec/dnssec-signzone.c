@@ -28,6 +28,7 @@
 /*! \file */
 
 #include <inttypes.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <time.h>
@@ -59,6 +60,7 @@
 #include <isc/rwlock.h>
 #include <isc/safe.h>
 #include <isc/serial.h>
+#include <isc/signal.h>
 #include <isc/stdio.h>
 #include <isc/string.h>
 #include <isc/tid.h>
@@ -203,6 +205,27 @@ savezonecut(dns_fixedname_t *fzonecut, dns_name_t *name) {
 }
 
 static void
+interrupt_signing(void *arg ISC_ATTR_UNUSED, int signum ISC_ATTR_UNUSED) {
+	isc_loopmgr_shutdown();
+}
+
+/* Called only by main, outside the signing loops. */
+static void
+check_canceled(bool loops_ran) {
+	if (!isc_loopmgr_shuttingdown()) {
+		return;
+	}
+
+	if (isc_signal_active()) {
+		isc_signal_stop();
+	}
+	if (loops_ran) {
+		isc_managers_destroy();
+	}
+	fatal("process aborted by user");
+}
+
+static void
 dumpnode(dns_name_t *name, dns_dbnode_t *node) {
 	dns_rdatasetiter_t *iter = NULL;
 	isc_buffer_t *buffer = NULL;
@@ -210,7 +233,7 @@ dumpnode(dns_name_t *name, dns_dbnode_t *node) {
 	isc_result_t result;
 	unsigned int bufsize = 4096;
 
-	if (!output_dnssec_only) {
+	if (!output_dnssec_only || isc_loopmgr_shuttingdown()) {
 		return;
 	}
 
@@ -220,6 +243,9 @@ dumpnode(dns_name_t *name, dns_dbnode_t *node) {
 	isc_buffer_allocate(isc_g_mctx, &buffer, bufsize);
 
 	DNS_RDATASETITER_FOREACH(iter) {
+		if (isc_loopmgr_shuttingdown()) {
+			break;
+		}
 		dns_rdataset_t rds = DNS_RDATASET_INIT;
 		dns_rdatasetiter_current(iter, &rds);
 
@@ -259,7 +285,7 @@ dumpnode(dns_name_t *name, dns_dbnode_t *node) {
 
 static void
 lock_and_dumpnode(dns_name_t *name, dns_dbnode_t *node) {
-	if (!output_dnssec_only) {
+	if (!output_dnssec_only || isc_loopmgr_shuttingdown()) {
 		return;
 	}
 
@@ -1612,7 +1638,7 @@ assignwork(void *arg) {
 
 	UNUSED(arg);
 
-	if (atomic_load(&shuttingdown)) {
+	if (atomic_load(&shuttingdown) || isc_loopmgr_shuttingdown()) {
 		return;
 	}
 
@@ -1630,6 +1656,10 @@ assignwork(void *arg) {
 	node = NULL;
 	found = false;
 	while (!found) {
+		if (isc_loopmgr_shuttingdown()) {
+			UNLOCK(&namelock);
+			return;
+		}
 		result = dns_dbiterator_current(gdbiter, &node, name);
 		check_dns_dbiterator_current(result);
 		/*
@@ -1863,6 +1893,7 @@ nsecify(void) {
 	result = dns_db_createiterator(gdb, DNS_DB_NSEC3ONLY, &dbiter);
 	check_result(result, "dns_db_createiterator()");
 	DNS_DBITERATOR_FOREACH(dbiter) {
+		check_canceled(false);
 		dns_rdataset_t rdataset = DNS_RDATASET_INIT;
 		result = dns_dbiterator_current(dbiter, &node, name);
 		check_dns_dbiterator_current(result);
@@ -1893,6 +1924,7 @@ nsecify(void) {
 	while (!done) {
 		deltype_t deltype;
 
+		check_canceled(false);
 		result = dns_dbiterator_current(dbiter, &node, name);
 		check_dns_dbiterator_current(result);
 		/*
@@ -1930,6 +1962,7 @@ nsecify(void) {
 		result = dns_dbiterator_next(dbiter);
 		nextnode = NULL;
 		while (result == ISC_R_SUCCESS) {
+			check_canceled(false);
 			bool active = false;
 			result = dns_dbiterator_current(dbiter, &nextnode,
 							nextname);
@@ -2256,6 +2289,7 @@ cleanup_zone(void) {
 	check_result(result, "dns_db_createiterator()");
 
 	DNS_DBITERATOR_FOREACH(dbiter) {
+		check_canceled(false);
 		dns_rdataset_t rdataset = DNS_RDATASET_INIT;
 		result = dns_dbiterator_current(dbiter, &node, name);
 		check_dns_dbiterator_current(result);
@@ -2315,6 +2349,7 @@ nsec3ify(unsigned int hashalg, dns_iterations_t iterations,
 	check_result(result, "dns_dbiterator_first()");
 
 	while (!done) {
+		check_canceled(false);
 		result = dns_dbiterator_current(dbiter, &node, name);
 		check_dns_dbiterator_current(result);
 		/*
@@ -2345,6 +2380,8 @@ nsec3ify(unsigned int hashalg, dns_iterations_t iterations,
 		nextnode = NULL;
 		while (result == ISC_R_SUCCESS) {
 			deltype_t deltype;
+
+			check_canceled(false);
 			result = dns_dbiterator_current(dbiter, &nextnode,
 							nextname);
 			check_dns_dbiterator_current(result);
@@ -2447,6 +2484,7 @@ nsec3ify(unsigned int hashalg, dns_iterations_t iterations,
 	check_result(result, "dns_db_createiterator()");
 
 	DNS_DBITERATOR_FOREACH(dbiter) {
+		check_canceled(false);
 		result = dns_dbiterator_current(dbiter, &node, name);
 		check_dns_dbiterator_current(result);
 		nsec3clean(name, node, hashalg, iterations, salt, salt_len,
@@ -2465,6 +2503,7 @@ nsec3ify(unsigned int hashalg, dns_iterations_t iterations,
 	check_result(result, "dns_dbiterator_first()");
 
 	while (!done) {
+		check_canceled(false);
 		result = dns_dbiterator_current(dbiter, &node, name);
 		check_dns_dbiterator_current(result);
 		/*
@@ -2489,6 +2528,8 @@ nsec3ify(unsigned int hashalg, dns_iterations_t iterations,
 		nextnode = NULL;
 		while (result == ISC_R_SUCCESS) {
 			deltype_t deltype;
+
+			check_canceled(false);
 			result = dns_dbiterator_current(dbiter, &nextnode,
 							nextname);
 			check_dns_dbiterator_current(result);
@@ -2581,6 +2622,7 @@ loadzone(char *file, const char *origin, dns_rdataclass_t rdclass,
 	check_result(result, "dns_db_create()");
 
 	result = dns_db_load(*db, file, inputformat, 0);
+	check_canceled(false);
 	if (result != ISC_R_SUCCESS && result != DNS_R_SEENINCLUDE) {
 		fatal("failed loading zone from '%s': %s", file,
 		      isc_result_totext(result));
@@ -3331,6 +3373,7 @@ main(int argc, char *argv[]) {
 	isc_time_t sign_start, sign_finish;
 	isc_result_t result, vresult;
 	bool free_output = false;
+	bool loops_ran = false;
 	int tempfilelen = 0;
 	dns_rdataclass_t rdclass;
 	hashlist_t hashlist;
@@ -3801,6 +3844,12 @@ main(int argc, char *argv[]) {
 					0, 0, 0, 8, 0xffffffff, isc_g_mctx);
 	check_result(result, "dns_master_stylecreate");
 
+	const isc_signal_callback_t callbacks[] = {
+		[SIGINT] = { .cb = interrupt_signing },
+		[SIGTERM] = { .cb = interrupt_signing },
+	};
+	isc_signal_start(isc_g_mctx, callbacks, ARRAY_SIZE(callbacks));
+
 	gdb = NULL;
 	timer_start = isc_time_now();
 	loadzone(file, origin, rdclass, &gdb);
@@ -3939,6 +3988,8 @@ main(int argc, char *argv[]) {
 		break;
 	}
 
+	check_canceled(false);
+
 	/* Remove duplicates and cap TTLs at maxttl */
 	cleanup_zone();
 
@@ -3957,6 +4008,8 @@ main(int argc, char *argv[]) {
 			writeset("keyset-", dns_rdatatype_dnskey);
 		}
 	}
+
+	check_canceled(false);
 
 	if (output_stdout) {
 		outfp = stdout;
@@ -3988,6 +4041,7 @@ main(int argc, char *argv[]) {
 	presign();
 	sign_start = isc_time_now();
 	signapex();
+	check_canceled(false);
 	if (!atomic_load(&finished)) {
 		/*
 		 * There is more work to do.  Spread it out over multiple
@@ -3996,6 +4050,8 @@ main(int argc, char *argv[]) {
 		isc_loopmgr_setup(assignwork, NULL);
 		isc_loopmgr_teardown(abortwork, NULL);
 		isc_loopmgr_run(NULL, 0);
+		loops_ran = true;
+		check_canceled(loops_ran);
 
 		if (!atomic_load(&finished)) {
 			fatal("process aborted by user");
@@ -4017,6 +4073,8 @@ main(int argc, char *argv[]) {
 		}
 	}
 
+	check_canceled(loops_ran);
+
 	if (!output_dnssec_only) {
 		dns_masterrawheader_t header;
 		dns_master_initrawheader(&header);
@@ -4029,14 +4087,19 @@ main(int argc, char *argv[]) {
 		result = dns_master_dumptostream(isc_g_mctx, gdb, gversion,
 						 masterstyle, outputformat,
 						 &header, outfp);
+		check_canceled(loops_ran);
 		check_result(result, "dns_master_dumptostream");
 	}
 
 	if (!output_stdout) {
 		result = isc_stdio_close(outfp);
 		check_result(result, "isc_stdio_close");
-		removefile = false;
+	}
 
+	isc_signal_stop();
+	check_canceled(loops_ran);
+
+	if (!output_stdout) {
 		if (vresult == ISC_R_SUCCESS) {
 			result = isc_file_rename(tempfile, output);
 			if (result != ISC_R_SUCCESS) {
@@ -4047,6 +4110,7 @@ main(int argc, char *argv[]) {
 		} else {
 			isc_file_remove(tempfile);
 		}
+		removefile = false;
 	}
 
 	dns_db_closeversion(gdb, &gversion, false);

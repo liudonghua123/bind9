@@ -24,6 +24,7 @@
 #include <isc/heap.h>
 #include <isc/iterated_hash.h>
 #include <isc/log.h>
+#include <isc/loop.h>
 #include <isc/mem.h>
 #include <isc/region.h>
 #include <isc/result.h>
@@ -1706,6 +1707,10 @@ verify_nodes(vctx_t *vctx, isc_result_t *vresult) {
 	}
 
 	while (!done) {
+		if (isc_loopmgr_shuttingdown()) {
+			result = ISC_R_CANCELED;
+			goto done;
+		}
 		bool isdelegation = false;
 
 		result = dns_dbiterator_current(dbiter, &node, name);
@@ -1834,6 +1839,10 @@ verify_nodes(vctx_t *vctx, isc_result_t *vresult) {
 	}
 
 	DNS_DBITERATOR_FOREACH(dbiter) {
+		if (isc_loopmgr_shuttingdown()) {
+			result = ISC_R_CANCELED;
+			goto done;
+		}
 		result = dns_dbiterator_current(dbiter, &node, name);
 		if (result != ISC_R_SUCCESS && result != DNS_R_NEWORIGIN) {
 			zoneverify_log_error(vctx,
