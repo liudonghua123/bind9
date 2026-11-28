@@ -1305,9 +1305,9 @@ isc_tlsctx_client_session_cache_keep(isc_tlsctx_client_session_cache_t *cache,
 	 * does not do that, and it aborts if SSL_set_session() is called
 	 * after the handshake has begun, so the call must be skipped there.
 	 */
-#if __has_include(<openssl/is_awslc.h>)
+#if !__has_include(<openssl/is_awslc.h>)
 	SSL_set_session(tls, NULL);
-#endif /* __has_include(<openssl/is_awslc.h>) */
+#endif /* !__has_include(<openssl/is_awslc.h>) */
 
 	isc_mutex_lock(&cache->lock);
 
