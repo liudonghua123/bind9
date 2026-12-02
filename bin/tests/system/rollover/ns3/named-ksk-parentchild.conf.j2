@@ -1,0 +1,38 @@
+{% set zones = ["autosign", "manual"] %}
+
+include "policy/ksk.conf";
+include "named.common.conf";
+include "named.tlds.conf";
+
+{% for tld in zones %}
+zone "step1.a.b.c.d.e.f.g.@tld@" {
+	type primary;
+	file "step1.a.b.c.d.e.f.g.@tld@.db";
+	dnssec-policy "ksk-doubleksk-@tld@";
+};
+zone "step2.a.b.c.d.e.f.g.@tld@" {
+	type primary;
+	file "step2.a.b.c.d.e.f.g.@tld@.db";
+	dnssec-policy "ksk-doubleksk-@tld@";
+};
+zone "step3.a.b.c.d.e.f.g.@tld@" {
+	type primary;
+	file "step3.a.b.c.d.e.f.g.@tld@.db";
+	dnssec-policy "ksk-doubleksk-@tld@";
+};
+zone "step4.a.b.c.d.e.f.g.@tld@" {
+	type primary;
+	file "step4.a.b.c.d.e.f.g.@tld@.db";
+	dnssec-policy "ksk-doubleksk-@tld@";
+};
+zone "step5.a.b.c.d.e.f.g.@tld@" {
+	type primary;
+	file "step5.a.b.c.d.e.f.g.@tld@.db";
+	dnssec-policy "ksk-doubleksk-@tld@";
+};
+zone "step6.a.b.c.d.e.f.g.@tld@" {
+	type primary;
+	file "step6.a.b.c.d.e.f.g.@tld@.db";
+	dnssec-policy "ksk-doubleksk-@tld@";
+};
+{% endfor %}
