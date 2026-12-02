@@ -17888,24 +17888,44 @@ checkds_send(dns_zone_t *zone) {
  */
 static isc_result_t
 nsfetch_start(dns_zonefetch_t *fetch) {
+	isc_result_t result;
 	dns_nsfetch_t *nsfetch;
+	dns_zone_t *zone = fetch->zone;
+	dns_zone_t *pzone = NULL;
 
 	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_NS);
 
 	nsfetch = &fetch->fetchdata.nsfetch;
-
-	fetch->qtype = dns_rdatatype_ns;
-	fetch->qname = &nsfetch->pname;
 
 	/* Derive parent domain, unless we're at the root. */
 	if (dns_name_belowroot(&nsfetch->pname)) {
 		dns_name_split(&nsfetch->pname,
 			       dns_name_countlabels(&nsfetch->pname) - 1U, NULL,
 			       &nsfetch->pname);
-		return ISC_R_SUCCESS;
 	} else {
 		return ISC_R_NOTFOUND;
 	}
+
+	/* Look for authoritative zone. */
+	result = dns_view_findzone(zone->view, &nsfetch->pname, 0, &pzone);
+	if (result == ISC_R_SUCCESS || result == DNS_R_PARTIALMATCH) {
+		dns_name_clone(&pzone->origin, &nsfetch->pname);
+
+		fetch->domain = dns_fixedname_initname(&fetch->dname);
+		if (dns_view_bestzonecut(zone->view, dns_zone_getorigin(pzone),
+					 fetch->domain, NULL, 0, 0, true, false,
+					 &fetch->delegset) != ISC_R_SUCCESS)
+		{
+			fetch->domain = NULL;
+			fetch->delegset = NULL;
+		}
+		dns_zone_detach(&pzone);
+	}
+
+	fetch->qtype = dns_rdatatype_ns;
+	fetch->qname = &nsfetch->pname;
+
+	return ISC_R_SUCCESS;
 }
 
 /*
@@ -18140,6 +18160,7 @@ static isc_result_t
 dsyncfetch_start(dns_zonefetch_t *fetch) {
 	dns_dsyncfetch_t *dsyncfetch;
 	dns_zone_t *zone = fetch->zone;
+	dns_zone_t *pzone = NULL;
 	dns_name_t *dsyncname = NULL, prefix = DNS_NAME_INITEMPTY;
 	unsigned int nlabels;
 	isc_result_t result;
@@ -18178,6 +18199,20 @@ dsyncfetch_start(dns_zonefetch_t *fetch) {
 			   "(parent part): %s",
 			   isc_result_totext(result));
 		return result;
+	}
+
+	/* Look for authoritative zone. */
+	result = dns_view_findzone(zone->view, &dsyncfetch->pname, 0, &pzone);
+	if (result == ISC_R_SUCCESS || result == DNS_R_PARTIALMATCH) {
+		fetch->domain = dns_fixedname_initname(&fetch->dname);
+		if (dns_view_bestzonecut(zone->view, dns_zone_getorigin(pzone),
+					 fetch->domain, NULL, 0, 0, true, false,
+					 &fetch->delegset) != ISC_R_SUCCESS)
+		{
+			fetch->domain = NULL;
+			fetch->delegset = NULL;
+		}
+		dns_zone_detach(&pzone);
 	}
 
 	fetch->qname = dsyncname;

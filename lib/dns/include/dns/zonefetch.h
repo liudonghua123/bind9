@@ -82,6 +82,7 @@ struct dns_zonefetch {
 	isc_mem_t      *mctx;
 	dns_zone_t     *zone;
 	dns_fixedname_t name;
+	dns_fixedname_t dname;
 
 	/* Status */
 	bool canceled;
@@ -89,6 +90,8 @@ struct dns_zonefetch {
 	/* Query */
 	dns_name_t     *qname;
 	dns_rdatatype_t qtype;
+	dns_name_t     *domain;
+	dns_delegset_t *delegset;
 	unsigned int	options;
 
 	/* Response */

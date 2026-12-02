@@ -59,9 +59,10 @@ dns_zonefetch_run(void *arg) {
 	fetch->canceled = false;
 	CHECK(dns_view_getresolver(view, &resolver));
 	result = dns_resolver_createfetch(
-		resolver, fetch->qname, fetch->qtype, NULL, NULL, NULL, NULL, 0,
-		fetch->options, 0, NULL, NULL, NULL, loop, dns_zonefetch_done,
-		fetch, NULL, &fetch->rrset, &fetch->sigset, &fetch->fetch);
+		resolver, fetch->qname, fetch->qtype, fetch->domain,
+		fetch->delegset, NULL, NULL, 0, fetch->options, 0, NULL, NULL,
+		NULL, loop, dns_zonefetch_done, fetch, NULL, &fetch->rrset,
+		&fetch->sigset, &fetch->fetch);
 	dns_resolver_detach(&resolver);
 	if (result == ISC_R_SUCCESS) {
 		return;
@@ -138,6 +139,9 @@ dns_zonefetch_done(void *arg) {
 	}
 	if (fetch->fetch != NULL) {
 		dns_resolver_destroyfetch(&fetch->fetch);
+	}
+	if (fetch->delegset != NULL) {
+		dns_delegset_detach(&fetch->delegset);
 	}
 
 	/* Call the done handler if we're not shutting down */
