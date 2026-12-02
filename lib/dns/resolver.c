@@ -10060,12 +10060,6 @@ rctx_referral(respctx_t *rctx) {
 		return ISC_R_SUCCESS;
 	}
 
-	if (name_external(dns_name(rctx->apex_name), dns_rdatatype_ns, rctx)) {
-		log_formerr(fctx, "external referral");
-		rctx->result = DNS_R_FORMERR;
-		return ISC_R_COMPLETE;
-	}
-
 	/*
 	 * If a global forwarder is in use, we don't want to cache its
 	 * referrals. Dual-stack alternates are not treated as forwarders for
