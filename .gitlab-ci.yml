@@ -410,6 +410,17 @@ stages:
   - PYTEST="$(cat build/bin/tests/system/isctest/vars/.build_vars/PYTEST)"
   - test -x "$PYTEST"
 
+.install_system_test_requirements: &install_system_test_requirements
+  - *find_python
+  - ( "$PYTHON" -m pip install --break-system-packages -r bin/tests/system/requirements.txt
+      || "$PYTHON" -m pip install -r bin/tests/system/requirements.txt
+      || "$PYTHON" -m pip install --user -r bin/tests/system/requirements.txt )
+
+.install_system_test_requirements_for_checks: &install_system_test_requirements_for_checks
+  - ( python3 -m pip install --break-system-packages -r bin/tests/system/requirements.txt
+      || python3 -m pip install -r bin/tests/system/requirements.txt
+      || python3 -m pip install --user -r bin/tests/system/requirements.txt )
+
 .parse_tsan: &parse_tsan
     - *find_python
     - find -name 'tsan.*' -exec "$PYTHON" "$CI_PROJECT_DIR"/bind9-qa/ci/parse_tsan.py {} \;
@@ -535,6 +546,7 @@ stages:
   <<: *default_triggering_rules
   stage: system
   before_script:
+    - *install_system_test_requirements
     - *setup_interfaces
   # This script needs to: 1) fail if the system tests fail, 2) fail if
   # the junit.xml file is broken, 3) produce the junit.xml file even if
@@ -793,6 +805,8 @@ doctest:
 pylint:
   <<: *quick_checks_job
   <<: *python_triggering_rules
+  before_script:
+    - *install_system_test_requirements_for_checks
   script:
     - pylint $(git ls-files '*.py')
 
@@ -837,6 +851,8 @@ danger:
 mypy:
   <<: *quick_checks_job
   <<: *python_triggering_rules
+  before_script:
+    - *install_system_test_requirements_for_checks
   script:
     - mypy "bin/tests/system/isctest/"
 
@@ -1509,6 +1525,7 @@ system:gcc:tarball:
   <<: *system_test_job
   before_script:
     - cd bind-*
+    - *install_system_test_requirements
     - *setup_interfaces
   after_script:
     - cd bind-*
