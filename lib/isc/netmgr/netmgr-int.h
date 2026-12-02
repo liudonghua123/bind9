@@ -207,6 +207,11 @@ STATIC_ASSERT(ISC_NETMGR_TCP_RECVBUF_SIZE <= ISC_NETMGR_RECVBUF_SIZE,
 
 typedef struct isc__nm_uvreq isc__nm_uvreq_t;
 
+typedef struct isc__nm_quic_conn isc__nm_quic_conn_t;
+typedef struct isc__nm_quic_stream isc__nm_quic_stream_t;
+
+typedef struct isc__nm_quic_packet isc__nm_quic_packet_t;
+
 /*
  * Single network event loop worker.
  */
@@ -261,7 +266,14 @@ struct isc_nmhandle {
 	 */
 	isc_nmsocket_t *sock;
 
-	isc_nm_http_session_t *httpsession;
+	union {
+		isc_nm_http_session_t *httpsession;
+
+		struct {
+			isc__nm_quic_stream_t *stream;
+			isc__nm_quic_conn_t *conn;
+		} quic;
+	};
 
 	isc_sockaddr_t peer;
 	isc_sockaddr_t local;
@@ -562,6 +574,13 @@ struct isc_nmsocket {
 	isc_nmsocket_h2_t *h2;
 #endif /* HAVE_LIBNGHTTP2 */
 
+#ifdef HAVE_LIBNGTCP2
+	struct {
+		const char *sni;
+		isc_quic_conn_options_t *options;
+	} quic;
+#endif /* HAVE_LIBNGTCP2 */
+
 	struct {
 		isc_dnsstream_assembler_t *input;
 		bool reading;
@@ -728,6 +747,9 @@ struct isc_nmsocket {
 	isc_nm_accept_cb_t accept_cb;
 	void *accept_cbarg;
 
+	isc_nm_accept_cb_t stream_open_cb;
+	void *stream_open_cbarg;
+
 	bool barriers_initialised;
 	bool manual_read_timer;
 #if ISC_NETMGR_TRACE
@@ -738,6 +760,32 @@ struct isc_nmsocket {
 
 	isc_job_t job;
 };
+
+#if ISC_NETMGR_TRACE
+#define isc__nm_quic_conn_ref(ptr) \
+	isc__nm_quic_conn__ref(ptr, __func__, __FILE__, __LINE__)
+#define isc__nm_quic_conn_unref(ptr) \
+	isc__nm_quic_conn__unref(ptr, __func__, __FILE__, __LINE__)
+#define isc__nm_quic_conn_attach(ptr, ptrp) \
+	isc__nm_quic_conn__attach(ptr, ptrp, __func__, __FILE__, __LINE__)
+#define isc__nm_quic_conn_detach(ptrp) \
+	isc__nm_quic_conn__detach(ptrp, __func__, __FILE__, __LINE__)
+
+#define isc__nm_quic_stream_ref(ptr) \
+	isc__nm_quic_stream__ref(ptr, __func__, __FILE__, __LINE__)
+#define isc__nm_quic_stream_unref(ptr) \
+	isc__nm_quic_stream__unref(ptr, __func__, __FILE__, __LINE__)
+#define isc__nm_quic_stream_attach(ptr, ptrp) \
+	isc__nm_quic_stream__attach(ptr, ptrp, __func__, __FILE__, __LINE__)
+#define isc__nm_quic_stream_detach(ptrp) \
+	isc__nm_quic_stream__detach(ptrp, __func__, __FILE__, __LINE__)
+
+ISC_REFCOUNT_TRACE_DECL(isc__nm_quic_conn);
+ISC_REFCOUNT_TRACE_DECL(isc__nm_quic_stream);
+#else  /* ISC_NETMGR_TRACE */
+ISC_REFCOUNT_DECL(isc__nm_quic_conn);
+ISC_REFCOUNT_DECL(isc__nm_quic_stream);
+#endif /* ISC_NETMGR_TRACE */
 
 void
 isc__nm_free_uvbuf(isc_nmsocket_t *sock, const uv_buf_t *buf);
@@ -1311,6 +1359,24 @@ isc__nm_proxyudp_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg);
 void
 isc__nm_proxyudp_send(isc_nmhandle_t *handle, isc_region_t *region,
 		      isc_nm_cb_t cb, void *cbarg);
+
+#ifdef HAVE_LIBNGTCP2
+void
+isc__nmhandle_quic_close(isc_nmhandle_t *handle);
+
+void
+isc__nm_quic_bad_request(isc_nmhandle_t *handle);
+
+void
+isc__nm_quic_close(isc_nmsocket_t *sock);
+
+void
+isc__nm_quic_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
+		  void *cbarg);
+
+void
+isc__nm_quic_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg);
+#endif /* HAVE_LIBNGTCP2 */
 
 void
 isc__nm_incstats(isc_nmsocket_t *sock, isc__nm_statid_t id);

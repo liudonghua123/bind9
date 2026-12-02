@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include <isc/mem.h>
+#include <isc/quic.h>
 #include <isc/refcount.h>
 #include <isc/region.h>
 #include <isc/result.h>
@@ -848,6 +849,38 @@ isc_nm_http_set_endpoints(isc_nmsocket_t	  *listener,
  */
 
 #endif /* HAVE_LIBNGHTTP2 */
+
+#ifdef HAVE_LIBNGTCP2
+
+void
+isc_nm_quicconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
+		   isc_quic_conn_options_t *options, const char *sni,
+		   isc_nm_cb_t connect_cb, void *connect_cbarg,
+		   isc_nm_accept_cb_t stream_open_cb, void *stream_open_cbarg,
+		   isc_nm_recv_cb_t recv_cb, void *recv_cbarg);
+
+isc_result_t
+isc_nm_listenquic(uint32_t workers, isc_sockaddr_t *iface,
+		  isc_quic_conn_options_t *options,
+		  isc_nm_accept_cb_t accept_cb, void *accept_cbarg,
+		  isc_nm_accept_cb_t stream_open_cb, void *stream_open_cbarg,
+		  isc_nm_recv_cb_t recv_cb, void *recv_cbarg,
+		  isc_nm_quiclistener_t **listenerp);
+
+void
+isc_nm_quiclistener_set_tlsctx(isc_nm_quiclistener_t *listener,
+			       isc_tlsctx_t	     *tlsctx);
+
+void
+isc_nm_quiclistener_stop(isc_nm_quiclistener_t *listener);
+
+ISC_REFCOUNT_DECL(isc_nm_quiclistener);
+
+void
+isc_nm_quic_open_bidi_stream(isc_nmhandle_t *handle, isc_nm_cb_t cb,
+			     void *cbarg);
+
+#endif /* HAVE_LIBNGTCP2 */
 
 void
 isc_nm_bad_request(isc_nmhandle_t *handle);
