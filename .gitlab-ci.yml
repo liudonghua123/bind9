@@ -1115,6 +1115,7 @@ cross-version-config-tests:
     - meson compile -C build
     - *find_python
     - *find_pytest
+    - *install_system_test_requirements
     - git clone --branch "${BIND_BASELINE_VERSION}" --depth 1 https://gitlab.isc.org/isc-projects/bind9.git "bind-${BIND_BASELINE_VERSION}"
     - cd "bind-${BIND_BASELINE_VERSION}"
     # The cross-version-config-tests job would fail when a system test is
