@@ -648,6 +648,11 @@ isc___nmsocket_prep_destroy(isc_nmsocket_t *sock FLARG) {
 		case isc_nm_proxyudpsocket:
 			isc__nm_proxyudp_close(sock);
 			return;
+#ifdef HAVE_LIBNGTCP2
+		case isc_nm_quicsocket:
+			isc__nm_quic_close(sock);
+			return;
+#endif /* HAVE_LIBNGTCP2 */
 		default:
 			break;
 		}
@@ -739,6 +744,7 @@ isc___nmsocket_init(isc_nmsocket_t *sock, isc__networker_t *worker,
 	sock->uv_handle.handle.data = sock;
 
 	switch (type) {
+	case isc_nm_quicsocket:
 	case isc_nm_udpsocket:
 		switch (family) {
 		case AF_INET:
@@ -978,6 +984,18 @@ nmhandle_destroy(isc_nmhandle_t *handle) {
 #if HAVE_LIBNGHTTP2
 	if (sock->type == isc_nm_httpsocket && handle->httpsession != NULL) {
 		isc__nm_httpsession_detach(&handle->httpsession);
+	}
+#endif
+
+#ifdef HAVE_LIBNGTCP2
+	if (sock->type == isc_nm_quicsocket) {
+		if (handle->quic.conn != NULL) {
+			isc__nm_quic_conn_detach(&handle->quic.conn);
+		}
+
+		if (handle->quic.stream != NULL) {
+			isc__nm_quic_stream_detach(&handle->quic.stream);
+		}
 	}
 #endif
 
@@ -1282,6 +1300,8 @@ isc__nmsocket_timer_stop(isc_nmsocket_t *sock) {
 		return;
 	case isc_nm_proxyudpsocket:
 		isc__nmsocket_proxyudp_timer_stop(sock);
+		return;
+	case isc_nm_quicsocket:
 		return;
 	default:
 		break;
@@ -1680,6 +1700,11 @@ isc_nm_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
 	case isc_nm_proxyudpsocket:
 		isc__nm_proxyudp_send(handle, region, cb, cbarg);
 		break;
+#ifdef HAVE_LIBNGTCP2
+	case isc_nm_quicsocket:
+		isc__nm_quic_send(handle, region, cb, cbarg);
+		break;
+#endif /* HAVE_LIBNGTCP2 */
 	default:
 		UNREACHABLE();
 	}
@@ -1733,6 +1758,11 @@ isc_nm_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg) {
 	case isc_nm_proxyudpsocket:
 		isc__nm_proxyudp_read(handle, cb, cbarg);
 		break;
+#ifdef HAVE_LIBNGTCP2
+	case isc_nm_quicsocket:
+		isc__nm_quic_read(handle, cb, cbarg);
+		break;
+#endif /* HAVE_LIBNGTCP2 */
 	default:
 		UNREACHABLE();
 	}
@@ -1798,8 +1828,16 @@ isc_nmhandle_close(isc_nmhandle_t *handle) {
 	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
 
-	isc__nmsocket_clearcb(handle->sock);
-	isc__nmsocket_prep_destroy(handle->sock);
+	switch (handle->sock->type) {
+#ifdef HAVE_LIBNGTCP2
+	case isc_nm_quicsocket:
+		isc__nmhandle_quic_close(handle);
+		break;
+#endif /* HAVE_LIBNGTCP2 */
+	default:
+		isc__nmsocket_clearcb(handle->sock);
+		isc__nmsocket_prep_destroy(handle->sock);
+	}
 }
 
 void
@@ -2193,6 +2231,11 @@ isc_nm_bad_request(isc_nmhandle_t *handle) {
 		isc__nm_http_bad_request(handle);
 		return;
 #endif /* HAVE_LIBNGHTTP2 */
+#ifdef HAVE_LIBNGTCP2
+	case isc_nm_quicsocket:
+		isc__nm_quic_bad_request(handle);
+		break;
+#endif /* HAVE_LIBNGTCP2 */
 	default:
 		UNREACHABLE();
 		break;
