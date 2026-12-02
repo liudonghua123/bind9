@@ -2382,6 +2382,7 @@ addzonemd(uint8_t scheme, uint8_t digest_type) {
 	if (result == DNS_R_UNCHANGED) {
 		result = ISC_R_SUCCESS;
 	}
+	dns_rdataset_disassociate(&zmset);
 	check_result(result, "addzonemd: dns_db_addrdataset()");
 	dns_db_detachnode(&node);
 }

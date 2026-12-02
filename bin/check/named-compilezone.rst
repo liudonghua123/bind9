@@ -23,7 +23,7 @@ named-compilezone - zone file converting tool
 Synopsis
 ~~~~~~~~
 
-:program:`named-compilezone` [**-d**] [**-h**] [**-j**] [**-q**] [**-v**] [**-c** class] [**-C** mode] [**-f** format] [**-F** format] [**-J** filename] [**-i** mode] [**-k** mode] [**-m** mode] [**-M** mode] [**-n** mode] [**-l** ttl] [**-L** serial] [**-r** mode] [**-R** mode] [**-s** style] [**-S** mode] [**-t** directory] [**-T** mode] [**-w** directory] [**-D**] [**-W** mode] [**-z** mode] {**-o** filename} {zonename} {filename}
+:program:`named-compilezone` [**-d**] [**-h**] [**-j**] [**-q**] [**-v**] [**-c** class] [**-C** mode] [**-f** format] [**-F** format] [**-J** filename] [**-i** mode] [**-k** mode] [**-m** mode] [**-M** mode] [**-n** mode] [**-l** ttl] [**-L** serial] [**-r** mode] [**-R** mode] [**-s** style] [**-S** mode] [**-t** directory] [**-T** mode] [**-w** directory] [**-D**] [**-W** mode] [**-z** mode] [**-Z** mode] {**-o** filename} {zonename} {filename}
 
 Description
 ~~~~~~~~~~~
@@ -245,6 +245,21 @@ Options
    but with additional conditions checked: ``require`` fails if the zone
    does not contain a ZONEMD record, and ``dnssec`` fails if the zone does
    contain a ZONEMD record but is not DNSSEC-signed.
+
+.. option:: -Z mode
+
+   This option specifies whether to add, delete, or update the ZONEMD
+   records for the zone.  The possible modes are ``update``, ``none``,
+   ``simple-sha384``, ``simple-sha512``, ``sha384``, and ``sha512``.
+   ``update`` updates any existing ZONEMD records.  ``none`` deletes
+   the current ZONEMD records.  ``simple-sha384`` and ``sha384``
+   add a ZONEMD record with scheme ``simple`` and digest ``sha384``.
+   ``simple-sha512`` and ``sha512`` add a ZONEMD record with scheme
+   ``simple`` and digest ``sha512``.  ``-Z`` may be specified multiple
+   times.
+
+   This implementation is designed for use with unsigned zones. To update
+   ZONEMD in a signed zone, use :program:`dnssec-signzone`.
 
 .. option:: zonename
 
