@@ -65,6 +65,8 @@ struct isc_quic_conn {
 	uint32_t closing_len;
 	uint8_t *closing_packet ISC_ATTR_COUNTED_BY_PTR(closing_len);
 
+	bool dns_wire;
+
 /*
  * OpenSSL (not the forks) wants us to keep some information alive and
  * allocated.
