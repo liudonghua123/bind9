@@ -189,14 +189,15 @@ shutdown_cb(uv_async_t *handle) {
 		isc_signal_destroy(&loopmgr->sigint);
 	}
 
-	for (isc_worklane_t lane = 0; lane < ISC_WORKLANE_COUNT; lane++) {
-		isc__workthread_shutdown(loop->workthreads[lane]);
-	}
-
 	enum cds_wfcq_ret ret = __cds_wfcq_splice_blocking(
 		&loop->async_jobs.head, &loop->async_jobs.tail,
 		&loop->teardown_jobs.head, &loop->teardown_jobs.tail);
 	INSIST(ret != CDS_WFCQ_RET_WOULDBLOCK);
+
+	for (isc_worklane_t lane = 0; lane < ISC_WORKLANE_COUNT; lane++) {
+		isc__workthread_shutdown(loop->workthreads[lane]);
+	}
+
 	int r = uv_async_send(&loop->async_trigger);
 	UV_RUNTIME_CHECK(uv_async_send, r);
 }
