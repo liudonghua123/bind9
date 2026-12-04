@@ -183,6 +183,8 @@ static const uint8_t messages[][3] = {
 static isc_sockaddr_t client_addr[32];
 static isc_sockaddr_t server_addr;
 
+static bool dns_wire = false;
+
 static void
 handshake_completed_cb(void *cbarg);
 
@@ -273,7 +275,8 @@ endpoint_create(bool is_server, size_t len, endpoint_t **ep) {
 	*e = (endpoint_t){
 		.len = len,
 		.router = router,
-		.opts = { .tlsctx = tlsctx,
+		.opts = { .dns_wire = dns_wire,
+			  .tlsctx = tlsctx,
 			  .alpn = { .base = alpn, .length = sizeof(alpn) },
 			  .idle_timeout = 900000000,
 			  .handshake_timeout = 900000000,
@@ -1181,6 +1184,150 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_large_data) {
 	isc_loopmgr_shutdown();
 }
 
+ISC_LOOP_TEST_IMPL(isc_quic_conn_large_data_dns) {
+	isc_quic_packet_info_t info;
+	isc_quic_conn_t *conn = NULL;
+	isc_sockaddr_t from, to;
+	isc_result_t result;
+	endpoint_t *client, *server;
+	struct stream_state *s0, *s1;
+	uint8_t raw[ISC_QUIC_PACKET_MAX_LENGTH];
+	size_t cursor, i, written;
+
+	uint8_t large[3072];
+
+	dns_wire = true;
+
+	isc_constregion_t packet = { 0, raw };
+	isc_region_t out = { sizeof(raw), raw };
+
+	cursor = 0;
+	for (i = 0; i < sizeof(large) / sizeof(messages[0]);
+	     i += sizeof(messages[0]))
+	{
+		memmove(&large[i], messages[cursor], sizeof(messages[cursor]));
+		cursor = (cursor + 1) % ARRAY_SIZE(messages);
+	}
+
+	endpoint_create(true, 1, &server);
+	endpoint_create(false, 1, &client);
+
+	result = isc_quic_conn_client_create(
+		isc_g_mctx, client->router, &callbacks, client, &client->opts,
+		ISC_QUIC_VERSION_V1, (isc_constregion_t){ 0, NULL },
+		"bind9.local", &client_addr[0], &server_addr,
+		&client->state[0].conn);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	written = 0;
+	result = isc_quic_conn_pull_packet(client->state[0].conn, out, &written,
+					   &from, &to);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	packet.length = written;
+
+	conn = NULL;
+	result = isc_quic_router_handle_packet(server->router, &client_addr[0],
+					       packet, &info, NULL, &conn);
+	assert_int_equal(result, ISC_R_CONNREFUSED);
+
+	written = 0;
+	result = isc_quic_router_pull_retry_packet(
+		server->router, info.version, &info.scid, &info.dcid,
+		&client_addr[0], out, &written);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	packet.length = written;
+
+	result = isc_quic_conn_push_packet(client->state[0].conn, packet,
+					   &client_addr[0], &server_addr);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	written = 0;
+	result = isc_quic_conn_pull_packet(client->state[0].conn, out, &written,
+					   &from, &to);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	packet.length = written;
+
+	conn = NULL;
+	result = isc_quic_router_handle_packet(server->router, &client_addr[0],
+					       packet, &info, NULL, &conn);
+	assert_int_equal(result, ISC_R_NOTFOUND);
+
+	server->state[0].conn = NULL;
+	result = isc_quic_conn_server_create(
+		isc_g_mctx, server->router, &callbacks, server, &server->opts,
+		&info, &to, &from, &server->state[0].conn);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	result = isc_quic_conn_push_packet(server->state[0].conn, packet, &to,
+					   &from);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	rcu_barrier();
+
+	while (client->handshakes == 0 && server->handshakes == 0) {
+		try_exchange_packets(client->state[0].conn,
+				     server->state[0].conn);
+	}
+
+	s0 = isc_mem_get(isc_g_mctx, sizeof(*s0));
+	*s0 = (stream_state_t){ .link = ISC_LINK_INITIALIZER };
+	result = isc_quic_conn_open_bidi_stream(client->state[0].conn, &s0->id,
+						&client->state[0]);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	ISC_LIST_APPEND(client->state[0].stream, s0, link);
+
+	result = isc_quic_conn_push_stream_data(client->state[0].conn, s0->id,
+						s0, false, large, 511);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	s1 = isc_mem_get(isc_g_mctx, sizeof(*s1));
+	*s1 = (stream_state_t){ .link = ISC_LINK_INITIALIZER };
+	result = isc_quic_conn_open_bidi_stream(client->state[0].conn, &s1->id,
+						&client->state[0]);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	result = isc_quic_conn_push_stream_data(client->state[0].conn, s0->id,
+						s0, false, large + 511, 719);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	ISC_LIST_APPEND(client->state[0].stream, s1, link);
+	result = isc_quic_conn_push_stream_data(
+		client->state[0].conn, s1->id, s1, false, large, sizeof(large));
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	result = isc_quic_conn_push_stream_data(client->state[0].conn, s0->id,
+						s0, false, large + 1230,
+						sizeof(large) - 1230);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	result = isc_quic_conn_push_stream_data(client->state[0].conn, s0->id,
+						s0, true, large, sizeof(large));
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	result = isc_quic_conn_push_stream_data(
+		client->state[0].conn, s1->id, s1, false, large, sizeof(large));
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	for (i = 0; i < 256; i++) {
+		try_exchange_packets(client->state[0].conn,
+				     server->state[0].conn);
+	}
+
+	result = isc_quic_conn_push_stream_data(client->state[0].conn, s0->id,
+						s0, true, large, sizeof(large));
+	assert_int_equal(result, ISC_R_CONNECTIONRESET);
+
+	assert_int_equal(s0->total_acked, 4);
+	assert_int_equal(s1->total_acked, 2);
+
+	endpoint_destroy(&client);
+	endpoint_destroy(&server);
+
+	isc_loopmgr_shutdown();
+
+	dns_wire = false;
+}
+
 ISC_LOOP_TEST_IMPL(isc_quic_conn_closed_stream_no_write) {
 	isc_quic_packet_info_t info;
 	isc_quic_conn_t *conn = NULL;
@@ -1310,6 +1457,8 @@ ISC_TEST_ENTRY(isc_quic_router_packet)
 ISC_TEST_ENTRY_CUSTOM(isc_quic_conn_base, setup_managers, teardown_managers)
 ISC_TEST_ENTRY_CUSTOM(isc_quic_conn_token, setup_managers, teardown_managers)
 ISC_TEST_ENTRY_CUSTOM(isc_quic_conn_large_data, setup_managers,
+		      teardown_managers)
+ISC_TEST_ENTRY_CUSTOM(isc_quic_conn_large_data_dns, setup_managers,
 		      teardown_managers)
 ISC_TEST_ENTRY_CUSTOM(isc_quic_conn_closed_stream_no_write, setup_managers,
 		      teardown_managers)

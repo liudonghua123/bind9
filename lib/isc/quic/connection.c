@@ -91,6 +91,11 @@ struct isc__quic_stream {
 	 */
 	isc__quic_stream_data_t *pkt_head;
 
+	bool dns_prefix_lo;
+	uint16_t dns_partial;
+	uint16_t dns_datalen;
+	uint8_t *dns_data ISC_ATTR_COUNTED_BY_PTR(dns_datalen);
+
 	/**
 	 * \brief
 	 * Queue of unsent and unacknowledged stream data chunks.
@@ -103,6 +108,7 @@ struct isc__quic_stream {
 struct isc__quic_stream_data {
 	bool finish;
 	bool zerortt;
+	uint8_t dnslen[2];
 	size_t length;
 	void *dataarg;
 	ISC_LINK(isc__quic_stream_data_t) link;
@@ -659,6 +665,11 @@ destroy(isc_quic_conn_t *conn) {
 				STRUCT_FLEX_SIZE(data, bytes, data->length));
 		}
 
+		if (stream->dns_data != NULL) {
+			isc_mem_put(mctx, stream->dns_data,
+				    stream->dns_datalen);
+		}
+
 		isc_mem_put(mctx, stream, sizeof(*stream));
 	}
 
@@ -992,6 +1003,11 @@ abandon_streams(isc_quic_conn_t *conn) {
 					   stream->id, stream->data);
 		isc_quic_conn_unref(conn);
 
+		if (stream->dns_data != NULL) {
+			isc_mem_put(conn->mem.user_data, stream->dns_data,
+				    stream->dns_datalen);
+		}
+
 		isc_mem_put(conn->mem.user_data, stream, sizeof(*stream));
 	}
 }
@@ -1255,8 +1271,9 @@ pull_packet_connected(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
 	ngtcp2_path_storage ps;
 	ngtcp2_ssize datalen, r;
 	isc_result_t result;
+	ngtcp2_vec vec[2];
 	uint32_t flags;
-	size_t len;
+	size_t dnslen, len, veclen;
 
 	CHECK_STATE(conn, QUIC_CONN_STATE_CONNECTED);
 
@@ -1267,6 +1284,7 @@ pull_packet_connected(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
 	ngtcp2_path_storage_zero(&ps);
 
 	timestamp = isc_time_monotonic();
+	dnslen = conn->dns_wire ? sizeof(uint16_t) : 0;
 	r = 0;
 
 	/*
@@ -1308,7 +1326,7 @@ pull_packet_connected(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
 		 * We are done with this chunk. Continue if there are any more
 		 * data.
 		 */
-		if (stream->pkt_head->length == stream->partial) {
+		if (stream->pkt_head->length + dnslen == stream->partial) {
 			next = ISC_LIST_NEXT(stream->pkt_head, link);
 			if (next == NULL) {
 				continue;
@@ -1317,19 +1335,47 @@ pull_packet_connected(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
 			stream->pkt_head = next;
 		}
 
-		len = ISC_MIN(stream->pkt_head->length - stream->partial, 512);
+		len = ISC_MIN(stream->pkt_head->length + dnslen -
+				      stream->partial,
+			      512);
 
+		/*
+		 * FIN is set only when the write attempt uses the rest of the
+		 * data in the chunk.
+		 */
 		if (stream->pkt_head->finish &&
-		    len == stream->pkt_head->length - stream->partial)
+		    len == stream->pkt_head->length + dnslen - stream->partial)
 		{
 			flags |= NGTCP2_WRITE_STREAM_FLAG_FIN;
 		}
 
-		r = ngtcp2_conn_write_stream(
+		if (conn->dns_wire && stream->partial < 2) {
+			veclen = 2;
+
+			vec[0] = (ngtcp2_vec){
+				.base = stream->pkt_head->dnslen +
+					stream->partial,
+				.len = sizeof(stream->pkt_head->dnslen) -
+				       stream->partial,
+			};
+
+			vec[1] = (ngtcp2_vec){
+				.base = stream->pkt_head->bytes,
+				.len = len - dnslen + stream->partial,
+			};
+		} else {
+			veclen = 1;
+
+			vec[0] = (ngtcp2_vec){
+				.base = stream->pkt_head->bytes +
+					stream->partial - dnslen,
+				.len = len,
+			};
+		}
+
+		r = ngtcp2_conn_writev_stream(
 			conn->inner, &ps.path, NULL, out.base, out.length,
-			&datalen, flags, stream->id,
-			stream->pkt_head->bytes + stream->partial, len,
-			timestamp);
+			&datalen, flags, stream->id, vec, veclen, timestamp);
 		if (r < 0) {
 			switch (r) {
 			case NGTCP2_ERR_STREAM_NOT_FOUND:
@@ -1678,8 +1724,12 @@ recv_stream_data_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 		    int64_t stream_id, uint64_t offset ISC_ATTR_UNUSED,
 		    const uint8_t *data, size_t datalen, void *user_data,
 		    void *stream_user_data) {
-	isc_quic_conn_t *conn = user_data;
 	isc__quic_stream_t *stream = stream_user_data;
+	isc_quic_conn_t *conn = user_data;
+	isc_result_t result;
+	uint8_t dnslen[2];
+	size_t len;
+
 	const isc_quic_stream_data_info_t info = {
 		.final = (flags & NGTCP2_STREAM_DATA_FLAG_FIN) != 0x00,
 		.zerortt = (flags & NGTCP2_STREAM_DATA_FLAG_0RTT) != 0x00,
@@ -1691,13 +1741,85 @@ recv_stream_data_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 		stream->rdopen = false;
 	}
 
+	if (!conn->dns_wire) {
+		if (conn->cb != NULL && conn->cb->data_read != NULL) {
+			result = conn->cb->data_read(
+				isc_quic_conn_ref(conn), conn->cbarg, info,
+				(isc_constregion_t){ datalen, data });
+			isc_quic_conn_unref(conn);
+			if (result != ISC_R_SUCCESS) {
+				return NGTCP2_ERR_CALLBACK_FAILURE;
+			}
+		}
+
+		return 0;
+	}
+
+	if (datalen == 0) {
+		return 0;
+	}
+
+again:
+	if (!stream->dns_prefix_lo) {
+		if (datalen == 1) {
+			stream->dns_datalen = datalen;
+			stream->dns_prefix_lo = true;
+			return 0;
+		}
+
+		stream->dns_prefix_lo = true;
+		stream->dns_datalen = ISC_U8TO16_BE(data);
+		stream->dns_data = isc_mem_get(conn->mem.user_data,
+					       stream->dns_datalen);
+		data += sizeof(uint16_t);
+		datalen -= sizeof(uint16_t);
+	}
+
+	if (datalen == 0) {
+		return 0;
+	}
+
+	if (stream->dns_data == NULL) {
+		dnslen[0] = stream->dns_datalen;
+		dnslen[1] = data[0];
+		stream->dns_datalen = ISC_U8TO16_BE(dnslen);
+		stream->dns_data = isc_mem_get(conn->mem.user_data,
+					       stream->dns_datalen);
+		data += sizeof(data[0]);
+		datalen -= sizeof(data[0]);
+	}
+
+	if (stream->dns_partial + datalen < stream->dns_datalen) {
+		memmove(stream->dns_data + stream->dns_partial, data, datalen);
+		stream->dns_partial += datalen;
+		return 0;
+	}
+
+	len = ISC_CHECKED_SUB(stream->dns_datalen, stream->dns_partial);
+	memmove(stream->dns_data + stream->dns_partial, data, len);
+
+	data += len;
+	datalen -= len;
+
 	if (conn->cb != NULL && conn->cb->data_read != NULL) {
-		if (conn->cb->data_read(conn, conn->cbarg, info,
-					(isc_constregion_t){ datalen, data }) !=
-		    ISC_R_SUCCESS)
-		{
+		result = conn->cb->data_read(
+			isc_quic_conn_ref(conn), conn->cbarg, info,
+			(isc_constregion_t){ stream->dns_datalen,
+					     stream->dns_data });
+		isc_quic_conn_unref(conn);
+		if (result != ISC_R_SUCCESS) {
 			return NGTCP2_ERR_CALLBACK_FAILURE;
 		}
+	}
+
+	isc_mem_put(conn->mem.user_data, stream->dns_data, stream->dns_datalen);
+	stream->dns_prefix_lo = false;
+	stream->dns_partial = 0;
+	stream->dns_datalen = 0;
+	stream->dns_data = NULL;
+
+	if (datalen != 0) {
+		goto again;
 	}
 
 	return 0;
@@ -1713,6 +1835,7 @@ acked_stream_data_offset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 	isc__quic_stream_t *stream = stream_user_data;
 	isc_quic_conn_t *conn = user_data;
 	uint64_t cursor = stream->head_offset;
+	uint64_t dnslen = conn->dns_wire ? 2 : 0;
 
 	INSIST(stream->id == stream_id);
 
@@ -1722,12 +1845,12 @@ acked_stream_data_offset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 			break;
 		}
 
-		if (cursor + data->length > offset + datalen) {
+		if (cursor + data->length + dnslen > offset + datalen) {
 			break;
 		}
 
 		if (data == stream->pkt_head) {
-			if (stream->partial != data->length) {
+			if (stream->partial != data->length + dnslen) {
 				break;
 			}
 
@@ -1736,7 +1859,7 @@ acked_stream_data_offset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 							 link);
 		}
 
-		cursor += data->length;
+		cursor += data->length + dnslen;
 		ISC_LIST_DEQUEUE(stream->outgoing, data, link);
 
 		if (conn->cb != NULL && conn->cb->data_acked != NULL) {
@@ -1859,6 +1982,11 @@ stream_close_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 	}
 
 	ISC_LIST_UNLINK(conn->streams, stream, link);
+
+	if (stream->dns_data != NULL) {
+		isc_mem_put(conn->mem.user_data, stream->dns_data,
+			    stream->dns_datalen);
+	}
 
 	isc_mem_put(conn->mem.user_data, stream, sizeof(*stream));
 
@@ -2404,6 +2532,11 @@ stream_close2_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 		if (result != ISC_R_SUCCESS) {
 			r = NGTCP2_ERR_CALLBACK_FAILURE;
 		}
+	}
+
+	if (stream->dns_data != NULL) {
+		isc_mem_put(conn->mem.user_data, stream->dns_data,
+			    stream->dns_datalen);
 	}
 
 	isc_mem_put(conn->mem.user_data, stream, sizeof(*stream));
@@ -3037,6 +3170,7 @@ isc_quic_conn_client_create(isc_mem_t *mctx, isc_quic_router_t *router,
 		.streams = ISC_LIST_INITIALIZER,
 		.cb = callbacks,
 		.cbarg = callback_arg,
+		.dns_wire = options->dns_wire,
 #ifdef HAVE_OPENSSL_3
 		.level = NGTCP2_ENCRYPTION_LEVEL_INITIAL,
 		.crypto_awaiting_frames = ISC_LIST_INITIALIZER,
@@ -3201,6 +3335,7 @@ isc_quic_conn_server_create(isc_mem_t *mctx, isc_quic_router_t *router,
 		.streams = ISC_LIST_INITIALIZER,
 		.cb = callbacks,
 		.cbarg = callback_arg,
+		.dns_wire = options->dns_wire,
 #ifdef HAVE_OPENSSL_3
 		.level = NGTCP2_ENCRYPTION_LEVEL_INITIAL,
 		.crypto_awaiting_frames = ISC_LIST_INITIALIZER,
@@ -3587,6 +3722,7 @@ isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
 
 	REQUIRE(VALID_CONNECTION(conn));
 	REQUIRE(data != NULL && len != 0);
+	REQUIRE(!conn->dns_wire || len <= UINT16_MAX);
 
 #if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
 	stream = ngtcp2_conn_get_stream_user_data2(conn->inner, stream_id);
@@ -3616,6 +3752,8 @@ isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
 
 	};
 	memmove(outgoing->bytes, data, len);
+
+	ISC_U16TO8_BE(outgoing->dnslen, len);
 
 	ISC_LIST_ENQUEUE(stream->outgoing, outgoing, link);
 
