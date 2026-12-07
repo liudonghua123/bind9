@@ -5352,15 +5352,7 @@ dns_zone_getdnsseckeys(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *ver,
 	CHECK(dns_db_findnode(db, origin, false, &node));
 
 	/* Get keys from private key files. */
-	dns_zone_lock_keyfiles(zone);
-	result = dns_dnssec_findmatchingkeys(
-		origin, kasp, dir, dns_zone_getkeystores(zone), now, false,
-		dns_zone_getmctx(zone), keys);
-	dns_zone_unlock_keyfiles(zone);
-
-	if (result != ISC_R_NOTFOUND) {
-		CHECK(result);
-	}
+	CHECK(dns_zone_findmatchingkeys(zone, keys, now));
 
 	/* Get public keys (dnskeys). */
 	dns_rdataset_init(&keyset);
@@ -13864,13 +13856,13 @@ update_log_cb(void *arg, dns_zone_t *zone, int level, const char *message) {
 }
 
 static isc_result_t
-dnskey_inuse(dns_zone_t *zone, dns_rdata_t *rdata, isc_mem_t *mctx,
-	     dns_dnsseckeylist_t *keylist, bool *inuse) {
+dnskey_inuse(dns_zone_t *zone, dns_rdata_t *rdata, dns_dnsseckeylist_t *keylist,
+	     bool *inuse) {
 	isc_result_t result;
 	dst_key_t *dstkey = NULL;
 
-	result = dns_dnssec_keyfromrdata(dns_zone_getorigin(zone), rdata, mctx,
-					 &dstkey);
+	result = dns_dnssec_keyfromrdata(dns_zone_getorigin(zone), rdata,
+					 zone->mctx, &dstkey);
 	if (result != ISC_R_SUCCESS) {
 		dns_zone_log(zone, ISC_LOG_ERROR,
 			     "dns_dnssec_keyfromrdata() failed: %s",
@@ -13984,28 +13976,24 @@ cds_inuse(dns_zone_t *zone, dns_rdata_t *rdata, dns_dnsseckeylist_t *keylist,
 }
 
 isc_result_t
-dns_zone_dnskey_inuse(dns_zone_t *zone, dns_rdata_t *rdata, bool *inuse) {
-	dns_dnsseckeylist_t keylist;
+dns_zone_findmatchingkeys(dns_zone_t *zone, dns_dnsseckeylist_t *keys,
+			  isc_stdtime_t now) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_stdtime_t now = isc_stdtime_now();
-	isc_mem_t *mctx;
 	dns_kasp_t *kasp;
 	dns_keystorelist_t *keystores;
 	const char *keydir;
 
 	REQUIRE(DNS_ZONE_VALID(zone));
-	REQUIRE(dns_rdatatype_iskeymaterial(rdata->type));
-
-	mctx = zone->mctx;
-
-	ISC_LIST_INIT(keylist);
-
-	*inuse = false;
 
 	kasp = dns_zone_getkasp(zone);
 	keydir = dns_zone_getkeydirectory(zone);
 	keystores = dns_zone_getkeystores(zone);
 
+	if (now == 0) {
+		now = isc_stdtime_now();
+	}
+
+	/* No kasp, no keys. */
 	if (kasp == NULL) {
 		return ISC_R_SUCCESS;
 	}
@@ -14013,7 +14001,7 @@ dns_zone_dnskey_inuse(dns_zone_t *zone, dns_rdata_t *rdata, bool *inuse) {
 	dns_zone_lock_keyfiles(zone);
 	result = dns_dnssec_findmatchingkeys(dns_zone_getorigin(zone), kasp,
 					     keydir, keystores, now, false,
-					     mctx, &keylist);
+					     zone->mctx, keys);
 	dns_zone_unlock_keyfiles(zone);
 	if (result == ISC_R_NOTFOUND) {
 		return ISC_R_SUCCESS;
@@ -14021,28 +14009,42 @@ dns_zone_dnskey_inuse(dns_zone_t *zone, dns_rdata_t *rdata, bool *inuse) {
 		dns_zone_log(zone, ISC_LOG_ERROR,
 			     "dns_dnssec_findmatchingkeys() failed: %s",
 			     isc_result_totext(result));
-		return result;
+	}
+
+	return result;
+}
+
+isc_result_t
+dns_zone_dnskey_inuse(dns_zone_t *zone, dns_dnsseckeylist_t *keys,
+		      dns_rdata_t *rdata, bool *inuse) {
+	isc_result_t result = ISC_R_SUCCESS;
+
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(keys != NULL);
+	REQUIRE(dns_rdatatype_iskeymaterial(rdata->type));
+
+	*inuse = false;
+
+	/* No keys: nothing is in use, whatever 'rdata' contains. */
+	if (ISC_LIST_EMPTY(*keys)) {
+		return ISC_R_SUCCESS;
 	}
 
 	switch (rdata->type) {
 	case dns_rdatatype_dnskey:
-		result = dnskey_inuse(zone, rdata, mctx, &keylist, inuse);
+		result = dnskey_inuse(zone, rdata, keys, inuse);
 		break;
 	case dns_rdatatype_cdnskey:
-		result = cdnskey_inuse(zone, rdata, &keylist, inuse);
+		result = cdnskey_inuse(zone, rdata, keys, inuse);
 		break;
 	case dns_rdatatype_cds:
-		result = cds_inuse(zone, rdata, &keylist, inuse);
+		result = cds_inuse(zone, rdata, keys, inuse);
 		break;
 	default:
 		UNREACHABLE();
 		break;
 	}
 
-	ISC_LIST_FOREACH(keylist, key, link) {
-		ISC_LIST_UNLINK(keylist, key, link);
-		dns_dnsseckey_destroy(mctx, &key);
-	}
 	return result;
 }
 
@@ -14054,6 +14056,8 @@ sync_secure_journal(dns_zone_t *zone, dns_zone_t *raw, dns_journal_t *journal,
 	dns_diff_t pending;
 	dns_difftuple_t *tuple = NULL;
 	dns_diffop_t op = DNS_DIFFOP_ADD;
+	dns_dnsseckeylist_t keys = ISC_LIST_INITIALIZER;
+	isc_result_t keysresult = ISC_R_UNSET;
 	int n_soa = 0;
 
 	REQUIRE(soatuplep != NULL);
@@ -14122,8 +14126,21 @@ sync_secure_journal(dns_zone_t *zone, dns_zone_t *raw, dns_journal_t *journal,
 		 */
 		if (dns_rdatatype_iskeymaterial(rdata->type)) {
 			bool inuse = false;
-			isc_result_t r = dns_zone_dnskey_inuse(zone, rdata,
-							       &inuse);
+			isc_result_t r;
+
+			/*
+			 * Read the key files at most once, not for every
+			 * record in the journal.
+			 */
+			if (keysresult == ISC_R_UNSET) {
+				keysresult = dns_zone_findmatchingkeys(
+					zone, &keys, 0);
+			}
+			r = keysresult;
+			if (r == ISC_R_SUCCESS) {
+				r = dns_zone_dnskey_inuse(zone, &keys, rdata,
+							  &inuse);
+			}
 			if (r == ISC_R_SUCCESS && inuse) {
 				continue;
 			}
@@ -14139,6 +14156,7 @@ sync_secure_journal(dns_zone_t *zone, dns_zone_t *raw, dns_journal_t *journal,
 	}
 
 cleanup:
+	clear_keylist(&keys, zone->mctx);
 	dns_diff_appendlistminimal(diff, &pending);
 	return result;
 }
@@ -14156,7 +14174,16 @@ filter_keymaterial(dns_zone_t *zone, dns_difftuplelist_t *del,
 		   dns_difftuplelist_t *add, bool kasp, dns_ttl_t ttl) {
 	dns_difftuple_t *deltuple = ISC_LIST_HEAD(*del);
 	dns_difftuple_t *addtuple = ISC_LIST_HEAD(*add);
+	dns_dnsseckeylist_t keys = ISC_LIST_INITIALIZER;
 	isc_result_t result;
+	isc_result_t keysresult = ISC_R_SUCCESS;
+
+	/*
+	 * Read the key files once, not for every tuple.
+	 */
+	if (deltuple != NULL || addtuple != NULL) {
+		keysresult = dns_zone_findmatchingkeys(zone, &keys, 0);
+	}
 
 	while (deltuple != NULL || addtuple != NULL) {
 		dns_difftuple_t *delnext = NULL, *addnext = NULL;
@@ -14192,8 +14219,11 @@ filter_keymaterial(dns_zone_t *zone, dns_difftuplelist_t *del,
 			goto checkadd;
 		} else if (deltuple != NULL) {
 		checkdel:
-			result = dns_zone_dnskey_inuse(zone, &deltuple->rdata,
-						       &inuse);
+			result = keysresult;
+			if (result == ISC_R_SUCCESS) {
+				result = dns_zone_dnskey_inuse(
+					zone, &keys, &deltuple->rdata, &inuse);
+			}
 			if (result == ISC_R_SUCCESS && inuse) {
 				ISC_LIST_UNLINK(*del, deltuple, link);
 				dns_difftuple_free(&deltuple);
@@ -14201,8 +14231,11 @@ filter_keymaterial(dns_zone_t *zone, dns_difftuplelist_t *del,
 			deltuple = delnext;
 		} else {
 		checkadd:
-			result = dns_zone_dnskey_inuse(zone, &addtuple->rdata,
-						       &inuse);
+			result = keysresult;
+			if (result == ISC_R_SUCCESS) {
+				result = dns_zone_dnskey_inuse(
+					zone, &keys, &addtuple->rdata, &inuse);
+			}
 			if (result == ISC_R_SUCCESS && inuse) {
 				ISC_LIST_UNLINK(*add, addtuple, link);
 				dns_difftuple_free(&addtuple);
@@ -14212,6 +14245,8 @@ filter_keymaterial(dns_zone_t *zone, dns_difftuplelist_t *del,
 			addtuple = addnext;
 		}
 	}
+
+	clear_keylist(&keys, zone->mctx);
 }
 
 static isc_result_t
@@ -18860,23 +18895,7 @@ zone_rekey(dns_zone_t *zone) {
 
 	KASP_LOCK(kasp);
 
-	dns_zone_lock_keyfiles(zone);
-	result = dns_dnssec_findmatchingkeys(&zone->origin, kasp, dir,
-					     dns_zone_getkeystores(zone), now,
-					     false, mctx, &keys);
-	dns_zone_unlock_keyfiles(zone);
-
-	if (result != ISC_R_SUCCESS) {
-		dnssec_log(zone,
-			   (result == ISC_R_NOTFOUND) ? ISC_LOG_DEBUG(1)
-						      : ISC_LOG_ERROR,
-			   "zone_rekey:dns_dnssec_findmatchingkeys failed: %s",
-			   isc_result_totext(result));
-		if (result != ISC_R_NOTFOUND) {
-			KASP_UNLOCK(kasp);
-			goto cleanup;
-		}
-	}
+	CHECK(dns_zone_findmatchingkeys(zone, &keys, now));
 
 	if (kasp != NULL && !offlineksk) {
 		/* Verify new keys. */
@@ -18958,7 +18977,7 @@ zone_rekey(dns_zone_t *zone) {
 	 * Update CDS, CDNSKEY and DNSKEY record sets if the keymgr ran
 	 * successfully (dns_keymgr_run returned ISC_R_SUCCESS), or in
 	 * case of DNSSEC management without dnssec-policy if we have keys
-	 * (dns_dnssec_findmatchingkeys returned ISC_R_SUCCESS).
+	 * (dns_zone_findmatchingkeys returned ISC_R_SUCCESS).
 	 */
 	if (result == ISC_R_SUCCESS) {
 		dns_kasp_digestlist_t digests;

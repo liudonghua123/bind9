@@ -246,21 +246,46 @@ dns_zone_unlock_keyfiles(dns_zone_t *zone);
  */
 
 isc_result_t
-dns_zone_dnskey_inuse(dns_zone_t *zone, dns_rdata_t *rdata, bool *inuse);
+dns_zone_findmatchingkeys(dns_zone_t *zone, dns_dnsseckeylist_t *keys,
+			  isc_stdtime_t now);
 /*%<
- *	Check if the DNSKEY record 'rdata' is used by 'zone' for zone signing.
- *	Store the result in 'inuse'.
+ *	Loads the keys that 'zone' uses for zone signing from its key files
+ *	into 'keys'.  This reads the key directories of the zone, so a
+ *	caller that has more than one record to check should call this only
+ *	once. The list 'keys' is left empty if the zone has no DNSSEC policy,
+ *	or no associated key files, and on failure. The caller must free the
+ *	keys in the list with 'dns_dnsseckey_destroy()', using the memory
+ *	context of 'zone'.
+ *
+ *	'now' is the time when the signing began. If it is set to zero,
+ *	the current time is used.
  *
  * Require:
  *\li	'zone' to be a valid zone.
+ *\li	'keys' to be an empty list.
+ *
+ * Returns:
+ *\li	#ISC_R_SUCCESS
+ *\li	Any error result from dns_dnssec_findmatchingkeys.
+ */
+
+isc_result_t
+dns_zone_dnskey_inuse(dns_zone_t *zone, dns_dnsseckeylist_t *keys,
+		      dns_rdata_t *rdata, bool *inuse);
+/*%<
+ *	Check if the DNSKEY record 'rdata' is used by 'zone' for zone signing,
+ *	where 'keys' are the keys associated with the zone with key files on
+ *	disk.
+ *
+ * Require:
+ *\li	'zone' to be a valid zone.
+ *\li	'keys' to be a valid DNSSEC key list.
  *\li	'rdata' to represent a DNSKEY, CDNSKEY, or CDS record.
  *
  * Returns:
  *\li	#ISC_R_SUCCESS
  *\li	Any error result from dns_dnssec_keyfromrdata, dns_rdata_tostruct,
- *	dns_dnssec_make_dnskey, dns_ds_buildrdata, or
- *	dns_dnssec_findmatchingkeys.
- *
+ *	dns_dnssec_make_dnskey, or dns_ds_buildrdata.
  */
 
 isc_result_t
