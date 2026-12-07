@@ -904,6 +904,121 @@ ISC_RUN_TEST_IMPL(nodes_outside_zone) {
 	assert_null(db);
 }
 
+/*
+ * Count the versions of an rdataset that are stored at the zone apex.
+ */
+static unsigned int
+count_versions(dns_db_t *db, dns_typepair_t typepair) {
+	qpzonedb_t *qpdb = (qpzonedb_t *)db;
+	qpznode_t *node = qpdb->origin;
+	isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
+	isc_rwlock_t *nlock = qpzone_get_lock(node);
+	unsigned int count = 0;
+
+	NODE_RDLOCK(nlock, &nlocktype);
+	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
+		if (top->typepair != typepair) {
+			continue;
+		}
+		ISC_SLIST_FOREACH(header, top->headers, next_header) {
+			count++;
+		}
+	}
+	NODE_UNLOCK(nlock, &nlocktype);
+
+	return count;
+}
+
+/*
+ * The versions of an rdataset that no open version can see have to be
+ * removed when the least open version is closed, even if the node has been
+ * changed again since and that change is waiting for a newer open version
+ * to be closed.
+ */
+ISC_RUN_TEST_IMPL(closeversion_cleans_old_versions) {
+	isc_result_t result;
+	dns_db_t *db = NULL;
+	dns_dbversion_t *reader1 = NULL, *reader2 = NULL;
+
+	result = dns__qpzone_create(isc_g_mctx, &example_org_name,
+				    dns_dbtype_zone, dns_rdataclass_in, 0, NULL,
+				    NULL, &db);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_non_null(db);
+
+	WITH_NEWVERSION(db, version, true) {
+		result = apply_dns_update(db, version, &example_org_name,
+					  dns_rdatatype_aaaa, dns_rdataclass_in,
+					  300, aaaa_test_data[0], 16,
+					  DNS_DIFFOP_ADD);
+		assert_int_equal(result, ISC_R_SUCCESS);
+	}
+
+	dns_db_currentversion(db, &reader1);
+
+	WITH_NEWVERSION(db, version, true) {
+		result = apply_dns_update(db, version, &example_org_name,
+					  dns_rdatatype_aaaa, dns_rdataclass_in,
+					  300, aaaa_test_data[1], 16,
+					  DNS_DIFFOP_ADD);
+		assert_int_equal(result, ISC_R_SUCCESS);
+	}
+
+	WITH_NEWVERSION(db, version, true) {
+		result = apply_dns_update(db, version, &example_org_name,
+					  dns_rdatatype_aaaa, dns_rdataclass_in,
+					  300, aaaa_test_data[0], 16,
+					  DNS_DIFFOP_DEL);
+		assert_int_equal(result, ISC_R_SUCCESS);
+	}
+
+	dns_db_currentversion(db, &reader2);
+
+	WITH_NEWVERSION(db, version, true) {
+		result = apply_dns_update(db, version, &example_org_name,
+					  dns_rdatatype_aaaa, dns_rdataclass_in,
+					  300, aaaa_test_data[0], 16,
+					  DNS_DIFFOP_ADD);
+		assert_int_equal(result, ISC_R_SUCCESS);
+	}
+
+	assert_int_equal(count_versions(db, dns_rdatatype_aaaa), 4);
+
+	/*
+	 * A change that is rolled back leaves an ignored rdataset behind,
+	 * and nothing can be removed while 'reader1' is open.
+	 */
+	WITH_NEWVERSION(db, version, false) {
+		result = apply_dns_update(db, version, &example_org_name,
+					  dns_rdatatype_aaaa, dns_rdataclass_in,
+					  300, aaaa_test_data[1], 16,
+					  DNS_DIFFOP_DEL);
+		assert_int_equal(result, ISC_R_SUCCESS);
+	}
+
+	assert_int_equal(count_versions(db, dns_rdatatype_aaaa), 5);
+
+	/*
+	 * Only the rdatasets that 'reader2' and the current version see
+	 * are needed now; the ignored one goes away with the last reference
+	 * to the node.
+	 */
+	dns_db_closeversion(db, &reader1, false);
+	assert_int_equal(count_versions(db, dns_rdatatype_aaaa), 3);
+	verify_aaaa_records(db, reader2, &example_org_name, &aaaa_test_data[1],
+			    1, 300);
+	verify_aaaa_records(db, NULL, &example_org_name, aaaa_test_data, 2,
+			    300);
+
+	dns_db_closeversion(db, &reader2, false);
+	assert_int_equal(count_versions(db, dns_rdatatype_aaaa), 1);
+	verify_aaaa_records(db, NULL, &example_org_name, aaaa_test_data, 2,
+			    300);
+
+	dns_db_detach(&db);
+	assert_null(db);
+}
+
 ISC_TEST_LIST_START
 ISC_TEST_ENTRY(ownercase)
 ISC_TEST_ENTRY(setownercase)
@@ -914,6 +1029,7 @@ ISC_TEST_ENTRY(wildcard_foundname)
 ISC_TEST_ENTRY(wildcard_no_delegation)
 ISC_TEST_ENTRY(nodes_outside_zone)
 ISC_TEST_ENTRY(diffop_addresign)
+ISC_TEST_ENTRY(closeversion_cleans_old_versions)
 ISC_TEST_LIST_END
 
 ISC_TEST_MAIN
