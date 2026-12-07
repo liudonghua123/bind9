@@ -2488,6 +2488,11 @@ validate_dnskey_dsset_done(dns_validator_t *val, isc_result_t result) {
 	validate_async_done(val, result);
 }
 
+static inline bool
+matchds_quota(size_t attempts, size_t limit) {
+	return attempts > limit;
+}
+
 static isc_result_t
 validate_dnskey_dsset(dns_validator_t *val) {
 	dns_rdata_t dsrdata = DNS_RDATA_INIT;
@@ -2564,11 +2569,11 @@ validate_dnskey_dsset(dns_validator_t *val) {
 	 */
 	if (val->nvalidations != NULL && val->dsset != &val->fdsset) {
 		size_t keycount = dns_rdataset_count(val->rdataset);
+		size_t attempts = (size_t)val->matchds_attempts * keycount;
+		size_t limit = (size_t)isc_counter_getlimit(val->nvalidations) *
+			       DS_DNSKEY_COMBINATIONS_PER_VALIDATION;
 
-		if ((size_t)val->matchds_attempts * keycount >
-		    (size_t)isc_counter_getlimit(val->nvalidations) *
-			    DS_DNSKEY_COMBINATIONS_PER_VALIDATION)
-		{
+		if (matchds_quota(attempts, limit)) {
 			val->attributes |= VALATTR_MAXVALIDATIONS;
 			return ISC_R_QUOTA;
 		}
@@ -3554,6 +3559,23 @@ check_ds_algs(dns_validator_t *val, dns_name_t *name,
 	bool seen_private = false;
 	uint16_t key_tag = 0;
 	uint8_t algorithm = 0;
+	size_t keycount = 0, matchds_attempts = 0, maxmatches = SIZE_MAX;
+
+	/*
+	 * Matching one DS against the DNSKEY RRset derives a key tag for
+	 * every DNSKEY, and a digest for every DNSKEY with the same key
+	 * tag and algorithm.  The DNSKEY RRset has not been validated
+	 * here, so both RRsets are under the control of the child zone.
+	 * Bound the accumulated DS-by-DNSKEY work the same way
+	 * validate_dnskey_dsset() does, at
+	 * DS_DNSKEY_COMBINATIONS_PER_VALIDATION key tags per allowed
+	 * validation.
+	 */
+	if (dnskeyset != NULL && val->nvalidations != NULL) {
+		keycount = dns_rdataset_count(dnskeyset);
+		maxmatches = (size_t)isc_counter_getlimit(val->nvalidations) *
+			     DS_DNSKEY_COMBINATIONS_PER_VALIDATION;
+	}
 
 	DNS_RDATASET_FOREACH(dsrdataset) {
 		isc_result_t result;
@@ -3584,7 +3606,19 @@ check_ds_algs(dns_validator_t *val, dns_name_t *name,
 			case DNS_DSDIGEST_SHA1:
 			case DNS_DSDIGEST_SHA256:
 			case DNS_DSDIGEST_SHA384:
-				if (dnskeyset == NULL) {
+				/*
+				 * Without a DNSKEY RRset, or once the
+				 * DS-by-DNSKEY bound is exceeded, the
+				 * private algorithm cannot be determined
+				 * and is treated like one for which no
+				 * DNSKEY was found (see below).
+				 */
+				matchds_attempts++;
+
+				if (dnskeyset == NULL ||
+				    matchds_quota(matchds_attempts * keycount,
+						  maxmatches))
+				{
 					algorithm = ds.algorithm;
 					key_tag = ds.key_tag;
 					seen_private = true;
@@ -3635,6 +3669,12 @@ check_ds_algs(dns_validator_t *val, dns_name_t *name,
 	if (seen_private) {
 		char namebuf[DNS_NAME_FORMATSIZE];
 		dns_name_format(name, namebuf, sizeof(namebuf));
+		if (matchds_quota(matchds_attempts * keycount, maxmatches)) {
+			validator_log(val, ISC_LOG_DEBUG(3),
+				      "too many DS-by-DNSKEY combinations "
+				      "(%s/DS)",
+				      namebuf);
+		}
 		validator_log(val, ISC_LOG_INFO,
 			      "No DNSKEY for %s/DS with %s algorithm, tag %u",
 			      namebuf,
