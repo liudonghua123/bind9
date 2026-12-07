@@ -1,0 +1,1 @@
+-m record -c named.conf -d 1 -D update_keydir-ns1 -g -n 1
