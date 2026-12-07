@@ -1056,6 +1056,36 @@ def test_ds_keytag_flood_ignores_unsupported_ds():
     isctest.check.adflag(res)
 
 
+def test_ds_keytag_flood_private_algorithm(ns4):
+    # GL #6632: The parent DS records of keytrap-private.example use a private
+    # algorithm (PRIVATEDNS), whose actual algorithm can only be learned
+    # from the matching child DNSKEY, and the unsigned child publishes many
+    # PRIVATEDNS DNSKEYs.  An insecurity proof for a name below it matches
+    # each such DS against the whole (unvalidated) DNSKEY RRset; the
+    # DS-by-DNSKEY combination count exceeds the quota, so the proof must
+    # stop matching and treat the remaining DS records as secure instead
+    # of matching every DS against every DNSKEY.  The chain of trust cannot
+    # be built either way, so the answer is SERVFAIL.
+    #
+    # Prime the cache with the child's unvalidated DNSKEY RRset, which the
+    # insecurity proof then finds as pending.
+    msg = isctest.query.create("keytrap-private.example", "DNSKEY", cd=True)
+    res = isctest.query.tcp(msg, "10.53.0.4")
+    isctest.check.noerror(res)
+    isctest.check.rr_count_eq(res.answer, 20)
+
+    with ns4.watch_log_from_here() as watcher:
+        msg = isctest.query.create("a.keytrap-private.example", "A")
+        res = isctest.query.tcp(msg, "10.53.0.4")
+        isctest.check.servfail(res)
+        watcher.wait_for_sequence(
+            [
+                "too many DS-by-DNSKEY combinations (keytrap-private.example/DS)",
+                "No DNSKEY for keytrap-private.example/DS with PRIVATEDNS algorithm",
+            ]
+        )
+
+
 def test_revoked_key():
     # validation should succeed if a revoked key is encountered
     msg = isctest.query.create("revkey.example", "SOA")
