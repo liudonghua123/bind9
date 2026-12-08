@@ -27,6 +27,9 @@
 # interfaces, so we can properly test the cases with packets bigger than
 # interface MTU.
 #
+# We also add a blackhole route for 10.53.10.53 so we can test traffic to a
+# "dead" server without ICMP errors
+#
 # See also org.isc.bind.system (a version of this script for use on macOS)
 # and isctest/tools/testsock.py (which checks the interfaces are configured)
 #
@@ -159,6 +162,54 @@ sequence() (
 		}'
 )
 
+add_blackhole() {
+  case "$sys" in
+    darwin)
+      route -n add 10.53.10.53 127.0.0.1 -blackhole
+      ;;
+    freebsd)
+      route -n add 10.53.10.53 -blackhole
+      ;;
+    linux)
+      #
+      # "blackhole" routing entries generate EINVAL locally.
+      # This is not the silent discard that blackhole routing
+      # entries should produce.
+      #
+      # if [ "$use_ip" ]; then
+      #   ip route add blackhole 10.53.10.53
+      # fi
+      ;;
+    netbsd)
+      route -n add 10.53.10.53 127.0.0.1 -blackhole
+      ;;
+  esac
+}
+
+delete_blackhole() {
+  case "$sys" in
+    darwin)
+      route -n delete 10.53.10.53 127.0.0.1 -blackhole
+      ;;
+    freebsd)
+      route -n delete 10.53.10.53 -blackhole
+      ;;
+    linux)
+      #
+      # "blackhole" routing entries generate EINVAL locally.
+      # This is not the silent discard that blackhole routing
+      # entries should produce.
+      #
+      # if [ "$use_ip" ]; then
+      #   ip route add blackhole 10.53.10.53
+      # fi
+      ;;
+    netbsd)
+      route -n delete 10.53.10.53 127.0.0.1 -blackhole
+      ;;
+  esac
+}
+
 #
 # 'max', 'i' and 'ns' are used to compute the interface identifier for
 # systems that need it and must be unique for each interface (e.g. lo:$int).
@@ -209,6 +260,10 @@ case $1 in
         esac
       done
     done
+    case "$1" in
+      start | up) add_blackhole ;;
+      stop | down) delete_blackhole ;;
+    esac
     ;;
   *)
     echo "Usage: $0 { up | down }"
