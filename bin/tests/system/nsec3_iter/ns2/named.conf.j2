@@ -1,0 +1,19 @@
+// validating resolver
+
+{% set ans1 = Nameserver("ans1") %}
+
+options {
+	{% include_indented "_common/options.conf.j2" %}
+	dnssec-validation yes;
+};
+
+{% include "_common/controls.conf.j2" %}
+
+{% include "_common/root.hint.conf" %}
+
+zone "tld.test" {
+	type static-stub;
+	server-addresses { @ans1.ip@; };
+};
+
+{% include "_common/trusted.conf.j2" %}
