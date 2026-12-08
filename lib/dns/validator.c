@@ -4107,6 +4107,23 @@ validator_start(void *arg) {
 		INSIST(dns_rdataset_isassociated(val->rdataset));
 		INSIST(dns_rdataset_isassociated(val->sigrdataset));
 
+		/*
+		 * An answer is validated before it is cached, so
+		 * 'max-records-per-type' has not been applied to it yet.
+		 * Verifying a signature sorts and digests the whole RRset,
+		 * and is charged as one validation whatever the size of
+		 * the RRset, so don't validate an RRset that the cache is
+		 * going to refuse anyway.
+		 */
+		if (val->view->maxrrperset != 0 &&
+		    dns_rdataset_count(val->rdataset) > val->view->maxrrperset)
+		{
+			validator_log(val, ISC_LOG_DEBUG(3),
+				      "too many records (must not exceed %u)",
+				      val->view->maxrrperset);
+			CLEANUP(ISC_R_QUOTA);
+		}
+
 		result = selfsigned_dnskey(val);
 		switch (result) {
 		case ISC_R_QUOTA:
