@@ -1498,6 +1498,7 @@ executable(
     sources: default_sanitize_options,
     dependencies: [
         libisc_dep,
+        libdns_dep,
     ],
 )
 
