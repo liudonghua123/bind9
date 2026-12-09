@@ -11,6 +11,8 @@
 
 from datetime import timedelta
 
+import shutil
+
 import pytest
 
 from isctest.util import param
@@ -50,6 +52,7 @@ OFFSETS["step6-s"] = OFFSETS["step5-s"] - int(KSK_CONFIG["purge-keys"].total_sec
 def bootstrap():
     data = {
         "tlds": [],
+        "pc_tlds": [],
         "trust_anchors": [],
         "testconf": "ksk-doubleksk",
     }
@@ -66,6 +69,15 @@ def bootstrap():
 
         data["tlds"].append(tld_name)
 
+    # Parent and child on same server.
+    tld_name = "pc"
+    delegations = configure_ksk_doubleksk(tld_name, child_name="a.b.c.d.e.f.g")
+    tld = configure_tld(tld_name, delegations)
+    tlds.append(tld)
+    data["tlds"].append(tld_name)
+    data["pc_tlds"].append(tld_name)
+    shutil.copy(f"ns2/{tld_name}.db.signed", "ns3/")
+
     ta = configure_root(tlds)
     data["trust_anchors"].append(ta)
 
@@ -73,15 +85,16 @@ def bootstrap():
 
 
 @pytest.mark.parametrize(
-    "tld",
+    "testzone, suffix",
     [
-        param("autosign"),
-        param("manual"),
+        param("ksk-doubleksk.autosign", "autosign"),
+        param("ksk-doubleksk.manual", "manual"),
+        param("a.b.c.d.e.f.g.pc", "autosign"),
     ],
 )
-def test_ksk_doubleksk_step1(tld, ns3, default_algorithm):
-    zone = f"step1.ksk-doubleksk.{tld}"
-    policy = f"{POLICY}-{tld}"
+def test_ksk_doubleksk_step1(testzone, suffix, ns3, default_algorithm):
+    zone = f"step1.{testzone}"
+    policy = f"{POLICY}-{suffix}"
 
     isctest.kasp.wait_keymgr_done(ns3, zone)
 
@@ -107,19 +120,20 @@ def test_ksk_doubleksk_step1(tld, ns3, default_algorithm):
 
 
 @pytest.mark.parametrize(
-    "tld",
+    "testzone, suffix",
     [
-        param("autosign"),
-        param("manual"),
+        param("ksk-doubleksk.autosign", "autosign"),
+        param("ksk-doubleksk.manual", "manual"),
+        param("a.b.c.d.e.f.g.pc", "autosign"),
     ],
 )
-def test_ksk_doubleksk_step2(tld, ns3, default_algorithm):
-    zone = f"step2.ksk-doubleksk.{tld}"
-    policy = f"{POLICY}-{tld}"
+def test_ksk_doubleksk_step2(testzone, suffix, ns3, default_algorithm):
+    zone = f"step2.{testzone}"
+    policy = f"{POLICY}-{suffix}"
 
     isctest.kasp.wait_keymgr_done(ns3, zone)
 
-    if tld == "manual":
+    if suffix == "manual":
         # Same as step 1.
         step = {
             "zone": zone,
@@ -168,19 +182,20 @@ def test_ksk_doubleksk_step2(tld, ns3, default_algorithm):
 
 
 @pytest.mark.parametrize(
-    "tld",
+    "testzone, suffix",
     [
-        param("autosign"),
-        param("manual"),
+        param("ksk-doubleksk.autosign", "autosign"),
+        param("ksk-doubleksk.manual", "manual"),
+        param("a.b.c.d.e.f.g.pc", "autosign"),
     ],
 )
-def test_ksk_doubleksk_step3(tld, ns3, default_algorithm):
-    zone = f"step3.ksk-doubleksk.{tld}"
-    policy = f"{POLICY}-{tld}"
+def test_ksk_doubleksk_step3(testzone, suffix, ns3, default_algorithm):
+    zone = f"step3.{testzone}"
+    policy = f"{POLICY}-{suffix}"
 
     isctest.kasp.wait_keymgr_done(ns3, zone)
 
-    if tld == "manual":
+    if suffix == "manual":
         # Same as step 2, but DNSKEY has become OMNIPRESENT.
         step = {
             "zone": zone,
@@ -246,6 +261,7 @@ def test_ksk_doubleksk_step3(tld, ns3, default_algorithm):
     }
     isctest.kasp.check_rollover_step(ns3, KSK_CONFIG, policy, step)
 
+    tld = zone.rsplit(".", 1)[-1]
     with ns3.watch_log_from_start() as watcher:
         watcher.wait_for_line(
             f"zone {zone}/IN (signed): dsyncfetch: send NOTIFY(CDS) query to scanner.{tld}"
@@ -253,19 +269,20 @@ def test_ksk_doubleksk_step3(tld, ns3, default_algorithm):
 
 
 @pytest.mark.parametrize(
-    "tld",
+    "testzone, suffix",
     [
-        param("autosign"),
-        param("manual"),
+        param("ksk-doubleksk.autosign", "autosign"),
+        param("ksk-doubleksk.manual", "manual"),
+        param("a.b.c.d.e.f.g.pc", "autosign"),
     ],
 )
-def test_ksk_doubleksk_step4(tld, ns3, default_algorithm):
-    zone = f"step4.ksk-doubleksk.{tld}"
-    policy = f"{POLICY}-{tld}"
+def test_ksk_doubleksk_step4(testzone, suffix, ns3, default_algorithm):
+    zone = f"step4.{testzone}"
+    policy = f"{POLICY}-{suffix}"
 
     isctest.kasp.wait_keymgr_done(ns3, zone)
 
-    if tld == "manual":
+    if suffix == "manual":
         # Same as step 3, but DS has become HIDDEN/OMNIPRESENT.
         step = {
             "zone": zone,
@@ -321,15 +338,16 @@ def test_ksk_doubleksk_step4(tld, ns3, default_algorithm):
 
 
 @pytest.mark.parametrize(
-    "tld",
+    "testzone, suffix",
     [
-        param("autosign"),
-        param("manual"),
+        param("ksk-doubleksk.autosign", "autosign"),
+        param("ksk-doubleksk.manual", "manual"),
+        param("a.b.c.d.e.f.g.pc", "autosign"),
     ],
 )
-def test_ksk_doubleksk_step5(tld, ns3, default_algorithm):
-    zone = f"step5.ksk-doubleksk.{tld}"
-    policy = f"{POLICY}-{tld}"
+def test_ksk_doubleksk_step5(testzone, suffix, ns3, default_algorithm):
+    zone = f"step5.{testzone}"
+    policy = f"{POLICY}-{suffix}"
 
     isctest.kasp.wait_keymgr_done(ns3, zone)
 
@@ -360,15 +378,16 @@ def test_ksk_doubleksk_step5(tld, ns3, default_algorithm):
 
 
 @pytest.mark.parametrize(
-    "tld",
+    "testzone, suffix",
     [
-        param("autosign"),
-        param("manual"),
+        param("ksk-doubleksk.autosign", "autosign"),
+        param("ksk-doubleksk.manual", "manual"),
+        param("a.b.c.d.e.f.g.pc", "autosign"),
     ],
 )
-def test_ksk_doubleksk_step6(tld, ns3, default_algorithm):
-    zone = f"step6.ksk-doubleksk.{tld}"
-    policy = f"{POLICY}-{tld}"
+def test_ksk_doubleksk_step6(testzone, suffix, ns3, default_algorithm):
+    zone = f"step6.{testzone}"
+    policy = f"{POLICY}-{suffix}"
 
     isctest.kasp.wait_keymgr_done(ns3, zone)
 
