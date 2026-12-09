@@ -39,6 +39,8 @@
 #define NOTIFY_SETFLAG(n, f) atomic_fetch_or(&(n)->flags, (f))
 #define NOTIFY_CLRFLAG(n, f) atomic_fetch_and(&(n)->flags, ~(f))
 
+#define EDNS_BUFSIZE 2048
+
 #define TIME_ADD(a, b, c)                                           \
 	do {                                                        \
 		isc_interval_t _i;                                  \
@@ -307,6 +309,42 @@ notify_createmessage(dns_notify_t *notify, dns_message_t **messagep) {
 	temprdataset = NULL;
 	temprdata = NULL;
 	tempname = NULL;
+
+	/* EDNS Report-Channel */
+
+	if (notify->type == dns_rdatatype_soa) {
+		/*
+		 * Report-Channel is only for Generalized DNS Notifications
+		 * for now, but there is no technical restriction that we
+		 * could set the option on NOTIFY(SOA) too.
+		 */
+		goto soa_cleanup;
+	}
+
+	dns_fixedname_t fixed;
+	dns_name_t *rad = dns_fixedname_initname(&fixed);
+
+	if (dns_zone_getrad(notify->zone, rad) != ISC_R_SUCCESS) {
+		goto soa_cleanup;
+	}
+
+	if (rad != NULL && !dns_name_isroot(rad)) {
+		dns_message_ednsinit(message, 0, EDNS_BUFSIZE, 0, 1);
+		dns_ednsopt_t option = {
+			.code = DNS_OPT_REPORT_CHANNEL,
+			.length = rad->length,
+			.value = rad->ndata,
+		};
+		result = dns_message_ednsaddopt(message, &option);
+		if (result == ISC_R_SUCCESS) {
+			result = dns_message_setopt(message);
+		}
+		if (result != ISC_R_SUCCESS) {
+			notify_log(notify, ISC_LOG_DEBUG(1),
+				   "notify: error adding report-channel (%s)",
+				   isc_result_totext(result));
+		}
+	}
 
 soa_cleanup:
 	if (node != NULL) {
