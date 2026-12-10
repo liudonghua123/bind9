@@ -512,9 +512,6 @@ trynsec3:
 			if (nsec3.hash != 1) {
 				continue;
 			}
-			if (nsec3.next.length > NSEC3_MAX_HASH_LENGTH) {
-				continue;
-			}
 			/*
 			 * If there are too many iterations assume bad things
 			 * are happening and bail out early. Treat as if the
