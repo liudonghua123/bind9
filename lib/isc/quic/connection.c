@@ -3169,6 +3169,7 @@ isc_quic_conn_push_packet(isc_quic_conn_t *conn, isc_constregion_t packet,
 			  isc_sockaddr_t *local, isc_sockaddr_t *peer) {
 	isc_result_t result;
 	ngtcp2_path path;
+	uint8_t alert;
 	int r;
 
 	REQUIRE(VALID_CONNECTION(conn));
@@ -3198,6 +3199,12 @@ isc_quic_conn_push_packet(isc_quic_conn_t *conn, isc_constregion_t packet,
 		result = ISC_R_CANCELED;
 		break;
 	case NGTCP2_ERR_CRYPTO:
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+		alert = ngtcp2_conn_get_tls_alert2(conn->inner);
+#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
+		alert = ngtcp2_conn_get_tls_alert(conn->inner);
+#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
+		ngtcp2_ccerr_set_tls_alert(&conn->ccerr, alert, NULL, 0);
 		result = ISC_R_CRYPTOFAILURE;
 		break;
 	case NGTCP2_ERR_RETRY:
