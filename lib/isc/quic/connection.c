@@ -241,6 +241,11 @@ update_key_cb(ngtcp2_conn *ngconn, uint8_t *rx_secret, uint8_t *tx_secret,
 	      const uint8_t *current_tx_secret, size_t secretlen,
 	      void *user_data);
 
+static int
+stream_reset_cb(ngtcp2_conn *ngconn, int64_t stream_id, uint64_t final_size,
+		uint64_t app_error_code, void *user_data,
+		void *stream_user_data);
+
 static void
 delete_crypto_aead_ctx_cb(ngtcp2_conn *ngconn, ngtcp2_crypto_aead_ctx *ngctx,
 			  void *user_data);
@@ -308,6 +313,7 @@ static const ngtcp2_callbacks client_cb = {
 #endif /* NGTCP2_CALLBACKS_V3 */
 	.remove_connection_id = remove_connection_id_cb,
 	.update_key = update_key_cb,
+	.stream_reset = stream_reset_cb,
 	.delete_crypto_aead_ctx = delete_crypto_aead_ctx_cb,
 	.delete_crypto_cipher_ctx = delete_crypto_cipher_ctx_cb,
 #ifndef NGTCP2_CALLBACKS_V3
@@ -345,6 +351,7 @@ static const ngtcp2_callbacks server_cb = {
 #endif /* !NGTCP2_CALLBACKS_V3 */
 	.remove_connection_id = remove_connection_id_cb,
 	.update_key = update_key_cb,
+	.stream_reset = stream_reset_cb,
 	.delete_crypto_aead_ctx = delete_crypto_aead_ctx_cb,
 	.delete_crypto_cipher_ctx = delete_crypto_cipher_ctx_cb,
 #ifndef NGTCP2_CALLBACKS_V3
@@ -1543,6 +1550,28 @@ cleanup:
 	}
 
 	return NGTCP2_ERR_CALLBACK_FAILURE;
+}
+
+static int
+stream_reset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, int64_t stream_id,
+		uint64_t final_size, uint64_t app_error_code, void *user_data,
+		void *stream_user_data) {
+	isc__quic_stream_t *stream = stream_user_data;
+	isc_quic_conn_t *conn = user_data;
+	isc_result_t result;
+
+	if (conn->cb != NULL && conn->cb->stream_reset != NULL) {
+		result = conn->cb->stream_reset(
+			isc_quic_conn_ref(conn), conn->cbarg, stream_id,
+			stream->data, final_size, app_error_code);
+		isc_quic_conn_unref(conn);
+
+		if (result != ISC_R_SUCCESS) {
+			return NGTCP2_ERR_CALLBACK_FAILURE;
+		}
+	}
+
+	return 0;
 }
 
 static void

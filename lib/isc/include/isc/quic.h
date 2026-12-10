@@ -163,6 +163,14 @@ struct isc_quic_conn_callbacks {
 
 	/**
 	 * \brief
+	 * Callback function for when a stream is reset by the peer.
+	 */
+	isc_result_t (*stream_reset)(isc_quic_conn_t *conn, void *cbarg,
+				     int64_t stream_id, void *stream_data,
+				     uint64_t final_size, uint64_t error_code);
+
+	/**
+	 * \brief
 	 * Callback function for when there is data to be read in a stream.
 	 *
 	 * Called by isc_quic_conn_push_packet when there is data to be read
