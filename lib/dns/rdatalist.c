@@ -212,6 +212,16 @@ dns__rdatalist_addnoqname(dns_rdataset_t *rdataset, dns_linkedname_t *name,
 	REQUIRE(rdataset != NULL);
 	REQUIRE(DNS_NAME_VALID(dns_linkedname_name(name)));
 
+	ISC_LIST_FOREACH(name->list, rdset, link) {
+		if (rdset->rdclass == rdataset->rdclass &&
+		    dns_rdatatype_isnsec(rdset->type) &&
+		    findproof(name, rdataset->rdclass, rdset->type, &neg,
+			      &negsig))
+		{
+			type = rdset->type;
+		}
+	}
+
 	if (!findproof(name, rdataset->rdclass, type, &neg, &negsig)) {
 		return ISC_R_NOTFOUND;
 	}
@@ -243,8 +253,18 @@ dns__rdatalist_getnoqname(dns_rdataset_t *rdataset, dns_name_t *name,
 
 	REQUIRE(DNS_NAME_VALID(dns_linkedname_name(noqname)));
 
-	if (!findproof(noqname, rdataset->rdclass, rdataset->rdlist.noqnametype,
-		       &tneg, &tnegsig))
+	dns_rdatatype_t type = dns_rdatatype_none;
+
+	ISC_LIST_FOREACH(noqname->list, rdset, link) {
+		if (rdset->rdclass == rdataset->rdclass &&
+		    dns_rdatatype_isnsec(rdset->type))
+		{
+			type = rdset->type;
+		}
+	}
+
+	if (type == dns_rdatatype_none ||
+	    !findproof(noqname, rdataset->rdclass, type, &tneg, &tnegsig))
 	{
 		return ISC_R_NOTFOUND;
 	}
