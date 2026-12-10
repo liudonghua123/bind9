@@ -72,15 +72,37 @@ struct isc__quic_stream {
 	bool rdopen;
 	bool wropen;
 	void *data;
-	size_t last_acked_offset;
-	ISC_LIST(isc__quic_stream_data_t) ack_data;
+
+	/**
+	 * \brief
+	 * Unsent index of the unsent data cursor.
+	 */
+	size_t partial;
+
+	/**
+	 * \brief
+	 * Acknowledge offset of the first chunk in `outgoing`.
+	 */
+	size_t head_offset;
+
+	/**
+	 * \brief
+	 * Cursor of unsent data chunk in `outgoing`.
+	 */
+	isc__quic_stream_data_t *pkt_head;
+
+	/**
+	 * \brief
+	 * Queue of unsent and unacknowledged stream data chunks.
+	 */
+	ISC_LIST(isc__quic_stream_data_t) outgoing;
+
 	ISC_LINK(isc__quic_stream_t) link;
 };
 
 struct isc__quic_stream_data {
 	bool finish;
 	bool zerortt;
-	int64_t stream_id;
 	size_t length;
 	void *dataarg;
 	ISC_LINK(isc__quic_stream_data_t) link;
@@ -631,18 +653,13 @@ destroy(isc_quic_conn_t *conn) {
 #endif /* NGTCP2_VERSION_NUM >= 0x011700 */
 
 	ISC_LIST_FOREACH(conn->streams, stream, link) {
-		ISC_LIST_FOREACH(stream->ack_data, data, link) {
+		ISC_LIST_FOREACH(stream->outgoing, data, link) {
 			isc_mem_put(
 				mctx, data,
 				STRUCT_FLEX_SIZE(data, bytes, data->length));
 		}
 
 		isc_mem_put(mctx, stream, sizeof(*stream));
-	}
-
-	ISC_LIST_FOREACH(conn->outgoing_stream_data, data, link) {
-		isc_mem_put(mctx, data,
-			    STRUCT_FLEX_SIZE(data, bytes, data->length));
 	}
 
 #ifdef HAVE_OPENSSL_3
@@ -965,7 +982,7 @@ abandon_streams(isc_quic_conn_t *conn) {
 	ISC_LIST_FOREACH(conn->streams, stream, link) {
 		ISC_LIST_UNLINK(conn->streams, stream, link);
 
-		ISC_LIST_FOREACH(stream->ack_data, data, link) {
+		ISC_LIST_FOREACH(stream->outgoing, data, link) {
 			isc_mem_put(
 				conn->mem.user_data, data,
 				STRUCT_FLEX_SIZE(data, bytes, data->length));
@@ -1233,99 +1250,163 @@ pull_packet_nodata(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
 static isc_result_t
 pull_packet_connected(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
 		      isc_sockaddr_t *from, isc_sockaddr_t *to) {
-	isc__quic_stream_data_t *data;
+	isc__quic_stream_data_t *next;
 	isc_nanosecs_t timestamp;
 	ngtcp2_path_storage ps;
-	isc__quic_stream_t *stream;
+	ngtcp2_ssize datalen, r;
 	isc_result_t result;
-	ngtcp2_ssize r;
-	int64_t stream_id;
-	size_t total;
-	ssize_t single;
 	uint32_t flags;
+	size_t len;
 
 	CHECK_STATE(conn, QUIC_CONN_STATE_CONNECTED);
 
-	if (ISC_LIST_EMPTY(conn->outgoing_stream_data)) {
+	if (ISC_LIST_EMPTY(conn->streams)) {
 		return pull_packet_nodata(conn, out, written, from, to);
 	}
 
 	ngtcp2_path_storage_zero(&ps);
 
 	timestamp = isc_time_monotonic();
-	total = 0;
-	flags = NGTCP2_WRITE_STREAM_FLAG_MORE;
-	while (flags != NGTCP2_WRITE_STREAM_FLAG_NONE) {
-		data = ISC_LIST_HEAD(conn->outgoing_stream_data);
+	r = 0;
 
-		if (ISC_LIST_NEXT(data, link) == NULL) {
-			flags = NGTCP2_WRITE_STREAM_FLAG_NONE;
+	/*
+	 * Multilevel Feedback Queue (MLFQ) Stream Scheduling
+	 *
+	 * For each packet pull operation, all streams start at Queue 1.
+	 *
+	 * Inside Queue N, each stream writes at most 512-bytes of data
+	 * chunk until the packet is complete. Streams that wrote any data
+	 * during the process are demoted to Queue N+1.
+	 *
+	 * In reality we use a single queue since the requeuing streams while
+	 * iterating accomplish the same result. This quirk also allows streams
+	 * that didn't write any data to bubble up, preventing a single large
+	 * stream to fill every packet.
+	 *
+	 * TODO(aydin): Can stream priorities help?
+	 */
+	ISC_LIST_FOREACH(conn->streams, stream, link) {
+		flags = NGTCP2_WRITE_STREAM_FLAG_MORE |
+			NGTCP2_WRITE_STREAM_FLAG_PADDING;
+
+		if (ISC_LIST_EMPTY(stream->outgoing)) {
+			continue;
 		}
 
-		if (data->finish) {
+		/*
+		 * We haven't sent any stream data or all of the sent
+		 * ones were acknowledged.
+		 *
+		 * Either way, start from the beginning since the outgoing queue
+		 * isn't empty.
+		 */
+		if (stream->pkt_head == NULL) {
+			stream->pkt_head = ISC_LIST_HEAD(stream->outgoing);
+		}
+
+		/*
+		 * We are done with this chunk. Continue if there are any more
+		 * data.
+		 */
+		if (stream->pkt_head->length == stream->partial) {
+			next = ISC_LIST_NEXT(stream->pkt_head, link);
+			if (next == NULL) {
+				continue;
+			}
+			stream->partial = 0;
+			stream->pkt_head = next;
+		}
+
+		len = ISC_MIN(stream->pkt_head->length - stream->partial, 512);
+
+		if (stream->pkt_head->finish &&
+		    len == stream->pkt_head->length - stream->partial)
+		{
 			flags |= NGTCP2_WRITE_STREAM_FLAG_FIN;
 		}
 
-		stream_id = data->stream_id;
-		r = ngtcp2_conn_write_stream(conn->inner, &ps.path, NULL,
-					     out.base, out.length, &single,
-					     flags, stream_id, data->bytes,
-					     data->length, timestamp);
-		if (r < 0 && r != NGTCP2_ERR_WRITE_MORE) {
-			ngtcp2_conn_update_pkt_tx_time(conn->inner,
-						       isc_time_monotonic());
-
+		r = ngtcp2_conn_write_stream(
+			conn->inner, &ps.path, NULL, out.base, out.length,
+			&datalen, flags, stream->id,
+			stream->pkt_head->bytes + stream->partial, len,
+			timestamp);
+		if (r < 0) {
 			switch (r) {
-			case NGTCP2_ERR_NOMEM:
-				return ISC_R_NOMEMORY;
-			case NGTCP2_ERR_STREAM_SHUT_WR:
 			case NGTCP2_ERR_STREAM_NOT_FOUND:
-				ISC_LIST_UNLINK(conn->outgoing_stream_data,
-						data, link);
-				isc_mem_put(conn->mem.user_data, data,
-					    STRUCT_FLEX_SIZE(data, bytes,
-							     data->length));
+				stream->rdopen = false;
+				FALLTHROUGH;
+			case NGTCP2_ERR_STREAM_SHUT_WR:
+				INSIST(datalen == -1);
+				stream->wropen = false;
+				continue;
+			case NGTCP2_ERR_WRITE_MORE:
+				INSIST(datalen >= 0);
+				stream->partial += datalen;
+				/*
+				 * Look at this stream again if there is any
+				 * space left after the remaining streams.
+				 */
+				ISC_LIST_UNLINK(conn->streams, stream, link);
+				ISC_LIST_ENQUEUE(conn->streams, stream, link);
 				continue;
 			case NGTCP2_ERR_PKT_NUM_EXHAUSTED:
 				return ISC_R_NOMORE;
-			case NGTCP2_ERR_CALLBACK_FAILURE:
-				return ISC_R_FAILURE;
-			case NGTCP2_ERR_INVALID_ARGUMENT:
-				return ISC_R_NOSPACE;
+			case NGTCP2_ERR_NOMEM:
+				return ISC_R_NOMEMORY;
 			case NGTCP2_ERR_STREAM_DATA_BLOCKED:
-				return ISC_R_IOERROR;
-			case NGTCP2_ERR_WRITE_MORE:
-				UNREACHABLE();
+				INSIST(datalen == -1);
+				continue;
 			default:
 				return ISC_R_FAILURE;
 			}
 		}
 
-		ISC_LIST_UNLINK(conn->outgoing_stream_data, data, link);
-#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
-		stream = ngtcp2_conn_get_stream_user_data2(conn->inner,
-							   stream_id);
-#else  /* NGTCP2_VERSION_NUM >= 0x011700 */
-		stream = ngtcp2_conn_get_stream_user_data(conn->inner,
-							  stream_id);
-#endif /* NGTCP2_VERSION_NUM >= 0x011700 */
-		INSIST(stream != NULL);
-		ISC_LIST_APPEND(stream->ack_data, data, link);
+		/* ngtcp2 decided to finish to packet */
 
-		if (r > 0) {
-			total += r;
+		if (datalen > 0) {
+			/*
+			 * The last write was the packet filling data. Requeue
+			 * to prevent using this stream at the beginning of the
+			 * next packet pull.
+			 *
+			 * Otherwise, a stream can deny others from writing any
+			 * data as long as it can fill a complete packet every
+			 * time.
+			 */
+			ISC_LIST_UNLINK(conn->streams, stream, link);
+			ISC_LIST_ENQUEUE(conn->streams, stream, link);
+			stream->partial += datalen;
 		}
 
-		if (r == 0) {
-			break;
-		}
+		break;
+	}
+
+	/*
+	 * Ran out of stream data to write before filling out the packet.
+	 *
+	 * An empty write without the `NGTCP2_WRITE_STREAM_FLAG_MORE` flag set
+	 * will mark the packet as done.
+	 */
+	if (r == NGTCP2_ERR_WRITE_MORE) {
+		r = ngtcp2_conn_writev_stream(conn->inner, &ps.path, NULL,
+					      out.base, out.length, NULL,
+					      NGTCP2_WRITE_STREAM_FLAG_PADDING,
+					      -1, NULL, 0, timestamp);
 	}
 
 	ngtcp2_conn_update_pkt_tx_time(conn->inner, isc_time_monotonic());
 
-	if (total == 0) {
-		*written = 0;
-		return ISC_R_IGNORE;
+	if (r <= 0) {
+		switch (r) {
+		case 0:
+			return pull_packet_nodata(conn, out, written, from, to);
+		case NGTCP2_ERR_PKT_NUM_EXHAUSTED:
+			return ISC_R_NOMORE;
+		case NGTCP2_ERR_NOMEM:
+			return ISC_R_NOMEMORY;
+		default:
+			return ISC_R_FAILURE;
+		}
 	}
 
 	if (from != NULL) {
@@ -1340,7 +1421,7 @@ pull_packet_connected(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
 		INSIST(result == ISC_R_SUCCESS);
 	}
 
-	*written = total;
+	*written = r;
 
 	return ISC_R_SUCCESS;
 }
@@ -1628,18 +1709,35 @@ acked_stream_data_offset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 			    uint64_t datalen, void *user_data,
 			    void *stream_user_data) {
 	isc_quic_stream_data_info_t info;
+	isc__quic_stream_data_t *data;
 	isc__quic_stream_t *stream = stream_user_data;
 	isc_quic_conn_t *conn = user_data;
-	uint64_t last_acked_offset = stream->last_acked_offset;
+	uint64_t cursor = stream->head_offset;
 
 	INSIST(stream->id == stream_id);
 
-	ISC_LIST_FOREACH(stream->ack_data, data, link) {
-		if (last_acked_offset + data->length > offset + datalen) {
+	for (;;) {
+		data = ISC_LIST_HEAD(stream->outgoing);
+		if (data == NULL) {
 			break;
 		}
-		last_acked_offset += data->length;
-		ISC_LIST_UNLINK(stream->ack_data, data, link);
+
+		if (cursor + data->length > offset + datalen) {
+			break;
+		}
+
+		if (data == stream->pkt_head) {
+			if (stream->partial != data->length) {
+				break;
+			}
+
+			stream->partial = 0;
+			stream->pkt_head = ISC_LIST_NEXT(stream->pkt_head,
+							 link);
+		}
+
+		cursor += data->length;
+		ISC_LIST_DEQUEUE(stream->outgoing, data, link);
 
 		if (conn->cb != NULL && conn->cb->data_acked != NULL) {
 			info = (isc_quic_stream_data_info_t){
@@ -1657,7 +1755,7 @@ acked_stream_data_offset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 			    STRUCT_FLEX_SIZE(data, bytes, data->length));
 	}
 
-	stream->last_acked_offset = offset;
+	stream->head_offset = cursor;
 
 	return 0;
 }
@@ -1677,7 +1775,7 @@ stream_open_cb(ngtcp2_conn *ngconn, int64_t stream_id, void *user_data) {
 		 * bit set. (RFC9000, Section 2.1)
 		 */
 		.wropen = (stream_id & 0x02) == 0x00,
-		.ack_data = ISC_LIST_INITIALIZER,
+		.outgoing = ISC_LIST_INITIALIZER,
 		.link = ISC_LINK_INITIALIZER,
 	};
 
@@ -1707,18 +1805,42 @@ stream_close_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 		int64_t stream_id, uint64_t app_error_code, void *user_data,
 		void *stream_user_data) {
 	isc_quic_application_error_kind_t kind;
+	isc_quic_stream_data_info_t info;
 	isc__quic_stream_t *stream = stream_user_data;
 	isc_quic_conn_t *conn = user_data;
+	isc_constregion_t region;
 	isc_result_t result;
 	int r = 0;
 
-	ISC_LIST_FOREACH(stream->ack_data, data, link) {
-		ISC_LIST_DEQUEUE(stream->ack_data, data, link);
+	stream->rdopen = false;
+	stream->wropen = false;
+
+	info = (isc_quic_stream_data_info_t){
+		.stream_id = stream_id,
+		.stream_data = stream->data,
+	};
+
+	ISC_LIST_FOREACH(stream->outgoing, data, link) {
+		ISC_LIST_DEQUEUE(stream->outgoing, data, link);
+
+		if (conn->cb != NULL && conn->cb->data_abandoned != NULL) {
+			region = (isc_constregion_t){
+				.length = data->length,
+				.base = data->bytes,
+			};
+
+			result = conn->cb->data_abandoned(
+				isc_quic_conn_ref(conn), conn->cbarg, info,
+				region);
+			if (result != ISC_R_SUCCESS) {
+				r = NGTCP2_ERR_CALLBACK_FAILURE;
+			}
+			isc_quic_conn_unref(conn);
+		}
+
 		isc_mem_put(conn->mem.user_data, data,
 			    STRUCT_FLEX_SIZE(data, bytes, data->length));
 	}
-
-	ISC_LIST_UNLINK(conn->streams, stream, link);
 
 	if (conn->cb != NULL && conn->cb->stream_closed != NULL) {
 		if (flags & NGTCP2_STREAM_CLOSE_FLAG_APP_ERROR_CODE_SET) {
@@ -1728,12 +1850,15 @@ stream_close_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 		}
 
 		result = conn->cb->stream_closed(
-			conn, conn->cbarg, stream_id, stream->data, kind,
-			app_error_code, app_error_code);
+			isc_quic_conn_ref(conn), conn->cbarg, stream_id,
+			stream->data, kind, app_error_code, app_error_code);
 		if (result != ISC_R_SUCCESS) {
 			r = NGTCP2_ERR_CALLBACK_FAILURE;
 		}
+		isc_quic_conn_unref(conn);
 	}
+
+	ISC_LIST_UNLINK(conn->streams, stream, link);
 
 	isc_mem_put(conn->mem.user_data, stream, sizeof(*stream));
 
@@ -2156,23 +2281,59 @@ recv_stop_sending_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 		     int64_t stream_id ISC_ATTR_UNUSED,
 		     uint64_t app_error_code ISC_ATTR_UNUSED, void *user_data,
 		     void *stream_user_data) {
+	isc_quic_stream_data_info_t info;
+	isc__quic_stream_data_t *data, *next;
 	isc__quic_stream_t *stream = stream_user_data;
+	isc_constregion_t region;
 	isc_quic_conn_t *conn = user_data;
-	isc_mem_t *mctx = conn->mem.user_data;
+	isc_result_t result;
+	int r = 0;
 
 	stream->wropen = false;
+
+	info = (isc_quic_stream_data_info_t){
+		.stream_id = stream_id,
+		.stream_data = stream->data,
+	};
 
 	/*
 	 * `STOP_SENDING` does not close the stream yet but no data will be
 	 * acked from now on.
 	 */
-	ISC_LIST_FOREACH(stream->ack_data, data, link) {
-		ISC_LIST_DEQUEUE(stream->ack_data, data, link);
-		isc_mem_put(mctx, data,
-			    STRUCT_FLEX_SIZE(data, bytes, data->length));
+
+	data = stream->pkt_head != NULL ? stream->pkt_head
+					: ISC_LIST_HEAD(stream->outgoing);
+	if (stream->partial != 0) {
+		data = ISC_LIST_NEXT(data, link);
 	}
 
-	return 0;
+	while (data != NULL) {
+		next = ISC_LIST_NEXT(data, link);
+		ISC_LIST_UNLINK(stream->outgoing, data, link);
+
+		if (conn->cb != NULL && conn->cb->data_abandoned != NULL) {
+			region = (isc_constregion_t){
+				.length = data->length,
+				.base = data->bytes,
+			};
+
+			result = conn->cb->data_abandoned(
+				isc_quic_conn_ref(conn), conn->cbarg, info,
+				region);
+			if (result != ISC_R_SUCCESS) {
+				r = NGTCP2_ERR_CALLBACK_FAILURE;
+			}
+
+			isc_quic_conn_unref(conn);
+		}
+
+		isc_mem_put(conn->mem.user_data, data,
+			    STRUCT_FLEX_SIZE(data, bytes, data->length));
+
+		data = next;
+	}
+
+	return r;
 }
 #endif /* NGTCP2_CALLBACKS_V4 */
 
@@ -2183,8 +2344,10 @@ stream_close2_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 		 uint64_t tx_app_error_code, void *user_data,
 		 void *stream_user_data) {
 	isc_quic_application_error_kind_t kind;
+	isc_quic_stream_data_info_t info;
 	isc__quic_stream_t *stream = stream_user_data;
 	isc_quic_conn_t *conn = user_data;
+	isc_constregion_t region;
 	isc_result_t result;
 	bool rx, tx;
 	int r = 0;
@@ -2192,8 +2355,29 @@ stream_close2_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 	stream->rdopen = false;
 	stream->wropen = false;
 
-	ISC_LIST_FOREACH(stream->ack_data, data, link) {
-		ISC_LIST_DEQUEUE(stream->ack_data, data, link);
+	info = (isc_quic_stream_data_info_t){
+		.stream_id = stream_id,
+		.stream_data = stream->data,
+	};
+
+	ISC_LIST_FOREACH(stream->outgoing, data, link) {
+		ISC_LIST_DEQUEUE(stream->outgoing, data, link);
+
+		if (conn->cb != NULL && conn->cb->data_abandoned != NULL) {
+			region = (isc_constregion_t){
+				.length = data->length,
+				.base = data->bytes,
+			};
+
+			result = conn->cb->data_abandoned(
+				isc_quic_conn_ref(conn), conn->cbarg, info,
+				region);
+			if (result != ISC_R_SUCCESS) {
+				r = NGTCP2_ERR_CALLBACK_FAILURE;
+			}
+			isc_quic_conn_unref(conn);
+		}
+
 		isc_mem_put(conn->mem.user_data, data,
 			    STRUCT_FLEX_SIZE(data, bytes, data->length));
 	}
@@ -2851,7 +3035,6 @@ isc_quic_conn_client_create(isc_mem_t *mctx, isc_quic_router_t *router,
 		.router = isc_quic_router_ref(router),
 		.alpn = { .len = options->alpn.length },
 		.streams = ISC_LIST_INITIALIZER,
-		.outgoing_stream_data = ISC_LIST_INITIALIZER,
 		.cb = callbacks,
 		.cbarg = callback_arg,
 #ifdef HAVE_OPENSSL_3
@@ -3016,7 +3199,6 @@ isc_quic_conn_server_create(isc_mem_t *mctx, isc_quic_router_t *router,
 		.router = isc_quic_router_ref(router),
 		.alpn = { .len = options->alpn.length },
 		.streams = ISC_LIST_INITIALIZER,
-		.outgoing_stream_data = ISC_LIST_INITIALIZER,
 		.cb = callbacks,
 		.cbarg = callback_arg,
 #ifdef HAVE_OPENSSL_3
@@ -3387,7 +3569,7 @@ isc_quic_conn_open_bidi_stream(isc_quic_conn_t *conn, int64_t *stream_idp,
 		.rdopen = true,
 		.wropen = true,
 		.data = user_data,
-		.ack_data = ISC_LIST_INITIALIZER,
+		.outgoing = ISC_LIST_INITIALIZER,
 		.link = ISC_LINK_INITIALIZER,
 	};
 
@@ -3428,7 +3610,6 @@ isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
 			       STRUCT_FLEX_SIZE(outgoing, bytes, len));
 	*outgoing = (isc__quic_stream_data_t){
 		.finish = fin,
-		.stream_id = stream_id,
 		.length = len,
 		.dataarg = dataarg,
 		.link = ISC_LINK_INITIALIZER,
@@ -3436,7 +3617,7 @@ isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
 	};
 	memmove(outgoing->bytes, data, len);
 
-	ISC_LIST_APPEND(conn->outgoing_stream_data, outgoing, link);
+	ISC_LIST_ENQUEUE(stream->outgoing, outgoing, link);
 
 	return ISC_R_SUCCESS;
 }
