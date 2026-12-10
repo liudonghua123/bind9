@@ -9349,14 +9349,6 @@ rctx_authority_dnssec(respctx_t *rctx) {
 					return ISC_R_COMPLETE;
 				}
 
-				if (dns_name(name) != rctx->ns_name) {
-					log_formerr(fctx,
-						    "%s doesn't match the "
-						    "delegation owner name",
-						    typestr);
-					rctx->result = DNS_R_FORMERR;
-					return ISC_R_COMPLETE;
-				}
 				dns_linkedname_attrs(name)->cache = true;
 				rdataset->attributes.cache = true;
 
