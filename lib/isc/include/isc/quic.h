@@ -153,6 +153,16 @@ struct isc_quic_conn_callbacks {
 
 	/**
 	 * \brief
+	 * Callback function for when a stream could not be closed gracefully or
+	 * abruptly.
+	 *
+	 * Called when the connection is terminated abruptly.
+	 */
+	void (*stream_abandoned)(isc_quic_conn_t *conn, void *cbarg,
+				 int64_t stream_id, void *stream_data);
+
+	/**
+	 * \brief
 	 * Callback function for when there is data to be read in a stream.
 	 *
 	 * Called by isc_quic_conn_push_packet when there is data to be read
