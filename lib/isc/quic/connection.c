@@ -833,6 +833,27 @@ cleanup:
 	return result;
 }
 
+static void
+abandon_streams(isc_quic_conn_t *conn) {
+	INSIST(conn->cb->stream_abandoned != NULL);
+
+	ISC_LIST_FOREACH(conn->streams, stream, link) {
+		ISC_LIST_UNLINK(conn->streams, stream, link);
+
+		ISC_LIST_FOREACH(stream->ack_data, data, link) {
+			isc_mem_put(
+				conn->mem.user_data, data,
+				STRUCT_FLEX_SIZE(data, bytes, data->length));
+		}
+
+		conn->cb->stream_abandoned(isc_quic_conn_ref(conn), conn->cbarg,
+					   stream->id, stream->data);
+		isc_quic_conn_unref(conn);
+
+		isc_mem_put(conn->mem.user_data, stream, sizeof(*stream));
+	}
+}
+
 static isc_result_t
 pull_packet_invalid(isc_quic_conn_t *conn ISC_ATTR_UNUSED,
 		    isc_region_t out ISC_ATTR_UNUSED,
@@ -2707,6 +2728,10 @@ isc_quic_conn_shutdown(isc_quic_conn_t *conn) {
 	if (ngcid->datalen != 0) {
 		cid = (isc_constregion_t){ ngcid->datalen, ngcid->data };
 		(void)isc_quic_router_del_cid(conn->router, cid);
+	}
+
+	if (conn->cb != NULL && conn->cb->stream_abandoned != NULL) {
+		abandon_streams(conn);
 	}
 
 	return ISC_R_SUCCESS;
