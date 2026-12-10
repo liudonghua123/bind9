@@ -214,9 +214,7 @@ dns__rdatalist_addnoqname(dns_rdataset_t *rdataset, dns_linkedname_t *name,
 
 	ISC_LIST_FOREACH(name->list, rdset, link) {
 		if (rdset->rdclass == rdataset->rdclass &&
-		    dns_rdatatype_isnsec(rdset->type) &&
-		    findproof(name, rdataset->rdclass, rdset->type, &neg,
-			      &negsig))
+		    dns_rdatatype_isnsec(rdset->type))
 		{
 			type = rdset->type;
 		}

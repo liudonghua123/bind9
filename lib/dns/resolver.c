@@ -5911,9 +5911,10 @@ validated(void *arg) {
 	inc_stats(res, dns_resstatscounter_valsuccess);
 
 	if (val->proofs[DNS_VALIDATOR_NOQNAMEPROOF] != NULL) {
-		CHECK(dns_rdataset_addnoqname(
+		result = dns_rdataset_addnoqname(
 			val->rdataset, val->proofs[DNS_VALIDATOR_NOQNAMEPROOF],
-			val->noqnametype));
+			val->noqnametype);
+		RUNTIME_CHECK(result == ISC_R_SUCCESS);
 		INSIST(val->sigrdataset != NULL);
 		val->sigrdataset->ttl = val->rdataset->ttl;
 	} else if (gettrust(val->rdataset) == dns_trust_answer) {
