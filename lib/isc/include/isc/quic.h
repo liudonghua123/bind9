@@ -185,6 +185,15 @@ struct isc_quic_conn_callbacks {
 
 	/**
 	 * \brief
+	 * Callback function for when a data chunk can no longer be acknowledged
+	 * by the peer.
+	 */
+	isc_result_t (*data_abandoned)(isc_quic_conn_t *conn, void *cbarg,
+				       isc_quic_stream_data_info_t info,
+				       isc_constregion_t	   data);
+
+	/**
+	 * \brief
 	 * Callback function for when the pushed stream data is acknowledged by
 	 * the endpoint.
 	 */
