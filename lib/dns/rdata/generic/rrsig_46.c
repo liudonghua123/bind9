@@ -127,9 +127,6 @@ fromtext_rrsig(ARGS_FROMTEXT) {
 	 * (RRSIG labels doesn't include the root label, so add one
 	 * to normalize it before checking against the signer.)
 	 */
-	if ((labels + 1) < dns_name_countlabels(signer)) {
-		RETTOK(ISC_R_RANGE);
-	}
 	RETERR(mem_tobuffer(target, signer->ndata, signer->length));
 
 	/*
@@ -277,7 +274,6 @@ fromwire_rrsig(ARGS_FROMWIRE) {
 	isc_region_t sr;
 	dns_name_t name;
 	unsigned char algorithm;
-	unsigned char labels;
 
 	REQUIRE(type == dns_rdatatype_rrsig);
 
@@ -299,7 +295,6 @@ fromwire_rrsig(ARGS_FROMWIRE) {
 	}
 
 	algorithm = sr.base[2];
-	labels = sr.base[3];
 
 	isc_buffer_forward(source, 18);
 	RETERR(mem_tobuffer(target, sr.base, 18));
@@ -309,14 +304,6 @@ fromwire_rrsig(ARGS_FROMWIRE) {
 	 */
 	dns_name_init(&name);
 	RETERR(dns_name_fromwire(&name, source, dctx, target));
-
-	/*
-	 * (RRSIG labels doesn't include the root label, so add one
-	 * to normalize it before checking against the signer.)
-	 */
-	if ((labels + 1) < dns_name_countlabels(&name)) {
-		RETERR(DNS_R_FORMERR);
-	}
 
 	/*
 	 * Sig.

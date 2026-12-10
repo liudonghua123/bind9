@@ -417,9 +417,7 @@ dns_dnssec_verify(const dns_name_t *name, dns_rdataset_t *set, dst_key_t *key,
 	 * for it.
 	 */
 	siglabels = sig.labels + 1;
-	if (siglabels < dns_name_countlabels(dns_name(&sig.signer)) ||
-	    siglabels > labels)
-	{
+	if (siglabels > labels) {
 		inc_stat(dns_dnssecstats_fail);
 		return DNS_R_SIGINVALID;
 	}
