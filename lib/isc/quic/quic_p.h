@@ -47,7 +47,6 @@ struct isc_quic_conn {
 	void *cbarg;
 
 	ISC_LIST(isc__quic_stream_t) streams;
-	ISC_LIST(isc__quic_stream_data_t) outgoing_stream_data;
 
 	/* isc_mem_t resides inside `mem.user_data` */
 	ngtcp2_mem mem;
