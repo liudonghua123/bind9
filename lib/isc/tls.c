@@ -57,7 +57,7 @@
 	(SSL_OP_NO_COMPRESSION | SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION)
 
 void
-isc_tlsctx_free(isc_tlsctx_t **ctxp) {
+isc_tlsctx_detach(isc_tlsctx_t **ctxp) {
 	SSL_CTX *ctx = NULL;
 	REQUIRE(ctxp != NULL && *ctxp != NULL);
 
@@ -68,13 +68,28 @@ isc_tlsctx_free(isc_tlsctx_t **ctxp) {
 }
 
 void
-isc_tlsctx_attach(isc_tlsctx_t *src, isc_tlsctx_t **ptarget) {
-	REQUIRE(src != NULL);
-	REQUIRE(ptarget != NULL && *ptarget == NULL);
+isc_tlsctx_attach(isc_tlsctx_t *tlsctx, isc_tlsctx_t **tlsctxp) {
+	REQUIRE(tlsctx != NULL);
+	REQUIRE(tlsctxp != NULL && *tlsctxp == NULL);
 
-	RUNTIME_CHECK(SSL_CTX_up_ref(src) == 1);
+	RUNTIME_CHECK(SSL_CTX_up_ref(tlsctx) == 1);
 
-	*ptarget = src;
+	*tlsctxp = tlsctx;
+}
+
+isc_tlsctx_t *
+isc_tlsctx_ref(isc_tlsctx_t *tlsctx) {
+	REQUIRE(tlsctx != NULL);
+
+	RUNTIME_CHECK(SSL_CTX_up_ref(tlsctx) == 1);
+
+	return tlsctx;
+}
+
+void
+isc_tlsctx_unref(isc_tlsctx_t *tlsctx) {
+	SSL_CTX *ctx = tlsctx;
+	SSL_CTX_free(ctx);
 }
 
 /*
