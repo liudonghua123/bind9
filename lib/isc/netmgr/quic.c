@@ -232,10 +232,10 @@ constexpr uint32_t listener_magic = ISC_MAGIC('N', 'M', 'q', 'c');
 
 constexpr isc_nanosecs_t closing_multiplier = 3;
 
-static void
+static isc_result_t
 client_handshake_completed_cb(void *cbarg);
 
-static void
+static isc_result_t
 listener_handshake_completed_cb(void *cbarg);
 
 static isc_result_t
@@ -512,7 +512,7 @@ idle_timer_close_uv_cb(uv_handle_t *uvhandle) {
 	isc__networker_unref(worker);
 }
 
-static void
+static isc_result_t
 listener_handshake_completed_cb(void *cbarg) {
 	isc__nm_quic_conn_t *nmconn = cbarg;
 	isc_nmhandle_t *handle;
@@ -527,15 +527,16 @@ listener_handshake_completed_cb(void *cbarg) {
 	result = nmconn->accept_cb(handle, ISC_R_SUCCESS, nmconn->accept_cbarg);
 	if (result != ISC_R_SUCCESS) {
 		nmconn->closing = true;
-		(void)isc_quic_conn_shutdown(nmconn->inner);
+		result = isc_quic_conn_shutdown(nmconn->inner);
 
 		arm_event_timer(nmconn);
 	}
 
 	isc_nmhandle_detach(&handle);
+	return result;
 }
 
-static void
+static isc_result_t
 client_handshake_completed_cb(void *cbarg) {
 	isc__nm_quic_conn_t *nmconn = cbarg;
 	isc_nmhandle_t *handle;
@@ -552,6 +553,8 @@ client_handshake_completed_cb(void *cbarg) {
 	nmconn->connect_cb(handle, ISC_R_SUCCESS, nmconn->accept_cbarg);
 
 	isc_nmhandle_unref(handle);
+
+	return ISC_R_SUCCESS;
 }
 
 static isc_result_t
