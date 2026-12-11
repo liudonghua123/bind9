@@ -1657,7 +1657,10 @@ handshake_completed_cb(ngtcp2_conn *ngconn, void *user_data) {
 	}
 
 	if (conn->cb != NULL && conn->cb->handshake_completed != NULL) {
-		conn->cb->handshake_completed(conn->cbarg);
+		result = conn->cb->handshake_completed(conn->cbarg);
+		if (result != ISC_R_SUCCESS) {
+			return NGTCP2_ERR_CALLBACK_FAILURE;
+		}
 	}
 
 	return 0;

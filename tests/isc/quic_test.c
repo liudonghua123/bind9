@@ -216,7 +216,7 @@ static size_t server_partial;
 
 static const char *sni = "bind9.local";
 
-static void
+static isc_result_t
 handshake_completed_cb(void *cbarg);
 
 static void
@@ -409,10 +409,11 @@ endpoint_destroy(endpoint_t **ep) {
 	isc_mem_put(isc_g_mctx, e, STRUCT_FLEX_SIZE(e, state, e->len));
 }
 
-static void
+static isc_result_t
 handshake_completed_cb(void *cbarg) {
 	endpoint_t *e = cbarg;
 	atomic_fetch_add_relaxed(&e->handshakes, 1);
+	return ISC_R_SUCCESS;
 }
 
 static void
