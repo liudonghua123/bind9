@@ -531,6 +531,9 @@ destroy_gluelist(dns_gluelist_t **gluelistp) {
 	dns_gluelist_t *gluelist = *gluelistp;
 
 	free_glue(gluelist->mctx, gluelist->glue);
+	if (gluelist->header != NULL) {
+		dns_vecheader_unref(gluelist->header);
+	}
 
 	isc_mem_putanddetach(&gluelist->mctx, gluelist, sizeof(*gluelist));
 }
@@ -554,6 +557,7 @@ cleanup_gluelists(struct cds_wfs_stack *glue_stack) {
 		dns_vecheader_t *header = rcu_xchg_pointer(&gluelist->header,
 							   NULL);
 		(void)rcu_cmpxchg_pointer(&header->gluelist, gluelist, NULL);
+		dns_vecheader_unref(header);
 
 		call_rcu(&gluelist->rcu_head, free_gluelist_rcu);
 	}
@@ -1043,6 +1047,17 @@ clean_multiple_headers(qpz_heap_t *heap, qpznode_t *node, dns_vectop_t *top) {
 	}
 }
 
+/*
+ * Remove the versions of an rdataset that no open version can see: those
+ * older than the one visible to the least open version.  Newer ones are
+ * kept, as they may be visible to other open versions.
+ *
+ * A reader only holds on to headers that are visible to its own version,
+ * and a writer only adds headers with a serial greater than 'least_serial',
+ * so this is safe even if the node has external references.
+ *
+ * Returns true if more than one version is left.
+ */
 static bool
 clean_multiple_versions(qpz_heap_t *heap, qpznode_t *node, dns_vectop_t *top,
 			uint32_t least_serial) {
@@ -1052,23 +1067,46 @@ clean_multiple_versions(qpz_heap_t *heap, qpznode_t *node, dns_vectop_t *top,
 		return false;
 	}
 
-	bool multiple = false;
-	dns_vecheader_t **pointer_to_second_header =
-		&ISC_SLIST_NEXT(ISC_SLIST_HEAD(top->headers), next_header);
-	ISC_SLIST_FOREACH_PTR(p, pointer_to_second_header) {
+	bool found = false;
+	ISC_SLIST_FOREACH_PTR(p, &ISC_SLIST_HEAD(top->headers)) {
 		dns_vecheader_t *header = *p;
-		if (header->serial < least_serial) {
+		if (found) {
 			ISC_SLIST_PTR_REMOVE(p, header, next_header);
 			LOCK(&heap->lock);
 			(void)resign_unregister(heap, node, header);
 			UNLOCK(&heap->lock);
 			dns_vecheader_unref(header);
 		} else {
-			multiple = true;
+			found = (header->serial <= least_serial &&
+				 !IGNORE(header));
 			ISC_SLIST_PTR_ADVANCE(p, next_header);
 		}
 	}
-	return multiple;
+	return ISC_SLIST_NEXT(first_header(top), next_header) != NULL;
+}
+
+/*
+ * Remove the versions of a node's rdatasets that no open version can see.
+ * Unlike clean_zone_node(), this is safe for a node that has external
+ * references: headers with the same serial number or the IGNORE attribute
+ * that are not older than what the least open version sees are kept, and
+ * so are the dns_vectop_t structures.
+ *
+ * There is nothing new to remove until the least open version changes, so
+ * the versions of an rdataset are only walked once for each value of
+ * 'least_serial'.
+ *
+ * The caller must be holding the node write lock.
+ */
+static void
+clean_old_versions(qpz_heap_t *heap, qpznode_t *node, uint32_t least_serial) {
+	ISC_SLIST_FOREACH(top, node->next_type, next_type) {
+		if (top->cleaned_serial < least_serial) {
+			top->cleaned_serial = least_serial;
+			(void)clean_multiple_versions(heap, node, top,
+						      least_serial);
+		}
+	}
 }
 
 static void
@@ -1094,9 +1132,8 @@ clean_zone_node(qpz_heap_t *heap, qpznode_t *node, uint32_t least_serial) {
 
 		if (first_header(top) != NULL) {
 			/*
-			 * Try to find the first down node less than the least
-			 * serial, and if there are such rdatasets, delete it
-			 * and any older versions.
+			 * Delete the rdatasets that are older than the one
+			 * the least open version sees.
 			 *
 			 * Note: The serial number of the top header might be
 			 * less than least_serial too, but we cannot delete it
@@ -1668,6 +1705,16 @@ closeversion(dns_db_t *db, dns_dbversion_t **versionp,
 		bool has_erefs = qpznode_release(node DNS__DB_FILELINE);
 		if (!has_erefs) {
 			clean_zone_node(qpdb->heap, node, least_serial);
+		} else {
+			/*
+			 * Newer changes to this node that are still waiting
+			 * for their own cleanup hold references to it too, so
+			 * a node that keeps being changed while older versions
+			 * are open might never be unreferenced here.  Don't
+			 * wait for that to remove the rdatasets that are no
+			 * longer visible to anyone.
+			 */
+			clean_old_versions(qpdb->heap, node, least_serial);
 		}
 
 		NODE_UNLOCK(nlock, &nlocktype);
@@ -5431,6 +5478,11 @@ new_gluelist(dns_db_t *db, dns_vecheader_t *header,
 		.header = header,
 	};
 
+	/*
+	 * cleanup_gluelists() needs the header after the version has been
+	 * closed, when it may already have been removed from its node.
+	 */
+	dns_vecheader_ref(header);
 	isc_mem_attach(db->mctx, &gluelist->mctx);
 
 	cds_wfs_node_init(&gluelist->wfs_node);

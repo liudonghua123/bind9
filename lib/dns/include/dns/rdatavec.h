@@ -75,6 +75,13 @@ struct dns_vectop {
 	ISC_SLIST(dns_vecheader_t) headers;
 
 	dns_typepair_t typepair;
+
+	/*%
+	 * The least open serial that the old versions in 'headers' were
+	 * last cleaned up for (zone only).  Locked by the owning node's
+	 * lock.
+	 */
+	uint32_t cleaned_serial;
 };
 
 struct dns_vecheader {
