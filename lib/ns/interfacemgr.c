@@ -730,6 +730,15 @@ ns_interface_listenhttp(ns_interface_t *ifp, isc_nm_proxy_type_t proxy,
 #endif
 }
 
+#ifdef HAVE_LIBNGTCP2
+static isc_result_t
+ns_interface_listenquic(ns_interface_t *ifp, isc_quic_conn_options_t *options) {
+	return isc_nm_listenquic(ISC_NM_LISTEN_ALL, &ifp->addr, options,
+				 ns__client_quicconn, ifp, NULL, NULL,
+				 ns_client_request, ifp, &ifp->quiclistener);
+}
+#endif /* HAVE_LIBNGTCP2 */
+
 static isc_result_t
 interface_setup(ns_interfacemgr_t *mgr, isc_sockaddr_t *addr, const char *name,
 		ns_interface_t **ifpret, ns_listenelt_t *elt,
@@ -774,6 +783,17 @@ interface_setup(ns_interfacemgr_t *mgr, isc_sockaddr_t *addr, const char *name,
 		*ifpret = ifp;
 		return result;
 	}
+
+#ifdef HAVE_LIBNGTCP2
+	if (elt->quic_options != NULL) {
+		result = ns_interface_listenquic(ifp, elt->quic_options);
+		if (result != ISC_R_SUCCESS) {
+			goto cleanup_interface;
+		}
+		*ifpret = ifp;
+		return result;
+	}
+#endif /* HAVE_LIBNGTCP2 */
 
 	result = ns_interface_listenudp(ifp, elt->proxy);
 	if (result != ISC_R_SUCCESS) {
@@ -820,6 +840,10 @@ ns_interface_shutdown(ns_interface_t *ifp) {
 	if (ifp->proxyudplistener != NULL) {
 		isc_nm_proxyudplistener_stop(ifp->proxyudplistener);
 		isc_nm_proxyudplistener_detach(&ifp->proxyudplistener);
+	}
+	if (ifp->quiclistener != NULL) {
+		isc_nm_quiclistener_stop(ifp->quiclistener);
+		isc_nm_quiclistener_detach(&ifp->quiclistener);
 	}
 	if (ifp->tcplistensocket != NULL) {
 		isc_nm_stoplistening(ifp->tcplistensocket);
