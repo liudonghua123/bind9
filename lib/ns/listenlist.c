@@ -18,11 +18,14 @@
 #include <isc/log.h>
 #include <isc/mem.h>
 #include <isc/netmgr.h>
+#include <isc/quic.h>
 #include <isc/util.h>
 
 #include <dns/acl.h>
 
 #include <ns/listenlist.h>
+
+static uint8_t doq_alpn[] = { 0x03, 'd', 'o', 'q' };
 
 static void
 destroy(ns_listenlist_t *list);
@@ -31,12 +34,14 @@ static isc_result_t
 listenelt_create(isc_mem_t *mctx, in_port_t port, dns_acl_t *acl,
 		 const uint16_t family, const bool is_http, bool tls,
 		 const ns_listen_tls_params_t *tls_params,
+		 const ns_listen_quic_params_t *quic_params,
 		 isc_tlsctx_cache_t *tlsctx_cache, isc_nm_proxy_type_t proxy,
 		 ns_listenelt_t **target) {
 	ns_listenelt_t *elt = NULL;
 	isc_result_t result = ISC_R_SUCCESS;
 	isc_tlsctx_t *sslctx = NULL;
 	isc_tls_cert_store_t *store = NULL, *found_store = NULL;
+	isc_quic_conn_options_t *quic_options = NULL;
 
 	REQUIRE(target != NULL && *target == NULL);
 	REQUIRE(!tls || (tls_params != NULL && tlsctx_cache != NULL));
@@ -182,6 +187,28 @@ listenelt_create(isc_mem_t *mctx, in_port_t port, dns_acl_t *acl,
 		}
 	}
 
+	if (quic_params != NULL) {
+		result = isc_tlsctx_createserver(quic_params->key,
+						 quic_params->cert, &sslctx);
+		if (result != ISC_R_SUCCESS) {
+			goto tls_error;
+		}
+
+		result = isc_quic_tlsctx_server_configure(sslctx);
+		if (result != ISC_R_SUCCESS) {
+			goto tls_error;
+		}
+
+		quic_options = isc_mem_get(mctx, sizeof(*quic_options));
+		*quic_options = (isc_quic_conn_options_t){
+			.dns_wire = true,
+			.tlsctx = sslctx,
+			.alpn = { sizeof(doq_alpn), doq_alpn },
+			.handshake_timeout = 1000,
+			.idle_timeout = 1000,
+		};
+	}
+
 	elt = isc_mem_get(mctx, sizeof(*elt));
 	elt->mctx = mctx;
 	ISC_LINK_INIT(elt, link);
@@ -198,6 +225,9 @@ listenelt_create(isc_mem_t *mctx, in_port_t port, dns_acl_t *acl,
 	elt->http_max_clients = 0;
 	elt->max_concurrent_streams = 0;
 	elt->proxy = proxy;
+	if (quic_options != NULL) {
+		elt->quic_options = quic_options;
+	}
 
 	*target = elt;
 	return ISC_R_SUCCESS;
@@ -219,7 +249,7 @@ ns_listenelt_create(isc_mem_t *mctx, in_port_t port, dns_acl_t *acl,
 		    isc_tlsctx_cache_t *tlsctx_cache, isc_nm_proxy_type_t proxy,
 		    ns_listenelt_t **target) {
 	return listenelt_create(mctx, port, acl, family, false, tls, tls_params,
-				tlsctx_cache, proxy, target);
+				NULL, tlsctx_cache, proxy, target);
 }
 
 isc_result_t
@@ -237,7 +267,8 @@ ns_listenelt_create_http(isc_mem_t *mctx, in_port_t http_port, dns_acl_t *acl,
 	REQUIRE(nendpoints > 0);
 
 	result = listenelt_create(mctx, http_port, acl, family, true, tls,
-				  tls_params, tlsctx_cache, proxy, target);
+				  tls_params, NULL, tlsctx_cache, proxy,
+				  target);
 	if (result == ISC_R_SUCCESS) {
 		(*target)->is_http = true;
 		(*target)->http_endpoints = endpoints;
@@ -280,6 +311,11 @@ ns_listenelt_destroy(ns_listenelt_t *elt) {
 		}
 		isc_mem_free(elt->mctx, elt->http_endpoints);
 	}
+	if (elt->quic_options != NULL) {
+		isc_mem_put(elt->mctx, elt->quic_options,
+			    sizeof(*elt->quic_options));
+	}
+
 	isc_mem_put(elt->mctx, elt, sizeof(*elt));
 }
 

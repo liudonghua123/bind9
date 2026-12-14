@@ -10477,6 +10477,7 @@ listenelt_fromconfig(const cfg_obj_t *listener, const cfg_obj_t *config,
 	const cfg_obj_t *portobj = NULL;
 	const cfg_obj_t *http_server = NULL;
 	const cfg_obj_t *proxyobj = NULL;
+	const cfg_obj_t *quicobj = NULL;
 	in_port_t port = 0;
 	const char *key = NULL, *cert = NULL, *ca_file = NULL,
 		   *dhparam_file = NULL, *ciphers = NULL, *cipher_suites = NULL;
@@ -10489,6 +10490,13 @@ listenelt_fromconfig(const cfg_obj_t *listener, const cfg_obj_t *config,
 	ns_listen_tls_params_t tls_params = { 0 };
 	const char *tlsname = NULL;
 	isc_nm_proxy_type_t proxy = ISC_NM_PROXY_NONE;
+
+	const cfg_obj_t *keyobj = NULL, *certobj = NULL, *ca_obj = NULL,
+			*dhparam_obj = NULL;
+
+	const cfg_obj_t *quicmap;
+	const char *quicname;
+	bool do_quic = false;
 
 	REQUIRE(target != NULL && *target == NULL);
 
@@ -10504,8 +10512,6 @@ listenelt_fromconfig(const cfg_obj_t *listener, const cfg_obj_t *config,
 		} else if (strcasecmp(tlsname, "ephemeral") == 0) {
 			do_tls = true;
 		} else {
-			const cfg_obj_t *keyobj = NULL, *certobj = NULL,
-					*ca_obj = NULL, *dhparam_obj = NULL;
 			const cfg_obj_t *tlsmap = NULL;
 			const cfg_obj_t *tls_proto_list = NULL;
 			const cfg_obj_t *ciphers_obj = NULL;
@@ -10611,6 +10617,33 @@ listenelt_fromconfig(const cfg_obj_t *listener, const cfg_obj_t *config,
 		.session_tickets_set = tls_session_tickets_set
 	};
 
+	quicobj = cfg_tuple_get(ltup, "quic");
+	if (quicobj != NULL && cfg_obj_isstring(tlsobj)) {
+		quicname = cfg_obj_asstring(tlsobj);
+
+		quicmap = find_maplist(config, CFG_CLAUSE_TLS, quicname);
+		if (quicmap == NULL) {
+			cfg_obj_log(tlsobj, ISC_LOG_ERROR,
+				    "quic '%s' is not defined",
+				    cfg_obj_asstring(tlsobj));
+			return ISC_R_FAILURE;
+		}
+
+		CHECK(cfg_map_get(quicmap, CFG_CLAUSE_KEY_FILE, &keyobj));
+		key = cfg_obj_asstring(keyobj);
+
+		CHECK(cfg_map_get(quicmap, CFG_CLAUSE_CERT_FILE, &certobj));
+		cert = cfg_obj_asstring(certobj);
+
+		if (cfg_map_get(quicmap, CFG_CLAUSE_CA_FILE, &ca_obj) ==
+		    ISC_R_SUCCESS)
+		{
+			ca_file = cfg_obj_asstring(ca_obj);
+		}
+
+		do_quic = true;
+	}
+
 	httpobj = cfg_tuple_get(ltup, "http");
 	if (httpobj != NULL && cfg_obj_isstring(httpobj)) {
 		const char *httpname = cfg_obj_asstring(httpobj);
@@ -10653,6 +10686,13 @@ listenelt_fromconfig(const cfg_obj_t *listener, const cfg_obj_t *config,
 			} else {
 				RETERR(named_config_getport(
 					config, CFG_CLAUSE_TLS_PORT, &port));
+			}
+		} else if (do_quic) {
+			if (named_g_quicport != 0) {
+				port = named_g_quicport;
+			} else {
+				RETERR(named_config_getport(
+					config, CFG_CLAUSE_QUIC_PORT, &port));
 			}
 		} else {
 			if (named_g_port != 0) {

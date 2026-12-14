@@ -78,6 +78,13 @@ typedef struct ns_listen_tls_params {
 	bool	    session_tickets_set;
 } ns_listen_tls_params_t;
 
+typedef struct ns_listen_quic_params {
+	const char *name;
+	const char *key;
+	const char *cert;
+	const char *ca_file;
+} ns_listen_quic_params_t;
+
 /***
  *** Functions
  ***/
