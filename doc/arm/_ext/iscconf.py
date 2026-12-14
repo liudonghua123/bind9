@@ -115,6 +115,15 @@ def domain_factory(domainname, domainlabel, todolist, grammar):
 
             def add_target_and_index(self, _name_cls, sig, signode):
                 signode["ids"].append(domainname + "-statement-" + sig)
+                self.indexnode["entries"].append(
+                    (
+                        "pair",
+                        f"{sig}; {domainlabel} statement",
+                        signode["ids"][-1],
+                        "",
+                        None,
+                    )
+                )
 
                 iscconf = self.env.get_domain(domainname)
                 iscconf.add_statement(
