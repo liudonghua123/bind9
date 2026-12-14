@@ -53,5 +53,11 @@ ns5-7.			NS	ns7.ns5-7.
 ns5.ns5-7.		A	10.53.0.5
 ns7.ns5-7.		A	10.53.0.7
 
+ns2-via5.		NS	ns2.ns2-via5.
+ns2.ns2-via5.		A	10.53.0.2
+
+ns5-via2.		NS	ns5.ns5-via2.
+ns5.ns5-via2.		A	10.53.0.5
+
 ns6.			NS	ns6.ns6.
 ns6.ns6.		A	10.53.0.6

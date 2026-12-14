@@ -133,8 +133,30 @@ zone "bad.yes.dspublish.ns6" {
  * 1.     Enabling DNSSEC
  * 1.1    - With one parental agent
  * 1.1.4. - DS is published, but has bogus signature
+ *
+ * DS is published according to the parental agent, but not according
+ * to the validated DS RRset. ns2/NS does have the DS, but the parent
+ * zone is resolved through ns5, which does not have it.
  */
-// TODO
+zone "ns2-via5" {
+	type static-stub;
+	server-addresses { 10.53.0.5; };
+};
+
+zone "bogus.explicit.dspublish.ns2-via5" {
+	type primary;
+	file "bogus.explicit.dspublish.ns2-via5.db";
+	dnssec-policy "default";
+	parental-agents {
+		10.53.0.2 port @PORT@;
+	};
+};
+
+zone "bogus.yes.dspublish.ns2-via5" {
+	type primary;
+	file "bogus.yes.dspublish.ns2-via5.db";
+	dnssec-policy "default";
+};
 
 /*
  * 1.     Enabling DNSSEC
@@ -218,6 +240,7 @@ zone "bad.yes.dspublish.ns2-4-6" {
 // TODO: Other test cases:
 // - check with TSIG
 // - check with TLS
+
 
 /*
  * 2.     Going insecure
@@ -303,8 +326,30 @@ zone "bad.yes.dsremoved.ns6" {
  * 2.     Going insecure
  * 2.1    - With one parental agent
  * 2.1.4. - DS is withdrawn, but has bogus signature.
+ *
+ * DS is withdrawn according to the parental agent, but not according
+ * to the validated DS RRset. ns5/NS does not have the DS, but the
+ * parent zone is resolved through ns2, which still has it.
  */
-// TODO
+zone "ns5-via2" {
+	type static-stub;
+	server-addresses { 10.53.0.2; };
+};
+
+zone "bogus.explicit.dsremoved.ns5-via2" {
+	type primary;
+	file "bogus.explicit.dsremoved.ns5-via2.db";
+	dnssec-policy "default";
+	parental-agents {
+		10.53.0.5 port @PORT@;
+	};
+};
+
+zone "bogus.yes.dsremoved.ns5-via2" {
+	type primary;
+	file "bogus.yes.dsremoved.ns5-via2.db";
+	dnssec-policy "insecure"; // WMM default?
+};
 
 /*
  * 2.     Going insecure

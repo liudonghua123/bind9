@@ -16,10 +16,17 @@ These servers are parent servers:
 - ns10 is the secondary server for ns5 that is not part of the NS RRset,
   used for testing explicit parental-agents.
 
-- ns6 is an authoritative server for a different zone, to test badly configured
-  parental agents.
+- ns2 and ns5 also serve the parent zones "ns2-via5" and "ns5-via2". Only ns2
+  is in the NS RRset of "ns2-via5" and only ns5 is in the NS RRset of
+  "ns5-via2", but ns9 resolves these zones through the other server (with a
+  static-stub zone). This way the DS response of the parental agent differs
+  from the DS RRset that ns9 is able to validate, as if the response was
+  forged.
 
 - ns3 is a resolver that can be configured as a parental agent.
+
+- ns6 is an authoritative server for a different zone, to test badly configured
+  parental agents.
 
 - Finally, ns9 is the authoritative server for the various DNSSEC enabled test
   domains.
