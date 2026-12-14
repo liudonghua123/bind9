@@ -203,6 +203,9 @@ static atomic_uint_fast64_t server_timeouts;
 static atomic_uint_fast64_t client_total_recv;
 static atomic_uint_fast64_t server_total_recv;
 
+static atomic_uint_fast64_t client_count_sent;
+static atomic_uint_fast64_t server_count_sent;
+
 static atomic_int_fast64_t faux_udp_sent;
 
 static uint64_t client_expected_handshakes;
@@ -302,6 +305,9 @@ setup_quic_nm_test(void **state) {
 
 	atomic_init(&client_total_recv, 0);
 	atomic_init(&server_total_recv, 0);
+
+	atomic_init(&client_count_sent, 0);
+	atomic_init(&server_count_sent, 0);
 
 	atomic_init(&faux_udp_sent, 0);
 
@@ -1676,6 +1682,22 @@ quic_single_stream_accept_cb(isc_nmhandle_t *handle, isc_result_t result,
 }
 
 static void
+quic_single_stream_send_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
+			   isc_result_t result, void *cbarg ISC_ATTR_UNUSED) {
+	size_t sent = atomic_fetch_add_relaxed(&client_count_sent, 1);
+
+	/*
+	 * The failures callbacks will be triggered before the success does it
+	 */
+	if (dns_wire && sent != ARRAY_SIZE(messages) - 1) {
+		assert_int_equal(result, ISC_R_CONNECTIONRESET);
+		return;
+	}
+
+	assert_int_equal(result, ISC_R_SUCCESS);
+}
+
+static void
 quic_single_stream_start_sending(isc_nmhandle_t *handle, isc_result_t result,
 				 void *cbarg ISC_ATTR_UNUSED) {
 	isc_region_t message;
@@ -1689,7 +1711,7 @@ quic_single_stream_start_sending(isc_nmhandle_t *handle, isc_result_t result,
 			.base = UNCONST(messages[i]),
 		};
 
-		isc_nm_send(handle, &message, NULL, NULL);
+		isc_nm_send(handle, &message, quic_single_stream_send_cb, NULL);
 	}
 }
 
@@ -1861,6 +1883,46 @@ ISC_LOOP_TEST_IMPL(quic_nm_single_stream) {
 	};
 
 	server_opts = (isc_quic_conn_options_t){
+		.tlsctx = server_tlsctx,
+		.alpn = { .base = alpn, .length = sizeof(alpn) },
+		.handshake_timeout = UDP_T_CONNECT * NS_PER_MS,
+		.idle_timeout = 500 * NS_PER_MS,
+	};
+
+	result = isc_nm_listenquic(
+		ISC_NM_LISTEN_ALL, &server_addr, &server_opts,
+		quic_single_stream_accept_cb, NULL,
+		quic_single_stream_server_stream_open_cb, NULL,
+		quic_single_stream_server_recv_cb, NULL, &server_listener);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_non_null(server_listener);
+
+	isc_loop_teardown(isc_loop_main(), quic_stop_listening, NULL);
+
+	isc_nm_quicconnect(&client_addr[0], &server_addr, &client_opts, sni,
+			   quic_single_stream_connect_cb, NULL,
+			   quic_unreachable_stream_open_cb, NULL,
+			   quic_single_stream_client_recv_cb, NULL);
+}
+
+ISC_LOOP_TEST_IMPL(quic_nm_dns_single_stream) {
+	isc_result_t result;
+
+	client_expected_handshakes = 1;
+	server_expected_handshakes = 1;
+
+	dns_wire = true;
+
+	client_opts = (isc_quic_conn_options_t){
+		.dns_wire = dns_wire,
+		.tlsctx = client_tlsctx,
+		.alpn = { .base = alpn, .length = sizeof(alpn) },
+		.handshake_timeout = UDP_T_CONNECT * NS_PER_MS,
+		.idle_timeout = 500 * NS_PER_MS,
+	};
+
+	server_opts = (isc_quic_conn_options_t){
+		.dns_wire = dns_wire,
 		.tlsctx = server_tlsctx,
 		.alpn = { .base = alpn, .length = sizeof(alpn) },
 		.handshake_timeout = UDP_T_CONNECT * NS_PER_MS,
@@ -2156,6 +2218,8 @@ ISC_TEST_ENTRY_CUSTOM(isc_quic_conn_closed_stream_no_write, setup_managers,
 		      teardown_managers)
 ISC_TEST_ENTRY_CUSTOM(quic_nm_noop, setup_quic_nm_test, teardown_quic_nm_test)
 ISC_TEST_ENTRY_CUSTOM(quic_nm_single_stream, setup_quic_nm_test,
+		      teardown_quic_nm_test)
+ISC_TEST_ENTRY_CUSTOM(quic_nm_dns_single_stream, setup_quic_nm_test,
 		      teardown_quic_nm_test)
 ISC_TEST_ENTRY_CUSTOM(quic_nm_listener_handshake_fail, setup_quic_nm_test,
 		      teardown_quic_nm_test)

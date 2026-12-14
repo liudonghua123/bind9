@@ -1341,17 +1341,9 @@ nmstream_destroy(isc__nm_quic_stream_t *nmstream) {
 
 ISC_REFCOUNT_IMPL(isc_nm_quiclistener, listener_destroy);
 
-#if ISC_NETMGR_TRACE
-ISC_REFCOUNT_TRACE_IMPL(isc__nm_quic_conn, nmconn_destroy);
-ISC_REFCOUNT_TRACE_IMPL(isc__nm_quic_stream, nmstream_destroy);
-#else  /* ISC_NETMGR_TRACE */
-ISC_REFCOUNT_IMPL(isc__nm_quic_conn, nmconn_destroy);
-ISC_REFCOUNT_IMPL(isc__nm_quic_stream, nmstream_destroy);
-#endif /* ISC_NETMGR_TRACE */
-
-void
-isc__nm_quic_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
-		  void *cbarg) {
+static void
+inner_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
+	   void *cbarg, bool fin) {
 	isc__nm_quic_stream_t *nmstream;
 	isc__nm_quic_conn_t *nmconn;
 	isc__networker_t *worker;
@@ -1359,12 +1351,6 @@ isc__nm_quic_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
 	ack_data_req_t *req;
 	isc_result_t result;
 	int r;
-
-	REQUIRE(VALID_NMHANDLE(handle));
-	REQUIRE(VALID_NMSOCK(handle->sock));
-	REQUIRE(handle->sock->tid == isc_tid());
-	REQUIRE(handle->sock->type == isc_nm_quicsocket);
-	REQUIRE(handle->quic.conn != NULL && handle->quic.stream != NULL);
 
 	if (region->base == NULL || region->length == 0) {
 		return;
@@ -1405,7 +1391,7 @@ isc__nm_quic_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
 	};
 
 	result = isc_quic_conn_push_stream_data(nmstream->conn, nmstream->id,
-						req, false, region->base,
+						req, fin, region->base,
 						region->length);
 	if (result != ISC_R_SUCCESS) {
 		isc_mem_put(sock->worker->mctx, req, sizeof(*req));
@@ -1427,6 +1413,38 @@ isc__nm_quic_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
 		isc_job_run(worker->loop, &nmconn->send_job, async_send_packet,
 			    isc__nm_quic_conn_ref(nmconn));
 	}
+}
+
+#if ISC_NETMGR_TRACE
+ISC_REFCOUNT_TRACE_IMPL(isc__nm_quic_conn, nmconn_destroy);
+ISC_REFCOUNT_TRACE_IMPL(isc__nm_quic_stream, nmstream_destroy);
+#else  /* ISC_NETMGR_TRACE */
+ISC_REFCOUNT_IMPL(isc__nm_quic_conn, nmconn_destroy);
+ISC_REFCOUNT_IMPL(isc__nm_quic_stream, nmstream_destroy);
+#endif /* ISC_NETMGR_TRACE */
+
+void
+isc__nm_quic_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
+		  void *cbarg) {
+	REQUIRE(VALID_NMHANDLE(handle));
+	REQUIRE(VALID_NMSOCK(handle->sock));
+	REQUIRE(handle->sock->tid == isc_tid());
+	REQUIRE(handle->sock->type == isc_nm_quicsocket);
+	REQUIRE(handle->quic.conn != NULL && handle->quic.stream != NULL);
+
+	inner_send(handle, region, cb, cbarg, handle->quic.conn->dns_wire);
+}
+
+void
+isc__nm_quic_sendxfr(isc_nmhandle_t *handle, isc_region_t *region,
+		     isc_nm_cb_t cb, void *cbarg) {
+	REQUIRE(VALID_NMHANDLE(handle));
+	REQUIRE(VALID_NMSOCK(handle->sock));
+	REQUIRE(handle->sock->tid == isc_tid());
+	REQUIRE(handle->sock->type == isc_nm_quicsocket);
+	REQUIRE(handle->quic.conn != NULL && handle->quic.stream != NULL);
+
+	inner_send(handle, region, cb, cbarg, false);
 }
 
 void

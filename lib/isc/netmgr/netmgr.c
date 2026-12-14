@@ -1710,6 +1710,22 @@ isc_nm_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
 }
 
 void
+isc_nm_sendxfr(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
+	       void *cbarg) {
+	REQUIRE(VALID_NMHANDLE(handle));
+
+	switch (handle->sock->type) {
+#ifdef HAVE_LIBNGTCP2
+	case isc_nm_quicsocket:
+		isc__nm_quic_sendxfr(handle, region, cb, cbarg);
+		break;
+#endif /* HAVE_LIBNGTCP2 */
+	default:
+		isc_nm_send(handle, region, cb, cbarg);
+	}
+}
+
+void
 isc__nm_senddns(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
 		void *cbarg) {
 	REQUIRE(VALID_NMHANDLE(handle));

@@ -406,6 +406,20 @@ isc_nm_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
  * in 'cb'.
  */
 
+void
+isc_nm_sendxfr(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
+	       void *cbarg);
+/**<
+ * \brief
+ * `isc_nm_send` with potentially special XFR handling
+ *
+ * Currently this only has a difference in QUIC where this will keep the stream
+ * open whereas `isc_nm_send` will set the FIN flag if it is a DoQ stream.
+ *
+ * \note
+ * `region` is still not copied.
+ */
+
 isc_result_t
 isc_nm_listentcp(uint32_t workers, isc_sockaddr_t *iface,
 		 isc_nm_accept_cb_t accept_cb, void *accept_cbarg, int backlog,

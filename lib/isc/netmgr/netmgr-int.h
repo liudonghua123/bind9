@@ -1375,6 +1375,10 @@ isc__nm_quic_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
 		  void *cbarg);
 
 void
+isc__nm_quic_sendxfr(isc_nmhandle_t *handle, isc_region_t *region,
+		     isc_nm_cb_t cb, void *cbarg);
+
+void
 isc__nm_quic_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg);
 #endif /* HAVE_LIBNGTCP2 */
 
