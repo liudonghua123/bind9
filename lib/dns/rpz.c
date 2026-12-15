@@ -21,6 +21,8 @@
 #include <isc/async.h>
 #include <isc/bit.h>
 #include <isc/buffer.h>
+#include <isc/hash.h>
+#include <isc/hashmap.h>
 #include <isc/log.h>
 #include <isc/loop.h>
 #include <isc/magic.h>
@@ -1564,7 +1566,7 @@ dns_rpz_new_zone(dns_rpz_zones_t *rpzs, dns_rpz_zone_t **rpzp) {
 	 * simplifies update_from_db().
 	 */
 
-	isc_ht_init(&rpz->nodes, rpzs->mctx, 1, ISC_HT_CASE_SENSITIVE);
+	isc_hashmap_create(rpzs->mctx, 1, &rpz->nodes);
 
 	dns_name_init(&rpz->origin);
 	dns_name_init(&rpz->client_ip);
@@ -1839,9 +1841,68 @@ cleanup:
 	return result;
 }
 
+/*
+ * A downcased owner name in the policy zone.  'rpz->nodes' keeps the names
+ * of the last processed version of the zone, so that an update can tell
+ * the added and the removed names apart.
+ */
+typedef struct rpz_node {
+	uint8_t length;
+	uint8_t ndata[];
+} rpz_node_t;
+
+static rpz_node_t *
+rpz_node_new(isc_mem_t *mctx, const dns_name_t *name) {
+	rpz_node_t *node =
+		isc_mem_get(mctx, STRUCT_FLEX_SIZE(node, ndata, name->length));
+
+	node->length = name->length;
+	memmove(node->ndata, name->ndata, name->length);
+
+	return node;
+}
+
+static void
+rpz_node_free(isc_mem_t *mctx, rpz_node_t *node) {
+	isc_mem_put(mctx, node, STRUCT_FLEX_SIZE(node, ndata, node->length));
+}
+
+static uint32_t
+rpz_node_hash(const dns_name_t *name) {
+	return isc_hash32(name->ndata, name->length, true);
+}
+
+static bool
+rpz_node_match(void *node0, const void *key) {
+	const rpz_node_t *node = node0;
+	const dns_name_t *name = key;
+
+	return node->length == name->length &&
+	       memcmp(node->ndata, name->ndata, name->length) == 0;
+}
+
+static void
+rpz_nodes_destroy(isc_mem_t *mctx, isc_hashmap_t **nodesp) {
+	isc_result_t result;
+	isc_hashmap_iter_t *iter = NULL;
+
+	isc_hashmap_iter_create(*nodesp, &iter);
+	for (result = isc_hashmap_iter_first(iter); result == ISC_R_SUCCESS;
+	     result = isc_hashmap_iter_delcurrent_next(iter))
+	{
+		rpz_node_t *node = NULL;
+
+		isc_hashmap_iter_current(iter, (void **)&node);
+		rpz_node_free(mctx, node);
+	}
+	isc_hashmap_iter_destroy(&iter);
+
+	isc_hashmap_destroy(nodesp);
+}
+
 static isc_result_t
 update_nodes(dns_rpz_zone_t *rpz, dns_db_t *db, dns_dbversion_t *dbversion,
-	     isc_ht_t *newnodes) {
+	     isc_hashmap_t *newnodes) {
 	isc_result_t result;
 	dns_dbiterator_t *updbit = NULL;
 	dns_name_t *name = NULL;
@@ -1881,6 +1942,8 @@ update_nodes(dns_rpz_zone_t *rpz, dns_db_t *db, dns_dbversion_t *dbversion,
 		char namebuf[DNS_NAME_FORMATSIZE];
 		dns_rdatasetiter_t *rdsiter = NULL;
 		dns_dbnode_t *node = NULL;
+		rpz_node_t *newnode = NULL, *oldnode = NULL;
+		uint32_t hashval;
 
 		if (atomic_load(&rpz->rpzs->shuttingdown)) {
 			result = ISC_R_SHUTTINGDOWN;
@@ -1929,10 +1992,14 @@ update_nodes(dns_rpz_zone_t *rpz, dns_db_t *db, dns_dbversion_t *dbversion,
 		}
 
 		dns_name_downcase(name, name);
+		hashval = rpz_node_hash(name);
 
 		/* Add entry to the new nodes table */
-		result = isc_ht_add(newnodes, name->ndata, name->length, rpz);
+		newnode = rpz_node_new(rpz->rpzs->mctx, name);
+		result = isc_hashmap_add(newnodes, hashval, rpz_node_match,
+					 name, newnode, NULL);
 		if (result != ISC_R_SUCCESS) {
+			rpz_node_free(rpz->rpzs->mctx, newnode);
 			dns_name_format(name, namebuf, sizeof(namebuf));
 			isc_log_write(DNS_LOGCATEGORY_GENERAL,
 				      DNS_LOGMODULE_RPZ, ISC_LOG_ERROR,
@@ -1943,8 +2010,13 @@ update_nodes(dns_rpz_zone_t *rpz, dns_db_t *db, dns_dbversion_t *dbversion,
 		}
 
 		/* Does the entry exist in the old nodes table? */
-		result = isc_ht_delete(rpz->nodes, name->ndata, name->length);
+		result = isc_hashmap_find(rpz->nodes, hashval, rpz_node_match,
+					  name, (void **)&oldnode);
 		if (result == ISC_R_SUCCESS) { /* found */
+			result = isc_hashmap_delete(rpz->nodes, hashval,
+						    rpz_node_match, name);
+			INSIST(result == ISC_R_SUCCESS);
+			rpz_node_free(rpz->rpzs->mctx, oldnode);
 			goto next;
 		}
 
@@ -1991,7 +2063,7 @@ cleanup:
 static isc_result_t
 cleanup_nodes(dns_rpz_zone_t *rpz) {
 	isc_result_t result;
-	isc_ht_iter_t *iter = NULL;
+	isc_hashmap_iter_t *iter = NULL;
 	dns_name_t *name = NULL;
 	dns_fixedname_t fixname;
 	dns_qp_t *qp = NULL;
@@ -2001,26 +2073,27 @@ cleanup_nodes(dns_rpz_zone_t *rpz) {
 	LOCK(&rpz->rpzs->data_lock);
 	dns_qpmulti_write(rpz->rpzs->table, &qp);
 
-	isc_ht_iter_create(rpz->nodes, &iter);
+	isc_hashmap_iter_create(rpz->nodes, &iter);
 
-	for (result = isc_ht_iter_first(iter); result == ISC_R_SUCCESS;
-	     result = isc_ht_iter_delcurrent_next(iter))
+	for (result = isc_hashmap_iter_first(iter); result == ISC_R_SUCCESS;
+	     result = isc_hashmap_iter_delcurrent_next(iter))
 	{
 		isc_region_t region;
-		unsigned char *key = NULL;
-		size_t keysize;
+		rpz_node_t *node = NULL;
 
 		result = dns__rpz_shuttingdown(rpz->rpzs);
 		if (result != ISC_R_SUCCESS) {
 			break;
 		}
 
-		isc_ht_iter_currentkey(iter, &key, &keysize);
-		region.base = key;
-		region.length = (unsigned int)keysize;
+		isc_hashmap_iter_current(iter, (void **)&node);
+		region.base = node->ndata;
+		region.length = node->length;
 		dns_name_fromregion(name, &region);
 
 		rpz_del(rpz, qp, name);
+
+		rpz_node_free(rpz->rpzs->mctx, node);
 	}
 	INSIST(result != ISC_R_SUCCESS);
 	if (result == ISC_R_NOMORE) {
@@ -2031,7 +2104,7 @@ cleanup_nodes(dns_rpz_zone_t *rpz) {
 	dns_qp_compact(qp, DNS_QPGC_NOW);
 	dns_qpmulti_commit(rpz->rpzs->table, &qp);
 
-	isc_ht_iter_destroy(&iter);
+	isc_hashmap_iter_destroy(&iter);
 
 	UNLOCK(&rpz->rpzs->data_lock);
 
@@ -2052,13 +2125,13 @@ update_rpz_cb(void *data) {
 	rpz_update_t *update = data;
 	dns_rpz_zone_t *rpz = update->rpz;
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_ht_t *newnodes = NULL;
+	isc_hashmap_t *newnodes = NULL;
 
 	REQUIRE(rpz->nodes != NULL);
 
 	RETERR(dns__rpz_shuttingdown(rpz->rpzs));
 
-	isc_ht_init(&newnodes, rpz->rpzs->mctx, 1, ISC_HT_CASE_SENSITIVE);
+	isc_hashmap_create(rpz->rpzs->mctx, 1, &newnodes);
 
 	CHECK(update_nodes(rpz, update->db, update->dbversion, newnodes));
 
@@ -2068,7 +2141,7 @@ update_rpz_cb(void *data) {
 	ISC_SWAP(rpz->nodes, newnodes);
 
 cleanup:
-	isc_ht_destroy(&newnodes);
+	rpz_nodes_destroy(rpz->rpzs->mctx, &newnodes);
 
 	return result;
 }
@@ -2209,7 +2282,7 @@ dns_rpz_zone_destroy(dns_rpz_zone_t **rpzp) {
 	}
 	INSIST(!rpz->updaterunning);
 
-	isc_ht_destroy(&rpz->nodes);
+	rpz_nodes_destroy(rpzs->mctx, &rpz->nodes);
 	isc_mutex_destroy(&rpz->update_lock);
 
 	isc_mem_put(rpzs->mctx, rpz, sizeof(*rpz));
