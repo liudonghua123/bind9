@@ -488,6 +488,7 @@ dns_zone_create(dns_zone_t **zonep, isc_mem_t *mctx, isc_tid_t tid) {
 		.maxretry = DNS_ZONE_MAXRETRY,
 		.minretry = DNS_ZONE_MINRETRY,
 		.checkdstype = dns_checkdstype_yes,
+		.parent_ds = DNS_RDATASET_INIT,
 		.zero_no_soa_ttl = true,
 		.idlein = DNS_DEFAULT_IDLEIN,
 		.idleout = DNS_DEFAULT_IDLEOUT,
@@ -10953,6 +10954,13 @@ checkds_cancel(dns_zone_t *zone) {
 			dns_request_cancel(checkds->request);
 		}
 	}
+
+	/*
+	 * The validated DS RRset is only good for ongoing checkds
+	 * requests.
+	 */
+	dns_rdataset_cleanup(&zone->parent_ds);
+	zone->parent_ds_trust = dns_trust_none;
 }
 
 void
@@ -17148,6 +17156,58 @@ do_checkds(dns_zone_t *zone, dst_key_t *key, isc_stdtime_t now,
 	return true;
 }
 
+/*
+ * Does 'ds_rrset' contain a DS record that matches 'key'?
+ */
+static bool
+checkds_haveds(dns_zone_t *zone, dst_key_t *key, dns_rdataset_t *ds_rrset) {
+	if (ds_rrset == NULL || !dns_rdataset_isassociated(ds_rrset)) {
+		return false;
+	}
+
+	/* Check that DNSKEY is in chain of trust. */
+	DNS_RDATASET_FOREACH(ds_rrset) {
+		dns_rdata_ds_t ds;
+		dns_rdata_t dnskey = DNS_RDATA_INIT;
+		dns_rdata_t dsrdata = DNS_RDATA_INIT;
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		isc_result_t r;
+		unsigned char dsbuf[DNS_DS_BUFFERSIZE];
+		unsigned char keybuf[DNS_RDATA_MAXLENGTH];
+
+		/* Validate DS RRset. */
+		dns_rdataset_current(ds_rrset, &rdata);
+		r = dns_rdata_tostruct(&rdata, &ds);
+		if (r != ISC_R_SUCCESS) {
+			continue;
+		}
+		/* Check key tag and algorithm. */
+		if (dst_key_id(key) != ds.key_tag) {
+			continue;
+		}
+		if (dst_algorithm_tosecalg(dst_key_alg(key)) != ds.algorithm) {
+			continue;
+		}
+		/* Derive DS from DNSKEY, see if the rdata is equal. */
+		make_dnskey(key, keybuf, sizeof(keybuf), &dnskey);
+		r = dns_ds_buildrdata(&zone->origin, &dnskey, ds.digest_type,
+				      dsbuf, sizeof(dsbuf), &dsrdata);
+		if (r != ISC_R_SUCCESS) {
+			continue;
+		}
+		if (dns_rdata_compare(&rdata, &dsrdata) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static bool
+checkds_validds(dns_zone_t *zone) {
+	return zone->parent_ds_trust >= dns_trust_secure;
+}
+
 static void
 checkds_done(void *arg) {
 	dns_request_t *request = (dns_request_t *)arg;
@@ -17166,7 +17226,6 @@ checkds_done(void *arg) {
 	isc_stdtime_t now;
 	isc_time_t timenow;
 	bool rekey = false;
-	bool empty = false;
 
 	REQUIRE(DNS_CHECKDS_VALID(checkds));
 
@@ -17216,7 +17275,6 @@ checkds_done(void *arg) {
 	}
 
 	/* Lookup DS RRset. */
-
 	MSG_SECTION_FOREACH(message, DNS_SECTION_ANSWER, name) {
 		if (dns_name_compare(&zone->origin, name) != 0) {
 			continue;
@@ -17241,7 +17299,6 @@ checkds_done(void *arg) {
 	}
 
 	if (ds_rrset == NULL) {
-		empty = true;
 		dns_zone_log(zone, ISC_LOG_NOTICE,
 			     "checkds: empty DS response from %s", addrbuf);
 	}
@@ -17282,62 +17339,33 @@ checkds_done(void *arg) {
 			continue;
 		}
 
-		if (empty) {
-			goto dswithdrawn;
-		}
+		/* Either checkdspub or checkdsdel. Can't be both. */
+		INSIST(!(checkdspub && checkdsdel));
 
 		/* Find the appropriate DS record. */
-		DNS_RDATASET_FOREACH(ds_rrset) {
-			dns_rdata_ds_t ds;
-			dns_rdata_t dnskey = DNS_RDATA_INIT;
-			dns_rdata_t dsrdata = DNS_RDATA_INIT;
-			dns_rdata_t rdata = DNS_RDATA_INIT;
-			isc_result_t r;
-			unsigned char dsbuf[DNS_DS_BUFFERSIZE];
-			unsigned char keybuf[DNS_RDATA_MAXLENGTH];
+		found = checkds_haveds(zone, key->key, ds_rrset);
+		if (found != checkdspub) {
+			continue;
+		}
 
-			dns_rdataset_current(ds_rrset, &rdata);
-			r = dns_rdata_tostruct(&rdata, &ds);
-			if (r != ISC_R_SUCCESS) {
+		/* Validate response. */
+		if (zone->checkdstype == dns_checkdstype_yes) {
+			/* Only applicable for 'checkds yes;' */
+			if (!checkds_validds(zone)) {
 				continue;
 			}
-			/* Check key tag and algorithm. */
-			if (dst_key_id(key->key) != ds.key_tag) {
-				continue;
-			}
-			if (dst_algorithm_tosecalg(dst_key_alg(key->key)) !=
-			    ds.algorithm)
+			/* Must also be in the validated RRset. */
+			if (found !=
+			    checkds_haveds(zone, key->key, &zone->parent_ds))
 			{
 				continue;
 			}
-			/* Derive DS from DNSKEY, see if the rdata is equal. */
-			make_dnskey(key->key, keybuf, sizeof(keybuf), &dnskey);
-			r = dns_ds_buildrdata(&zone->origin, &dnskey,
-					      ds.digest_type, dsbuf,
-					      sizeof(dsbuf), &dsrdata);
-			if (r != ISC_R_SUCCESS) {
-				continue;
-			}
-			if (dns_rdata_compare(&rdata, &dsrdata) == 0) {
-				found = true;
-				if (checkdspub) {
-					/* DS Published. */
-					alldone = do_checkds(zone, key->key,
-							     now, true);
-					if (alldone) {
-						rekey = true;
-					}
-				}
-			}
 		}
 
-	dswithdrawn:
-		/* DS withdrawn. */
-		if (checkdsdel && !found) {
-			alldone = do_checkds(zone, key->key, now, false);
-			if (alldone) {
-				rekey = true;
-			}
+		/* DS published or withdrawn. */
+		alldone = do_checkds(zone, key->key, now, checkdspub);
+		if (alldone) {
+			rekey = true;
 		}
 	}
 	UNLOCK_ZONE(zone);
@@ -18085,6 +18113,7 @@ dsfetch_checkds(dns_zonefetch_t *fetch, isc_result_t eresult) {
 
 	/* Reset. */
 	dns_rdataset_cleanup(&zone->parent_ds);
+	zone->parent_ds_trust = dns_trust_none;
 
 	if (eresult == DNS_R_NCACHENXRRSET || eresult == DNS_R_NXRRSET) {
 		/* No DS RRset, that is fine if the denial is secure. */
@@ -18093,9 +18122,11 @@ dsfetch_checkds(dns_zonefetch_t *fetch, isc_result_t eresult) {
 		{
 			CLEANUP(DNS_R_NOVALIDSIG);
 		}
+		zone->parent_ds_trust = dsrrset->trust;
 	} else {
 		CHECK(dns_zonefetch_verify(fetch, eresult, dns_trust_secure));
 		dns_rdataset_clone(dsrrset, &zone->parent_ds);
+		zone->parent_ds_trust = dsrrset->trust;
 	}
 
 	/* Look up NS records. */

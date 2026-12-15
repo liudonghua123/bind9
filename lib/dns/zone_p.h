@@ -497,6 +497,8 @@ struct dns_zone {
 	dns_dnsseckeylist_t checkds_ok;
 	dns_checkdstype_t checkdstype;
 	uint32_t parent_nscount;
+	dns_rdataset_t parent_ds;
+	dns_trust_t parent_ds_trust;
 
 	uint32_t fetchcount[ZONEFETCHTYPE_COUNT];
 
