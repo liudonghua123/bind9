@@ -21,7 +21,7 @@
 
 #include <isc/buffer.h>
 #include <isc/hash.h>
-#include <isc/ht.h>
+#include <isc/hashmap.h>
 #include <isc/log.h>
 #include <isc/mem.h>
 #include <isc/netaddr.h>
@@ -59,6 +59,7 @@ typedef enum { NONE = 0, FILTER = 1, BREAK_DNSSEC = 2 } filter_aaaa_t;
  * accessible until the client object is detached.
  */
 typedef struct filter_data {
+	ns_client_t *client;
 	filter_aaaa_t mode;
 	uint32_t flags;
 } filter_data_t;
@@ -70,7 +71,7 @@ typedef struct filter_instance {
 	/*
 	 * Hash table associating a client object with its persistent data.
 	 */
-	isc_ht_t *ht;
+	isc_hashmap_t *ht;
 	isc_mutex_t hlock;
 
 	/*
@@ -350,7 +351,7 @@ plugin_register(const cfg_token_t *parameters, const void *cfg,
 					 cfg_line, mctx, aclctx));
 	}
 
-	isc_ht_init(&inst->ht, mctx, 1, ISC_HT_CASE_SENSITIVE);
+	isc_hashmap_create(mctx, 1, &inst->ht);
 	isc_mutex_init(&inst->hlock);
 
 	/*
@@ -394,7 +395,7 @@ plugin_destroy(void **instp) {
 	filter_instance_t *inst = (filter_instance_t *)*instp;
 
 	if (inst->ht != NULL) {
-		isc_ht_destroy(&inst->ht);
+		isc_hashmap_destroy(&inst->ht);
 		isc_mutex_destroy(&inst->hlock);
 	}
 	if (inst->aaaa_acl != NULL) {
@@ -460,14 +461,27 @@ is_v6_client(ns_client_t *client) {
 	return false;
 }
 
+static uint32_t
+client_hash(const ns_client_t *client) {
+	return isc_hash32(&client, sizeof(client), true);
+}
+
+static bool
+client_state_match(void *node, const void *key) {
+	const filter_data_t *client_state = node;
+
+	return client_state->client == key;
+}
+
 static filter_data_t *
 client_state_get(const query_ctx_t *qctx, filter_instance_t *inst) {
 	filter_data_t *client_state = NULL;
 	isc_result_t result;
 
 	LOCK(&inst->hlock);
-	result = isc_ht_find(inst->ht, (const unsigned char *)&qctx->client,
-			     sizeof(qctx->client), (void **)&client_state);
+	result = isc_hashmap_find(inst->ht, client_hash(qctx->client),
+				  client_state_match, qctx->client,
+				  (void **)&client_state);
 	UNLOCK(&inst->hlock);
 
 	return result == ISC_R_SUCCESS ? client_state : NULL;
@@ -480,12 +494,14 @@ client_state_create(const query_ctx_t *qctx, filter_instance_t *inst) {
 
 	client_state = isc_mem_get(inst->mctx, sizeof(*client_state));
 
+	client_state->client = qctx->client;
 	client_state->mode = NONE;
 	client_state->flags = 0;
 
 	LOCK(&inst->hlock);
-	result = isc_ht_add(inst->ht, (const unsigned char *)&qctx->client,
-			    sizeof(qctx->client), client_state);
+	result = isc_hashmap_add(inst->ht, client_hash(qctx->client),
+				 client_state_match, qctx->client, client_state,
+				 NULL);
 	UNLOCK(&inst->hlock);
 	RUNTIME_CHECK(result == ISC_R_SUCCESS);
 }
@@ -500,8 +516,8 @@ client_state_destroy(const query_ctx_t *qctx, filter_instance_t *inst) {
 	}
 
 	LOCK(&inst->hlock);
-	result = isc_ht_delete(inst->ht, (const unsigned char *)&qctx->client,
-			       sizeof(qctx->client));
+	result = isc_hashmap_delete(inst->ht, client_hash(qctx->client),
+				    client_state_match, qctx->client);
 	UNLOCK(&inst->hlock);
 	RUNTIME_CHECK(result == ISC_R_SUCCESS);
 
