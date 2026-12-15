@@ -18,6 +18,7 @@ tap_test_program{name='dbdiff_test'}
 tap_test_program{name='dbiterator_test'}
 tap_test_program{name='dbversion_test'}
 tap_test_program{name='dh_test'}
+tap_test_program{name='diff_test'}
 tap_test_program{name='dispatch_test'}
 tap_test_program{name='dnstap_test'}
 tap_test_program{name='dst_test'}

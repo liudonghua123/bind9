@@ -28,6 +28,7 @@
  *** Imports
  ***/
 
+#include <isc/ht.h>
 #include <isc/lang.h>
 #include <isc/magic.h>
 
@@ -81,6 +82,11 @@ struct dns_difftuple {
 	dns_ttl_t    ttl;
 	dns_rdata_t  rdata;
 	ISC_LINK(dns_difftuple_t) link;
+	/*
+	 * The next tuple with the same key in the index of the diff
+	 * that this tuple is in.
+	 */
+	dns_difftuple_t *index_next;
 	/* Variable-size name data and rdata follows. */
 };
 
@@ -98,6 +104,12 @@ struct dns_diff {
 	unsigned int	    magic;
 	isc_mem_t	   *mctx;
 	dns_difftuplelist_t tuples;
+	/*
+	 * Maps the owner name, rdata and TTL of every tuple in 'tuples'
+	 * to that tuple, so that dns_diff_appendminimal() does not have
+	 * to walk the list.  NULL unless the diff is known to be minimal.
+	 */
+	isc_ht_t *index;
 };
 
 /* Type of comparison function for sorting diffs. */
