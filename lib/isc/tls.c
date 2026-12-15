@@ -35,7 +35,8 @@
 
 #include <isc/atomic.h>
 #include <isc/crypto.h>
-#include <isc/ht.h>
+#include <isc/hash.h>
+#include <isc/hashmap.h>
 #include <isc/log.h>
 #include <isc/magic.h>
 #include <isc/md.h>
@@ -867,6 +868,7 @@ isc_tls_cert_store_free(isc_tls_cert_store_t **pstore) {
 	ISC_MAGIC_VALID(t, TLSCTX_CLIENT_SESSION_CACHE_MAGIC)
 
 typedef struct isc_tlsctx_cache_entry {
+	char *name;
 	/*
 	 * We need a TLS context entry for each transport on both IPv4 and
 	 * IPv6 in order to avoid cluttering a context-specific
@@ -888,7 +890,7 @@ struct isc_tlsctx_cache {
 	isc_mem_t *mctx;
 
 	isc_rwlock_t rwlock;
-	isc_ht_t *data;
+	isc_hashmap_t *data;
 };
 
 void
@@ -902,7 +904,7 @@ isc_tlsctx_cache_create(isc_mem_t *mctx, isc_tlsctx_cache_t **cachep) {
 	isc_refcount_init(&nc->references, 1);
 	isc_mem_attach(mctx, &nc->mctx);
 
-	isc_ht_init(&nc->data, mctx, 5, ISC_HT_CASE_SENSITIVE);
+	isc_hashmap_create(mctx, 5, &nc->data);
 	isc_rwlock_init(&nc->rwlock);
 
 	*cachep = nc;
@@ -938,29 +940,42 @@ tlsctx_cache_entry_destroy(isc_mem_t *mctx, isc_tlsctx_cache_entry_t *entry) {
 	if (entry->ca_store != NULL) {
 		isc_tls_cert_store_free(&entry->ca_store);
 	}
+	isc_mem_free(mctx, entry->name);
 	isc_mem_put(mctx, entry, sizeof(*entry));
+}
+
+static uint32_t
+tlsctx_cache_entry_hash(const char *name) {
+	return isc_hash32(name, strlen(name), true);
+}
+
+static bool
+tlsctx_cache_entry_match(void *node, const void *key) {
+	const isc_tlsctx_cache_entry_t *entry = node;
+
+	return strcmp(entry->name, key) == 0;
 }
 
 static void
 tlsctx_cache_destroy(isc_tlsctx_cache_t *cache) {
-	isc_ht_iter_t *it = NULL;
+	isc_hashmap_iter_t *it = NULL;
 	isc_result_t result;
 
 	cache->magic = 0;
 
 	isc_refcount_destroy(&cache->references);
 
-	isc_ht_iter_create(cache->data, &it);
-	for (result = isc_ht_iter_first(it); result == ISC_R_SUCCESS;
-	     result = isc_ht_iter_delcurrent_next(it))
+	isc_hashmap_iter_create(cache->data, &it);
+	for (result = isc_hashmap_iter_first(it); result == ISC_R_SUCCESS;
+	     result = isc_hashmap_iter_delcurrent_next(it))
 	{
 		isc_tlsctx_cache_entry_t *entry = NULL;
-		isc_ht_iter_current(it, (void **)&entry);
+		isc_hashmap_iter_current(it, (void **)&entry);
 		tlsctx_cache_entry_destroy(cache->mctx, entry);
 	}
 
-	isc_ht_iter_destroy(&it);
-	isc_ht_destroy(&cache->data);
+	isc_hashmap_iter_destroy(&it);
+	isc_hashmap_destroy(&cache->data);
 	isc_rwlock_destroy(&cache->rwlock);
 	isc_mem_putanddetach(&cache->mctx, cache, sizeof(*cache));
 }
@@ -990,7 +1005,8 @@ isc_tlsctx_cache_add(
 	isc_tlsctx_t **pfound, isc_tls_cert_store_t **pfound_store,
 	isc_tlsctx_client_session_cache_t **pfound_client_sess_cache) {
 	isc_result_t result = ISC_R_FAILURE;
-	size_t name_len, tr_offset;
+	size_t tr_offset;
+	uint32_t hashval;
 	isc_tlsctx_cache_entry_t *entry = NULL;
 	bool ipv6;
 
@@ -1008,9 +1024,10 @@ isc_tlsctx_cache_add(
 
 	RWLOCK(&cache->rwlock, isc_rwlocktype_write);
 
-	name_len = strlen(name);
-	result = isc_ht_find(cache->data, (const uint8_t *)name, name_len,
-			     (void **)&entry);
+	hashval = tlsctx_cache_entry_hash(name);
+	result = isc_hashmap_find(cache->data, hashval,
+				  tlsctx_cache_entry_match, name,
+				  (void **)&entry);
 	if (result == ISC_R_SUCCESS && entry->ctx[tr_offset][ipv6] != NULL) {
 		isc_tlsctx_client_session_cache_t *found_client_sess_cache;
 		/* The entry exists. */
@@ -1058,14 +1075,16 @@ isc_tlsctx_cache_add(
 		INSIST(result != ISC_R_SUCCESS);
 		entry = isc_mem_get(cache->mctx, sizeof(*entry));
 		*entry = (isc_tlsctx_cache_entry_t){
+			.name = isc_mem_strdup(cache->mctx, name),
 			.ca_store = store,
 		};
 
 		entry->ctx[tr_offset][ipv6] = ctx;
 		entry->client_sess_cache[tr_offset][ipv6] = client_sess_cache;
-		RUNTIME_CHECK(isc_ht_add(cache->data, (const uint8_t *)name,
-					 name_len,
-					 (void *)entry) == ISC_R_SUCCESS);
+		RUNTIME_CHECK(isc_hashmap_add(cache->data, hashval,
+					      tlsctx_cache_entry_match,
+					      entry->name, entry,
+					      NULL) == ISC_R_SUCCESS);
 		result = ISC_R_SUCCESS;
 	}
 
@@ -1097,8 +1116,9 @@ isc_tlsctx_cache_find(
 
 	RWLOCK(&cache->rwlock, isc_rwlocktype_read);
 
-	result = isc_ht_find(cache->data, (const uint8_t *)name, strlen(name),
-			     (void **)&entry);
+	result = isc_hashmap_find(cache->data, tlsctx_cache_entry_hash(name),
+				  tlsctx_cache_entry_match, name,
+				  (void **)&entry);
 
 	if (result == ISC_R_SUCCESS && pstore != NULL &&
 	    entry->ca_store != NULL)
@@ -1135,7 +1155,6 @@ typedef struct client_session_cache_entry client_session_cache_entry_t;
 
 typedef struct client_session_cache_bucket {
 	char *bucket_key;
-	size_t bucket_key_len;
 	/* Cache entries within the bucket (from the oldest to the newest). */
 	ISC_LIST(client_session_cache_entry_t) entries;
 } client_session_cache_bucket_t;
@@ -1166,7 +1185,7 @@ struct isc_tlsctx_client_session_cache {
 	 * might want to establish multiple TLS connections to the remote
 	 * server at once.
 	 */
-	isc_ht_t *buckets;
+	isc_hashmap_t *buckets;
 
 	/*
 	 * The list of all current entries within the cache maintained in
@@ -1199,7 +1218,7 @@ isc_tlsctx_client_session_cache_create(
 	isc_mem_attach(mctx, &nc->mctx);
 	isc_tlsctx_attach(ctx, &nc->ctx);
 
-	isc_ht_init(&nc->buckets, mctx, 5, ISC_HT_CASE_SENSITIVE);
+	isc_hashmap_create(mctx, 5, &nc->buckets);
 	ISC_LIST_INIT(nc->lru_entries);
 	isc_mutex_init(&nc->lock);
 
@@ -1220,6 +1239,18 @@ isc_tlsctx_client_session_cache_attach(
 	*targetp = source;
 }
 
+static uint32_t
+client_cache_bucket_hash(const char *key) {
+	return isc_hash32(key, strlen(key), true);
+}
+
+static bool
+client_cache_bucket_match(void *node, const void *key) {
+	const client_session_cache_bucket_t *bucket = node;
+
+	return strcmp(bucket->bucket_key, key) == 0;
+}
+
 static void
 client_cache_entry_delete(isc_tlsctx_client_session_cache_t *restrict cache,
 			  client_session_cache_entry_t *restrict entry) {
@@ -1234,9 +1265,10 @@ client_cache_entry_delete(isc_tlsctx_client_session_cache_t *restrict cache,
 
 	/* The bucket is empty - let's remove it */
 	if (ISC_LIST_EMPTY(bucket->entries)) {
-		RUNTIME_CHECK(isc_ht_delete(cache->buckets,
-					    (const uint8_t *)bucket->bucket_key,
-					    bucket->bucket_key_len) ==
+		uint32_t hashval = client_cache_bucket_hash(bucket->bucket_key);
+		RUNTIME_CHECK(isc_hashmap_delete(cache->buckets, hashval,
+						 client_cache_bucket_match,
+						 bucket->bucket_key) ==
 			      ISC_R_SUCCESS);
 
 		isc_mem_free(cache->mctx, bucket->bucket_key);
@@ -1268,8 +1300,8 @@ isc_tlsctx_client_session_cache_detach(
 		client_cache_entry_delete(cache, entry);
 	}
 
-	RUNTIME_CHECK(isc_ht_count(cache->buckets) == 0);
-	isc_ht_destroy(&cache->buckets);
+	RUNTIME_CHECK(isc_hashmap_count(cache->buckets) == 0);
+	isc_hashmap_destroy(&cache->buckets);
 
 	isc_mutex_destroy(&cache->lock);
 	isc_tlsctx_free(&cache->ctx);
@@ -1279,7 +1311,7 @@ isc_tlsctx_client_session_cache_detach(
 void
 isc_tlsctx_client_session_cache_keep(isc_tlsctx_client_session_cache_t *cache,
 				     char *remote_peer_name, isc_tls_t *tls) {
-	size_t name_len;
+	uint32_t hashval;
 	isc_result_t result;
 	SSL_SESSION *sess;
 	client_session_cache_bucket_t *restrict bucket = NULL;
@@ -1302,9 +1334,10 @@ isc_tlsctx_client_session_cache_keep(isc_tlsctx_client_session_cache_t *cache,
 
 	isc_mutex_lock(&cache->lock);
 
-	name_len = strlen(remote_peer_name);
-	result = isc_ht_find(cache->buckets, (const uint8_t *)remote_peer_name,
-			     name_len, (void **)&bucket);
+	hashval = client_cache_bucket_hash(remote_peer_name);
+	result = isc_hashmap_find(cache->buckets, hashval,
+				  client_cache_bucket_match, remote_peer_name,
+				  (void **)&bucket);
 
 	if (result != ISC_R_SUCCESS) {
 		/* Let's create a new bucket */
@@ -1313,13 +1346,12 @@ isc_tlsctx_client_session_cache_keep(isc_tlsctx_client_session_cache_t *cache,
 		*bucket = (client_session_cache_bucket_t){
 			.bucket_key = isc_mem_strdup(cache->mctx,
 						     remote_peer_name),
-			.bucket_key_len = name_len
 		};
 		ISC_LIST_INIT(bucket->entries);
-		RUNTIME_CHECK(isc_ht_add(cache->buckets,
-					 (const uint8_t *)remote_peer_name,
-					 name_len,
-					 (void *)bucket) == ISC_R_SUCCESS);
+		RUNTIME_CHECK(isc_hashmap_add(cache->buckets, hashval,
+					      client_cache_bucket_match,
+					      bucket->bucket_key, bucket,
+					      NULL) == ISC_R_SUCCESS);
 	}
 
 	/* Let's add a new cache entry to the new/found bucket */
@@ -1354,7 +1386,6 @@ isc_tlsctx_client_session_cache_reuse(isc_tlsctx_client_session_cache_t *cache,
 				      char *remote_peer_name, isc_tls_t *tls) {
 	client_session_cache_bucket_t *restrict bucket = NULL;
 	client_session_cache_entry_t *restrict entry;
-	size_t name_len;
 	isc_result_t result;
 
 	REQUIRE(VALID_TLSCTX_CLIENT_SESSION_CACHE(cache));
@@ -1364,9 +1395,9 @@ isc_tlsctx_client_session_cache_reuse(isc_tlsctx_client_session_cache_t *cache,
 	isc_mutex_lock(&cache->lock);
 
 	/* Let's find the bucket */
-	name_len = strlen(remote_peer_name);
-	result = isc_ht_find(cache->buckets, (const uint8_t *)remote_peer_name,
-			     name_len, (void **)&bucket);
+	result = isc_hashmap_find(
+		cache->buckets, client_cache_bucket_hash(remote_peer_name),
+		client_cache_bucket_match, remote_peer_name, (void **)&bucket);
 
 	if (result != ISC_R_SUCCESS) {
 		goto exit;
