@@ -15,7 +15,6 @@
 
 #include <isc/commandline.h>
 #include <isc/file.h>
-#include <isc/ht.h>
 #include <isc/lib.h>
 #include <isc/rwlock.h>
 #include <isc/time.h>
