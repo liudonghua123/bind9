@@ -403,7 +403,14 @@ isc_result_t
 isc_quic_tlsctx_server_configure(isc_tlsctx_t *tlsctx) {
 	REQUIRE(tlsctx != NULL);
 
-	/* Anti-replay is handled at the QUIC level. */
+	/*
+	 * Disable the builtin anti-replay protection to get rid of the
+	 * unnecessary internal locking.
+	 *
+	 * Implementing 0-RTT anti replay will need us to encode the transport
+	 * parameters of the previous connection in the ticket.This will be best
+	 * achieved by the router verifying the ticket.
+	 */
 	SSL_CTX_set_options(tlsctx, SSL_OP_NO_ANTI_REPLAY);
 
 	/* Save memory on idle connections */
