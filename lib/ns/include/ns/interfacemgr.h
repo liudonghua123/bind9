@@ -77,6 +77,7 @@ struct ns_interface {
 	char			   name[32];   /*%< Null terminated. */
 	isc_nm_udplistener_t	  *udplistener;
 	isc_nm_proxyudplistener_t *proxyudplistener;
+	isc_nm_quiclistener_t	  *quiclistener;
 	isc_nmsocket_t		  *tcplistensocket;
 	isc_nmsocket_t		  *tlslistensocket;
 	isc_nmsocket_t		  *http_listensocket;

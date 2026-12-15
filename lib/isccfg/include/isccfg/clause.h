@@ -439,6 +439,7 @@
     X(CFG_CLAUSE_QUERY_SOURCE, "query-source") \
     X(CFG_CLAUSE_QUERYSOURCE, "querysource") \
     X(CFG_CLAUSE_QUERY_SOURCE_V6, "query-source-v6") \
+    X(CFG_CLAUSE_QUIC_PORT, "quic-port") \
     X(CFG_CLAUSE_RANDOM_DEVICE, "random-device") \
     X(CFG_CLAUSE_RATE_LIMIT, "rate-limit") \
     X(CFG_CLAUSE_RAW, "raw") \

@@ -499,6 +499,15 @@ ns__client_tcpconn(isc_nmhandle_t *handle, isc_result_t result, void *arg);
  * updating TCP statistics.
  */
 
+#ifdef HAVE_LIBNGTCP2
+isc_result_t
+ns__client_quicconn(isc_nmhandle_t *handle, isc_result_t result, void *arg);
+/**<
+ * \brief
+ * Called every time a QUIC connection is established.
+ */
+#endif /* HAVE_LIBNGTCP2 */
+
 dns_rdataset_t *
 ns_client_newrdataset(ns_client_t *client);
 

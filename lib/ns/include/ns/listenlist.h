@@ -42,17 +42,18 @@ typedef struct ns_listenelt  ns_listenelt_t;
 typedef struct ns_listenlist ns_listenlist_t;
 
 struct ns_listenelt {
-	isc_mem_t	   *mctx;
-	in_port_t	    port;
-	bool		    is_http;
-	dns_acl_t	   *acl;
-	isc_tlsctx_t	   *sslctx;
-	isc_tlsctx_cache_t *sslctx_cache;
-	char		  **http_endpoints;
-	size_t		    http_endpoints_number;
-	uint32_t	    http_max_clients;
-	uint32_t	    max_concurrent_streams;
-	isc_nm_proxy_type_t proxy;
+	isc_mem_t		*mctx;
+	in_port_t		 port;
+	bool			 is_http;
+	dns_acl_t		*acl;
+	isc_tlsctx_t		*sslctx;
+	isc_tlsctx_cache_t	*sslctx_cache;
+	char		       **http_endpoints;
+	size_t			 http_endpoints_number;
+	uint32_t		 http_max_clients;
+	isc_quic_conn_options_t *quic_options;
+	uint32_t		 max_concurrent_streams;
+	isc_nm_proxy_type_t	 proxy;
 	ISC_LINK(ns_listenelt_t) link;
 };
 
@@ -76,6 +77,13 @@ typedef struct ns_listen_tls_params {
 	bool	    session_tickets;
 	bool	    session_tickets_set;
 } ns_listen_tls_params_t;
+
+typedef struct ns_listen_quic_params {
+	const char *name;
+	const char *key;
+	const char *cert;
+	const char *ca_file;
+} ns_listen_quic_params_t;
 
 /***
  *** Functions
