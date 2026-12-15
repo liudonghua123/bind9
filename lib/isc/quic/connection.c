@@ -2560,13 +2560,13 @@ isc_quic_conn_server_create(
 		CLEANUP(ISC_R_FAILURE);
 	}
 
-	/* Another thread beat us for this connection */
-	CHECK(isc_quic_router_add_cid(router, initial_dcid, isc_tid(), conn));
-
 	SSL_set_accept_state(tls);
 	CHECK(isc__quic_setup_tls(tls, conn));
 	ngtcp2_conn_set_tls_native_handle(conn->inner, tls);
 	tls = NULL;
+
+	/* Another thread beat us for this connection */
+	CHECK(isc_quic_router_add_cid(router, initial_dcid, isc_tid(), conn));
 
 	/*
 	 * Probability is 2^{-160}, even these checks are actually not worth it
@@ -2585,6 +2585,9 @@ cleanup:
 	}
 
 	if (conn != NULL) {
+		if (conn->inner != NULL) {
+			ngtcp2_conn_del(conn->inner);
+		}
 		isc_quic_router_unref(router);
 		isc_mem_put(mctx, conn, sizeof(*conn));
 		isc_mem_unref(mctx);
