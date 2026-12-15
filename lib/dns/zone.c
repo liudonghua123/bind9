@@ -18019,6 +18019,134 @@ cleanup:
 	return result;
 }
 
+/*
+ * Fetch DS records from parent zone.
+ */
+static isc_result_t
+dsfetch_start(dns_zonefetch_t *fetch) {
+	dns_dsfetch_t *dsfetch;
+
+	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_DS);
+
+	dsfetch = &fetch->fetchdata.dsfetch;
+
+	fetch->qtype = dns_rdatatype_ds;
+	fetch->qname = &dsfetch->pname;
+
+	/* The root zone has no parent. */
+	if (!dns_name_belowroot(&dsfetch->pname)) {
+		return ISC_R_NOTFOUND;
+	}
+
+	return ISC_R_SUCCESS;
+}
+
+static void
+dsfetch_continue(dns_zonefetch_t *fetch) {
+	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_DS);
+	/* No continue path for keyfetch exists. */
+	REQUIRE(0);
+}
+
+static void
+dsfetch_cleanup(dns_zonefetch_t *fetch) {
+	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_DS);
+}
+
+/*
+ * The DS RRset has been fetched. If the answer is secure, save it so
+ * that the responses of the parental agents can be compared with it.
+ * Then look up the NS RRset of the parent zone to find those parental
+ * agents.
+ */
+static isc_result_t
+dsfetch_checkds(dns_zonefetch_t *fetch, isc_result_t eresult) {
+	isc_result_t result = ISC_R_SUCCESS;
+	dns_zone_t *zone = NULL;
+	dns_rdataset_t *dsrrset = NULL;
+
+	REQUIRE(fetch != NULL);
+	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_DS);
+	REQUIRE(DNS_ZONE_VALID(fetch->zone));
+	REQUIRE(LOCKED_ZONE(fetch->zone));
+
+	zone = fetch->zone;
+	dsrrset = &fetch->rrset;
+
+	zone->fetchcount[ZONEFETCHTYPE_DS]--;
+
+	if (fetch->canceled) {
+		return eresult;
+	}
+
+	dnssec_log(zone, ISC_LOG_DEBUG(3),
+		   "Returned from DS fetch in dsfetch_checkds(): %s",
+		   isc_result_totext(eresult));
+
+	/* Reset. */
+	dns_rdataset_cleanup(&zone->parent_ds);
+
+	if (eresult == DNS_R_NCACHENXRRSET || eresult == DNS_R_NXRRSET) {
+		/* No DS RRset, that is fine if the denial is secure. */
+		if (!dns_rdataset_isassociated(dsrrset) ||
+		    dsrrset->trust < dns_trust_secure)
+		{
+			CLEANUP(DNS_R_NOVALIDSIG);
+		}
+	} else {
+		CHECK(dns_zonefetch_verify(fetch, eresult, dns_trust_secure));
+		dns_rdataset_clone(dsrrset, &zone->parent_ds);
+	}
+
+	/* Look up NS records. */
+#ifdef ENABLE_AFL
+	if (!dns_fuzzing_resolver) {
+#endif /* ifdef ENABLE_AFL */
+		dns_zonefetch_t *zfetch = NULL;
+		dns_nsfetch_t *nsfetch = NULL;
+
+		zfetch = isc_mem_get(zone->mctx, sizeof(dns_zonefetch_t));
+		*zfetch = (dns_zonefetch_t){
+			.zone = zone,
+			.fetchtype = ZONEFETCHTYPE_NS,
+			.fetchmethods =
+				(dns_zonefetch_methods_t){
+					.start_fetch = nsfetch_start,
+					.continue_fetch = nsfetch_continue,
+					.cleanup_fetch = nsfetch_cleanup,
+					.done_fetch = nsfetch_checkds,
+				},
+		};
+		isc_mem_attach(zone->mctx, &zfetch->mctx);
+
+		zone->fetchcount[ZONEFETCHTYPE_NS]++;
+
+		nsfetch = &zfetch->fetchdata.nsfetch;
+		dns_name_init(&nsfetch->pname);
+		dns_name_clone(&zone->origin, &nsfetch->pname);
+
+		dns_zonefetch_schedule(zfetch, &zone->origin);
+
+		if (isc_log_wouldlog(ISC_LOG_DEBUG(3))) {
+			dnssec_log(zone, ISC_LOG_DEBUG(3),
+				   "Creating parent NS fetch in "
+				   "dsfetch_checkds()");
+		}
+#ifdef ENABLE_AFL
+	}
+#endif /* ifdef ENABLE_AFL */
+
+cleanup:
+	if (result != ISC_R_SUCCESS) {
+		dnssec_log(zone, ISC_LOG_ERROR,
+			   "checkds: DS RRset could not be validated, not "
+			   "sending NS queries: %s",
+			   isc_result_totext(result));
+	}
+
+	return result;
+}
+
 static void
 zone_checkds(dns_zone_t *zone) {
 	bool cdscheck = false;
@@ -18073,35 +18201,34 @@ zone_checkds(dns_zone_t *zone) {
 	if (!dns_fuzzing_resolver) {
 #endif /* ifdef ENABLE_AFL */
 		dns_zonefetch_t *fetch = NULL;
-		dns_nsfetch_t *nsfetch = NULL;
+		dns_dsfetch_t *dsfetch = NULL;
 
 		fetch = isc_mem_get(zone->mctx, sizeof(dns_zonefetch_t));
 		*fetch = (dns_zonefetch_t){
 			.zone = zone,
-			.fetchtype = ZONEFETCHTYPE_NS,
+			.fetchtype = ZONEFETCHTYPE_DS,
 			.fetchmethods =
 				(dns_zonefetch_methods_t){
-					.start_fetch = nsfetch_start,
-					.continue_fetch = nsfetch_continue,
-					.cleanup_fetch = nsfetch_cleanup,
-					.done_fetch = nsfetch_checkds,
+					.start_fetch = dsfetch_start,
+					.continue_fetch = dsfetch_continue,
+					.cleanup_fetch = dsfetch_cleanup,
+					.done_fetch = dsfetch_checkds,
 				},
 		};
 		isc_mem_attach(zone->mctx, &fetch->mctx);
 
 		LOCK_ZONE(zone);
-		zone->fetchcount[ZONEFETCHTYPE_NS]++;
+		zone->fetchcount[ZONEFETCHTYPE_DS]++;
 
-		nsfetch = &fetch->fetchdata.nsfetch;
-		dns_name_init(&nsfetch->pname);
-		dns_name_clone(&zone->origin, &nsfetch->pname);
+		dsfetch = &fetch->fetchdata.dsfetch;
+		dns_name_init(&dsfetch->pname);
+		dns_name_clone(&zone->origin, &dsfetch->pname);
 
 		dns_zonefetch_schedule(fetch, &zone->origin);
 
 		if (isc_log_wouldlog(ISC_LOG_DEBUG(3))) {
-			dnssec_log(
-				zone, ISC_LOG_DEBUG(3),
-				"Creating parent NS fetch in zone_checkds()");
+			dnssec_log(zone, ISC_LOG_DEBUG(3),
+				   "Creating DS fetch in zone_checkds()");
 		}
 		UNLOCK_ZONE(zone);
 #ifdef ENABLE_AFL
