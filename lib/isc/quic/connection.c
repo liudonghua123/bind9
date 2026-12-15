@@ -3105,6 +3105,7 @@ isc_quic_conn_client_create(isc_mem_t *mctx, isc_quic_router_t *router,
 	isc_result_t result;
 	ngtcp2_path path;
 	ngtcp2_cid dcid, scid;
+	isc_tlsctx_t *tlsctx;
 	isc_tls_t *tls = NULL;
 	uint32_t ngversion;
 	int r;
@@ -3155,7 +3156,13 @@ isc_quic_conn_client_create(isc_mem_t *mctx, isc_quic_router_t *router,
 	common_transport_params(&transport_params);
 	transport_params.max_idle_timeout = options->idle_timeout;
 
-	tls = isc_tls_create(options->tlsctx);
+	rcu_read_lock();
+	tlsctx = rcu_dereference(options->tlsctx);
+	isc_tlsctx_ref(tlsctx);
+	rcu_read_unlock();
+
+	tls = isc_tls_create(tlsctx);
+	isc_tlsctx_detach(&tlsctx);
 	if (tls == NULL) {
 		CLEANUP(ISC_R_TLSERROR);
 	}
@@ -3240,6 +3247,7 @@ isc_quic_conn_server_create(isc_mem_t *mctx, isc_quic_router_t *router,
 	isc_result_t result;
 	ngtcp2_path path;
 	ngtcp2_cid dcid, scid;
+	isc_tlsctx_t *tlsctx;
 	isc_tls_t *tls = NULL;
 	uint32_t ngversion;
 	int r;
@@ -3320,7 +3328,13 @@ isc_quic_conn_server_create(isc_mem_t *mctx, isc_quic_router_t *router,
 		UNREACHABLE();
 	}
 
-	tls = isc_tls_create(options->tlsctx);
+	rcu_read_lock();
+	tlsctx = rcu_dereference(options->tlsctx);
+	isc_tlsctx_ref(tlsctx);
+	rcu_read_unlock();
+
+	tls = isc_tls_create(tlsctx);
+	isc_tlsctx_detach(&tlsctx);
 	if (tls == NULL) {
 		CLEANUP(ISC_R_TLSERROR);
 	}
