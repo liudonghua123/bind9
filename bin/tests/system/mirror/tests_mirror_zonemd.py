@@ -46,7 +46,7 @@ def test_mirror_bad_zonemd(zonemd_mode, templates, ns3):
             nochain_re = Re("zonemd-nochain.*status: verify failure")
         else:
             bashash_re = Re("zonemd-badhash.*status: bad zone")
-            nochain_re = Re("zonemd-nochain.*status: (verify failure|NXDOMAIN)")
+            nochain_re = Re("zonemd-nochain.*status: (verify failure|SERVFAIL)")
 
         watcher.wait_for_all(
             [
