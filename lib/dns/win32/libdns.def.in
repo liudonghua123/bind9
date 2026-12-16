@@ -250,14 +250,17 @@ dns_decompress_invalidate
 dns_decompress_setmethods
 dns_decompress_type
 dns_diff_append
+dns_diff_appendlist
 dns_diff_appendminimal
 dns_diff_apply
 dns_diff_applysilently
 dns_diff_clear
 dns_diff_init
 dns_diff_load
+dns_diff_prepend
 dns_diff_print
 dns_diff_sort
+dns_diff_unlink
 dns_difftuple_copy
 dns_difftuple_create
 dns_difftuple_free

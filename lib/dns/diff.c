@@ -19,6 +19,8 @@
 
 #include <isc/buffer.h>
 #include <isc/file.h>
+#include <isc/hash.h>
+#include <isc/ht.h>
 #include <isc/mem.h>
 #include <isc/print.h>
 #include <isc/string.h>
@@ -94,6 +96,7 @@ dns_difftuple_create(isc_mem_t *mctx, dns_diffop_t op, const dns_name_t *name,
 
 	ISC_LINK_INIT(&t->rdata, link);
 	ISC_LINK_INIT(t, link);
+	t->index_next = NULL;
 	t->magic = DNS_DIFFTUPLE_MAGIC;
 
 	INSIST(datap == (unsigned char *)t + size);
@@ -104,11 +107,12 @@ dns_difftuple_create(isc_mem_t *mctx, dns_diffop_t op, const dns_name_t *name,
 
 void
 dns_difftuple_free(dns_difftuple_t **tp) {
-	dns_difftuple_t *t = *tp;
-	*tp = NULL;
 	isc_mem_t *mctx;
 
-	REQUIRE(DNS_DIFFTUPLE_VALID(t));
+	REQUIRE(tp != NULL && DNS_DIFFTUPLE_VALID(*tp));
+
+	dns_difftuple_t *t = *tp;
+	*tp = NULL;
 
 	dns_name_invalidate(&t->name);
 	t->magic = 0;
@@ -119,14 +123,182 @@ dns_difftuple_free(dns_difftuple_t **tp) {
 
 isc_result_t
 dns_difftuple_copy(dns_difftuple_t *orig, dns_difftuple_t **copyp) {
+	REQUIRE(DNS_DIFFTUPLE_VALID(orig));
+	REQUIRE(copyp != NULL && *copyp == NULL);
+
 	return (dns_difftuple_create(orig->mctx, orig->op, &orig->name,
 				     orig->ttl, &orig->rdata, copyp));
+}
+
+static bool
+minimal_match(const dns_difftuple_t *a, const dns_difftuple_t *b) {
+	return (dns_name_caseequal(&a->name, &b->name) &&
+		dns_rdata_compare(&a->rdata, &b->rdata) == 0 &&
+		a->ttl == b->ttl);
+}
+
+/*
+ * A diff has an index only while it is known to be minimal: every
+ * tuple of the diff is in the index, and no two of them match.
+ * dns_diff_appendminimal() builds it; a plain append, prepend or
+ * appendlist drops it, because it can add a tuple that matches one
+ * that is already there.
+ *
+ * The index is an isc_ht, which finds a key by its bytes.  All the
+ * tuples that match have the same key, but not all the tuples with
+ * the same key match: dns_rdata_compare() ignores the case of the
+ * domain names in the rdata, so the key ignores the case of all of
+ * the rdata.  The hash table holds one tuple for each key, and the
+ * other tuples with that key follow it through 'index_next'.
+ */
+typedef struct index_key {
+	uint64_t name;
+	uint64_t rdata;
+	dns_ttl_t ttl;
+	dns_rdataclass_t rdclass;
+	dns_rdatatype_t type;
+} index_key_t;
+
+#define INDEX_BITS 4
+
+/* isc_hash64() ignores the case of at most this many bytes. */
+#define INDEX_HASH_CHUNK 1024
+
+static void
+index_key(const dns_difftuple_t *tuple, index_key_t *key) {
+	STATIC_ASSERT(sizeof(index_key_t) == 2 * sizeof(uint64_t) +
+						     sizeof(dns_ttl_t) +
+						     sizeof(dns_rdataclass_t) +
+						     sizeof(dns_rdatatype_t),
+		      "the hash table compares the padding of the key too");
+
+	const unsigned char *data = tuple->rdata.data;
+	size_t length = tuple->rdata.length;
+	uint64_t hash[2] = { 0, 0 };
+
+	while (length > 0) {
+		size_t chunk = ISC_MIN(length, INDEX_HASH_CHUNK);
+
+		hash[1] = isc_hash64(data, chunk, false);
+		hash[0] = isc_hash64(hash, sizeof(hash), true);
+		data += chunk;
+		length -= chunk;
+	}
+
+	*key = (index_key_t){
+		.name = isc_hash64(tuple->name.ndata, tuple->name.length, true),
+		.rdata = hash[0],
+		.ttl = tuple->ttl,
+		.rdclass = tuple->rdata.rdclass,
+		.type = tuple->rdata.type,
+	};
+}
+
+static dns_difftuple_t *
+index_head(dns_diff_t *diff, const index_key_t *key) {
+	dns_difftuple_t *head = NULL;
+
+	(void)isc_ht_find(diff->index, (const unsigned char *)key, sizeof(*key),
+			  (void **)&head);
+
+	return (head);
+}
+
+static dns_difftuple_t *
+index_find(dns_diff_t *diff, const index_key_t *key,
+	   const dns_difftuple_t *tuple) {
+	dns_difftuple_t *found = index_head(diff, key);
+
+	while (found != NULL && !minimal_match(found, tuple)) {
+		found = found->index_next;
+	}
+
+	return (found);
+}
+
+static void
+index_insert(dns_diff_t *diff, const index_key_t *key, dns_difftuple_t *tuple) {
+	dns_difftuple_t *head = index_head(diff, key);
+
+	if (head != NULL) {
+		tuple->index_next = head->index_next;
+		head->index_next = tuple;
+	} else {
+		isc_result_t result = isc_ht_add(diff->index,
+						 (const unsigned char *)key,
+						 sizeof(*key), tuple);
+		INSIST(result == ISC_R_SUCCESS);
+		tuple->index_next = NULL;
+	}
+}
+
+static void
+index_delete(dns_diff_t *diff, dns_difftuple_t *tuple) {
+	if (diff->index == NULL) {
+		return;
+	}
+
+	index_key_t key;
+	dns_difftuple_t *prev = NULL;
+
+	index_key(tuple, &key);
+	prev = index_head(diff, &key);
+	INSIST(prev != NULL);
+
+	if (prev != tuple) {
+		while (prev->index_next != tuple) {
+			prev = prev->index_next;
+			INSIST(prev != NULL);
+		}
+		prev->index_next = tuple->index_next;
+	} else {
+		/* isc_ht cannot change the tuple that it holds for a key. */
+		isc_result_t result = isc_ht_delete(
+			diff->index, (const unsigned char *)&key, sizeof(key));
+		INSIST(result == ISC_R_SUCCESS);
+
+		if (tuple->index_next != NULL) {
+			result = isc_ht_add(diff->index,
+					    (const unsigned char *)&key,
+					    sizeof(key), tuple->index_next);
+			INSIST(result == ISC_R_SUCCESS);
+		}
+	}
+	tuple->index_next = NULL;
+}
+
+static void
+index_drop(dns_diff_t *diff) {
+	if (diff->index != NULL) {
+		isc_ht_destroy(&diff->index);
+	}
+}
+
+static void
+index_build(dns_diff_t *diff) {
+	if (diff->index != NULL) {
+		return;
+	}
+
+	dns_difftuple_t *tuple = NULL;
+
+	isc_ht_init(&diff->index, diff->mctx, INDEX_BITS,
+		    ISC_HT_CASE_SENSITIVE);
+
+	ISC_LIST_FOREACH(diff->tuples, tuple, link) {
+		index_key_t key;
+
+		index_key(tuple, &key);
+		INSIST(index_find(diff, &key, tuple) == NULL);
+		index_insert(diff, &key, tuple);
+	}
 }
 
 void
 dns_diff_init(isc_mem_t *mctx, dns_diff_t *diff) {
 	diff->mctx = mctx;
 	ISC_LIST_INIT(diff->tuples);
+	diff->index = NULL;
 	diff->magic = DNS_DIFF_MAGIC;
 }
 
@@ -134,6 +306,9 @@ void
 dns_diff_clear(dns_diff_t *diff) {
 	dns_difftuple_t *t;
 	REQUIRE(DNS_DIFF_VALID(diff));
+
+	index_drop(diff);
+
 	while ((t = ISC_LIST_HEAD(diff->tuples)) != NULL) {
 		ISC_LIST_UNLINK(diff->tuples, t, link);
 		dns_difftuple_free(&t);
@@ -143,18 +318,59 @@ dns_diff_clear(dns_diff_t *diff) {
 
 void
 dns_diff_append(dns_diff_t *diff, dns_difftuple_t **tuplep) {
+	REQUIRE(DNS_DIFF_VALID(diff));
+	REQUIRE(tuplep != NULL && DNS_DIFFTUPLE_VALID(*tuplep));
+
+	/* This is non-minimal append, drop the index */
+	index_drop(diff);
+
 	ISC_LIST_APPEND(diff->tuples, *tuplep, link);
 	*tuplep = NULL;
 }
 
-/* XXX this is O(N) */
+void
+dns_diff_prepend(dns_diff_t *diff, dns_difftuple_t **tuplep) {
+	REQUIRE(DNS_DIFF_VALID(diff));
+	REQUIRE(tuplep != NULL && DNS_DIFFTUPLE_VALID(*tuplep));
+
+	/* This is non-minimal prepend, drop the index */
+	index_drop(diff);
+
+	ISC_LIST_PREPEND(diff->tuples, *tuplep, link);
+	*tuplep = NULL;
+}
+
+void
+dns_diff_appendlist(dns_diff_t *dst, dns_diff_t *src) {
+	REQUIRE(DNS_DIFF_VALID(dst));
+	REQUIRE(DNS_DIFF_VALID(src));
+	REQUIRE(dst != src);
+
+	/* This is non-minimal appendlist, drop the index */
+	index_drop(src);
+	index_drop(dst);
+
+	ISC_LIST_APPENDLIST(dst->tuples, src->tuples, link);
+	ENSURE(ISC_LIST_EMPTY(src->tuples));
+}
+
+void
+dns_diff_unlink(dns_diff_t *diff, dns_difftuple_t *tuple) {
+	REQUIRE(DNS_DIFF_VALID(diff));
+	REQUIRE(DNS_DIFFTUPLE_VALID(tuple));
+
+	ISC_LIST_UNLINK(diff->tuples, tuple, link);
+
+	index_delete(diff, tuple);
+}
 
 void
 dns_diff_appendminimal(dns_diff_t *diff, dns_difftuple_t **tuplep) {
-	dns_difftuple_t *ot, *next_ot;
-
 	REQUIRE(DNS_DIFF_VALID(diff));
-	REQUIRE(DNS_DIFFTUPLE_VALID(*tuplep));
+	REQUIRE(tuplep != NULL && DNS_DIFFTUPLE_VALID(*tuplep));
+
+	index_key_t key;
+	dns_difftuple_t *found = NULL;
 
 	/*
 	 * Look for an existing tuple with the same owner name,
@@ -168,28 +384,28 @@ dns_diff_appendminimal(dns_diff_t *diff, dns_difftuple_t **tuplep) {
 	 * the one we are doing, there must be a programming
 	 * error.  We report it but try to continue anyway.
 	 */
-	for (ot = ISC_LIST_HEAD(diff->tuples); ot != NULL; ot = next_ot) {
-		next_ot = ISC_LIST_NEXT(ot, link);
-		if (dns_name_caseequal(&ot->name, &(*tuplep)->name) &&
-		    dns_rdata_compare(&ot->rdata, &(*tuplep)->rdata) == 0 &&
-		    ot->ttl == (*tuplep)->ttl)
-		{
-			ISC_LIST_UNLINK(diff->tuples, ot, link);
-			if ((*tuplep)->op == ot->op) {
-				UNEXPECTED_ERROR(__FILE__, __LINE__,
-						 "unexpected non-minimal diff");
-			} else {
-				dns_difftuple_free(tuplep);
-			}
-			dns_difftuple_free(&ot);
-			break;
+	index_build(diff);
+
+	index_key(*tuplep, &key);
+	found = index_find(diff, &key, *tuplep);
+	if (found != NULL) {
+		dns_diff_unlink(diff, found);
+
+		if (found->op != (*tuplep)->op) {
+			dns_difftuple_free(&found);
+			dns_difftuple_free(tuplep);
+			return;
 		}
+
+		UNEXPECTED_ERROR(__FILE__, __LINE__,
+				 "unexpected non-minimal diff");
+		dns_difftuple_free(&found);
 	}
 
-	if (*tuplep != NULL) {
-		ISC_LIST_APPEND(diff->tuples, *tuplep, link);
-		*tuplep = NULL;
-	}
+	index_insert(diff, &key, *tuplep);
+
+	ISC_LIST_APPEND(diff->tuples, *tuplep, link);
+	*tuplep = NULL;
 }
 
 static isc_stdtime_t

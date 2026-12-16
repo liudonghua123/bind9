@@ -28,6 +28,7 @@
  *** Imports
  ***/
 
+#include <isc/ht.h>
 #include <isc/lang.h>
 #include <isc/magic.h>
 
@@ -81,6 +82,11 @@ struct dns_difftuple {
 	dns_ttl_t    ttl;
 	dns_rdata_t  rdata;
 	ISC_LINK(dns_difftuple_t) link;
+	/*
+	 * The next tuple with the same key in the index of the diff
+	 * that this tuple is in.
+	 */
+	dns_difftuple_t *index_next;
 	/* Variable-size name data and rdata follows. */
 };
 
@@ -98,6 +104,12 @@ struct dns_diff {
 	unsigned int	    magic;
 	isc_mem_t	   *mctx;
 	dns_difftuplelist_t tuples;
+	/*
+	 * Maps the owner name, rdata and TTL of every tuple in 'tuples'
+	 * to that tuple, so that dns_diff_appendminimal() does not have
+	 * to walk the list.  NULL unless the diff is known to be minimal.
+	 */
+	isc_ht_t *index;
 };
 
 /* Type of comparison function for sorting diffs. */
@@ -200,6 +212,47 @@ dns_diff_append(dns_diff_t *diff, dns_difftuple_t **tuple);
  */
 
 void
+dns_diff_prepend(dns_diff_t *diff, dns_difftuple_t **tuple);
+/*%<
+ * Prepend a single tuple to a diff.
+ *
+ * Requires:
+ * \li	'diff' is a valid diff.
+ * \li	'*tuple' is a valid tuple.
+ *
+ * Ensures:
+ * \li	*tuple is NULL.
+ * \li	The tuple has been freed, or will be freed when the diff is cleared.
+ */
+
+void
+dns_diff_appendlist(dns_diff_t *dst, dns_diff_t *src);
+/*%<
+ * Move all tuples from 'src' to the end of 'dst'.
+ *
+ * Requires:
+ * \li	'dst' is a valid diff.
+ * \li	'src' is a valid diff.
+ * \li	'dst' != 'src'.
+ *
+ * Ensures:
+ * \li	'src' is empty.
+ */
+
+void
+dns_diff_unlink(dns_diff_t *diff, dns_difftuple_t *tuple);
+/*%<
+ * Unlink a single tuple from a diff without freeing it.
+ *
+ * Requires:
+ * \li	'diff' is a valid diff.
+ * \li	'tuple' is a valid tuple in 'diff'.
+ *
+ * Ensures:
+ * \li	The caller owns 'tuple'.
+ */
+
+void
 dns_diff_appendminimal(dns_diff_t *diff, dns_difftuple_t **tuple);
 /*%<
  * Append 'tuple' to 'diff', removing any duplicate
@@ -207,6 +260,7 @@ dns_diff_appendminimal(dns_diff_t *diff, dns_difftuple_t **tuple);
  *
  * Requires:
  *\li	'diff' is a minimal diff.
+ *\li	'*tuple' is a valid tuple.
  *
  * Ensures:
  *\li	'diff' is still a minimal diff.
