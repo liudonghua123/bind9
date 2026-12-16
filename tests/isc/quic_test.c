@@ -180,12 +180,43 @@ static const uint8_t messages[][3] = {
 	{ 'B', 'y', 'e' },
 };
 
+static isc_sockaddr_t client_lo_addr;
 static isc_sockaddr_t client_addr[32];
 static isc_sockaddr_t server_addr;
 
 static bool dns_wire = false;
 
-static void
+static isc_tlsctx_t *client_tlsctx = NULL;
+static isc_tlsctx_t *server_tlsctx = NULL;
+
+static isc_nm_quiclistener_t *server_listener = NULL;
+static isc_quic_router_t *faux_server_router = NULL;
+
+static isc_timer_t *faux_trigger_timer;
+
+static atomic_uint_fast64_t client_handshakes;
+static atomic_uint_fast64_t server_handshakes;
+
+static atomic_uint_fast64_t client_timeouts;
+static atomic_uint_fast64_t server_timeouts;
+
+static atomic_uint_fast64_t client_total_recv;
+static atomic_uint_fast64_t server_total_recv;
+
+static atomic_int_fast64_t faux_udp_sent;
+
+static uint64_t client_expected_handshakes;
+static uint64_t server_expected_handshakes;
+
+static isc_quic_conn_options_t client_opts;
+static isc_quic_conn_options_t server_opts;
+
+static size_t client_partial;
+static size_t server_partial;
+
+static const char *sni = "bind9.local";
+
+static isc_result_t
 handshake_completed_cb(void *cbarg);
 
 static void
@@ -234,6 +265,8 @@ global_setup(void **state ISC_ATTR_UNUSED) {
 				     9100 + i);
 	}
 
+	isc_sockaddr_fromin6(&client_lo_addr, &in6addr_loopback, 0);
+
 	return 0;
 }
 
@@ -241,6 +274,70 @@ static int
 global_teardown(void **state ISC_ATTR_UNUSED) {
 	rcu_barrier();
 	return 0;
+}
+
+static int
+setup_quic_nm_test(void **state) {
+	isc_result_t result;
+
+	client_partial = 0;
+	server_partial = 0;
+
+	faux_trigger_timer = NULL;
+
+	isc_quic_router_create(isc_g_mctx, ISC_QUIC_CID_MAX_LENGTH,
+			       &faux_server_router);
+
+	CHECK(isc_tlsctx_createclient(&client_tlsctx));
+	CHECK(isc_quic_tlsctx_client_configure(client_tlsctx));
+
+	CHECK(isc_tlsctx_createserver(NULL, NULL, &server_tlsctx));
+	CHECK(isc_quic_tlsctx_server_configure(server_tlsctx));
+
+	atomic_init(&client_handshakes, 0);
+	atomic_init(&server_handshakes, 0);
+
+	atomic_init(&client_timeouts, 0);
+	atomic_init(&server_timeouts, 0);
+
+	atomic_init(&client_total_recv, 0);
+	atomic_init(&server_total_recv, 0);
+
+	atomic_init(&faux_udp_sent, 0);
+
+	client_expected_handshakes = UINT64_MAX;
+	server_expected_handshakes = UINT64_MAX;
+
+	return setup_managers(state);
+
+cleanup:
+	return -1;
+}
+
+static int
+teardown_quic_nm_test(void **state) {
+	isc_tlsctx_free(&server_tlsctx);
+	isc_tlsctx_free(&client_tlsctx);
+
+	isc_quic_router_detach(&faux_server_router);
+
+	assert_null(faux_trigger_timer);
+
+	assert_null(server_listener);
+
+	assert_int_equal(atomic_load(&client_handshakes),
+			 client_expected_handshakes);
+
+	assert_int_equal(atomic_load(&server_handshakes),
+			 server_expected_handshakes);
+
+	return teardown_managers(state);
+}
+
+static void
+async_loop_shutdown(void *cbarg ISC_ATTR_UNUSED) {
+	isc_timer_destroy(&faux_trigger_timer);
+	isc_loopmgr_shutdown();
 }
 
 static void
@@ -312,10 +409,11 @@ endpoint_destroy(endpoint_t **ep) {
 	isc_mem_put(isc_g_mctx, e, STRUCT_FLEX_SIZE(e, state, e->len));
 }
 
-static void
+static isc_result_t
 handshake_completed_cb(void *cbarg) {
 	endpoint_t *e = cbarg;
 	atomic_fetch_add_relaxed(&e->handshakes, 1);
+	return ISC_R_SUCCESS;
 }
 
 static void
@@ -481,6 +579,64 @@ try_exchange_packets(isc_quic_conn_t *conn1, isc_quic_conn_t *conn2) {
 		packet.length = len;
 		(void)isc_quic_conn_push_packet(conn1, packet, &addr1, &addr2);
 	}
+}
+
+ISC_ATTR_UNUSED
+static isc_result_t
+quic_unreachable_accept_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
+			   isc_result_t result ISC_ATTR_UNUSED,
+			   void *cbarg ISC_ATTR_UNUSED) {
+	UNREACHABLE();
+}
+
+static isc_result_t
+quic_unreachable_stream_open_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
+				isc_result_t result ISC_ATTR_UNUSED,
+				void *cbarg ISC_ATTR_UNUSED) {
+	UNREACHABLE();
+}
+
+ISC_ATTR_UNUSED
+static void
+quic_unreachable_recv_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
+			 isc_result_t result ISC_ATTR_UNUSED,
+			 isc_region_t *region ISC_ATTR_UNUSED,
+			 void *cbarg ISC_ATTR_UNUSED) {
+	UNREACHABLE();
+}
+
+static isc_result_t
+quic_failed_listener_accept_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
+			       isc_result_t result,
+			       void *cbarg ISC_ATTR_UNUSED) {
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	if (atomic_fetch_add_relaxed(&server_handshakes, 1) > 0) {
+		isc_loopmgr_shutdown();
+		return ISC_R_SUCCESS;
+	}
+
+	return ISC_R_FAILURE;
+}
+
+static void
+quic_failed_recv_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED, isc_result_t result,
+		    isc_region_t *region, void *cbarg ISC_ATTR_UNUSED) {
+	assert_int_not_equal(result, ISC_R_SUCCESS);
+	assert_null(region);
+}
+
+static void
+quic_stop_listening(void *arg ISC_ATTR_UNUSED) {
+	isc_nm_quiclistener_stop(server_listener);
+	isc_nm_quiclistener_detach(&server_listener);
+}
+
+ISC_ATTR_UNUSED
+static void
+udp_stop_listening(void *arg ISC_ATTR_UNUSED) {
+	isc_nm_udplistener_stop(udp_listen_sock);
+	isc_nm_udplistener_detach(&udp_listen_sock);
 }
 
 ISC_RUN_TEST_IMPL(isc_quic_router_cid) {
@@ -1450,6 +1606,542 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_closed_stream_no_write) {
 	isc_loopmgr_shutdown();
 }
 
+static isc_result_t
+quic_noop_accept_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED, isc_result_t result,
+		    void *cbarg ISC_ATTR_UNUSED) {
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	atomic_fetch_add_relaxed(&server_handshakes, 1);
+
+	isc_nmhandle_close(handle);
+	isc_loopmgr_shutdown();
+
+	return ISC_R_SUCCESS;
+}
+
+static void
+quic_noop_connect_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
+		     isc_result_t result, void *cbarg ISC_ATTR_UNUSED) {
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	atomic_fetch_add_relaxed(&client_handshakes, 1);
+}
+
+ISC_LOOP_TEST_IMPL(quic_nm_noop) {
+	isc_result_t result;
+
+	client_expected_handshakes = 1;
+	server_expected_handshakes = 1;
+
+	client_opts = (isc_quic_conn_options_t){
+		.tlsctx = client_tlsctx,
+		.alpn = { .base = alpn, .length = sizeof(alpn) },
+		.handshake_timeout = UDP_T_CONNECT * NS_PER_MS,
+		.idle_timeout = UDP_T_SOFT * NS_PER_MS,
+	};
+
+	server_opts = (isc_quic_conn_options_t){
+		.tlsctx = server_tlsctx,
+		.alpn = { .base = alpn, .length = sizeof(alpn) },
+		.handshake_timeout = UDP_T_CONNECT * NS_PER_MS,
+		.idle_timeout = UDP_T_SOFT * NS_PER_MS,
+	};
+
+	result = isc_nm_listenquic(ISC_NM_LISTEN_ONE, &server_addr,
+				   &server_opts, quic_noop_accept_cb, NULL,
+				   quic_unreachable_stream_open_cb, NULL,
+				   quic_failed_recv_cb, NULL, &server_listener);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_non_null(server_listener);
+
+	isc_loop_teardown(isc_loop_main(), quic_stop_listening, NULL);
+
+	isc_nm_quicconnect(&client_lo_addr, &server_addr, &client_opts, sni,
+			   quic_noop_connect_cb, NULL,
+			   quic_unreachable_stream_open_cb, NULL,
+			   quic_failed_recv_cb, NULL);
+}
+
+static isc_result_t
+quic_single_stream_accept_cb(isc_nmhandle_t *handle, isc_result_t result,
+			     void *cbarg ISC_ATTR_UNUSED) {
+	if (result != ISC_R_SUCCESS) {
+		isc_nmhandle_close(handle);
+		isc_loopmgr_shutdown();
+	}
+
+	atomic_fetch_add_relaxed(&server_handshakes, 1);
+
+	return ISC_R_SUCCESS;
+}
+
+static void
+quic_single_stream_start_sending(isc_nmhandle_t *handle, isc_result_t result,
+				 void *cbarg ISC_ATTR_UNUSED) {
+	isc_region_t message;
+	size_t i;
+
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	for (i = 0; i < ARRAY_SIZE(messages); i++) {
+		message = (isc_region_t){
+			.length = sizeof(messages[i]),
+			.base = UNCONST(messages[i]),
+		};
+
+		isc_nm_send(handle, &message, NULL, NULL);
+	}
+}
+
+static void
+quic_single_stream_connect_cb(isc_nmhandle_t *handle, isc_result_t result,
+			      void *cbarg ISC_ATTR_UNUSED) {
+	if (result != ISC_R_SUCCESS) {
+		isc_loopmgr_shutdown();
+		return;
+	}
+
+	atomic_fetch_add_relaxed(&client_handshakes, 1);
+
+	isc_nm_quic_open_bidi_stream(handle, quic_single_stream_start_sending,
+				     NULL);
+}
+
+static isc_result_t
+quic_single_stream_server_stream_open_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
+					 isc_result_t result,
+					 void *cbarg ISC_ATTR_UNUSED) {
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	return ISC_R_SUCCESS;
+}
+
+static void
+quic_single_stream_client_recv_cb(isc_nmhandle_t *handle, isc_result_t result,
+				  isc_region_t *region,
+				  void *cbarg ISC_ATTR_UNUSED) {
+	uint64_t cursor;
+	uint8_t *data;
+	size_t total, left, len;
+
+	if (result != ISC_R_SUCCESS) {
+		isc_nmhandle_close(handle);
+		isc_loopmgr_shutdown();
+		return;
+	}
+
+	total = 0;
+	data = region->base;
+	len = region->length;
+
+	cursor = atomic_load_relaxed(&client_total_recv);
+	if (client_partial != 0) {
+		if (client_partial + len < sizeof(messages[cursor])) {
+			assert_memory_equal(messages[cursor] + client_partial,
+					    data, len);
+			client_partial += len;
+			return;
+		}
+
+		left = sizeof(messages[cursor]) - client_partial;
+		assert_memory_equal(messages[cursor] + client_partial, data,
+				    left);
+		client_partial = 0;
+		data += left;
+		len -= left;
+
+		cursor = (cursor + 1) % ARRAY_SIZE(messages);
+		total++;
+	}
+
+	while (len >= sizeof(messages[cursor])) {
+		assert_memory_equal(messages[cursor], data,
+				    sizeof(messages[cursor]));
+		cursor = (cursor + 1) % ARRAY_SIZE(messages);
+		data += sizeof(messages[cursor]);
+		len -= sizeof(messages[cursor]);
+		total++;
+	}
+
+	client_partial = len;
+	if (len != 0) {
+		assert_memory_equal(messages[cursor], data, len);
+	}
+
+	len = atomic_fetch_add_relaxed(&client_total_recv, total);
+	if (len + total == ARRAY_SIZE(messages)) {
+		isc_loopmgr_shutdown();
+	}
+}
+
+static void
+quic_single_stream_server_recv_cb(isc_nmhandle_t *handle, isc_result_t result,
+				  isc_region_t *region,
+				  void *cbarg ISC_ATTR_UNUSED) {
+	isc_region_t message;
+	uint64_t cursor;
+	uint8_t *data;
+	size_t total, left, len;
+
+	if (result != ISC_R_SUCCESS) {
+		isc_nmhandle_close(handle);
+		isc_loopmgr_shutdown();
+		return;
+	}
+
+	assert_non_null(region);
+
+	total = 0;
+	data = region->base;
+	len = region->length;
+
+	cursor = atomic_load_relaxed(&server_total_recv) % ARRAY_SIZE(messages);
+	if (server_partial != 0) {
+		if (server_partial + len < sizeof(messages[cursor])) {
+			assert_memory_equal(messages[cursor] + server_partial,
+					    data, len);
+			server_partial += len;
+			return;
+		}
+
+		left = sizeof(messages[cursor]) - server_partial;
+		assert_memory_equal(messages[cursor] + server_partial, data,
+				    left);
+		server_partial = 0;
+		data += left;
+		len -= left;
+
+		message = (isc_region_t){
+			.length = sizeof(messages[cursor]),
+			.base = UNCONST(messages[cursor]),
+		};
+
+		isc_nm_send(handle, &message, NULL, NULL);
+
+		cursor = (cursor + 1) % ARRAY_SIZE(messages);
+		total++;
+	}
+
+	while (len >= sizeof(messages[cursor])) {
+		assert_memory_equal(messages[cursor], data,
+				    sizeof(messages[cursor]));
+		data += sizeof(messages[cursor]);
+		len -= sizeof(messages[cursor]);
+
+		message = (isc_region_t){
+			.length = sizeof(messages[cursor]),
+			.base = UNCONST(messages[cursor]),
+		};
+
+		isc_nm_send(handle, &message, NULL, NULL);
+
+		cursor = (cursor + 1) % ARRAY_SIZE(messages);
+		total++;
+	}
+
+	server_partial = len;
+	if (len != 0) {
+		assert_memory_equal(messages[cursor], data, len);
+	}
+
+	atomic_fetch_add_relaxed(&server_total_recv, total);
+}
+
+ISC_LOOP_TEST_IMPL(quic_nm_single_stream) {
+	isc_result_t result;
+
+	client_expected_handshakes = 1;
+	server_expected_handshakes = 1;
+
+	client_opts = (isc_quic_conn_options_t){
+		.tlsctx = client_tlsctx,
+		.alpn = { .base = alpn, .length = sizeof(alpn) },
+		.handshake_timeout = UDP_T_CONNECT * NS_PER_MS,
+		.idle_timeout = 500 * NS_PER_MS,
+	};
+
+	server_opts = (isc_quic_conn_options_t){
+		.tlsctx = server_tlsctx,
+		.alpn = { .base = alpn, .length = sizeof(alpn) },
+		.handshake_timeout = UDP_T_CONNECT * NS_PER_MS,
+		.idle_timeout = 500 * NS_PER_MS,
+	};
+
+	result = isc_nm_listenquic(
+		ISC_NM_LISTEN_ALL, &server_addr, &server_opts,
+		quic_single_stream_accept_cb, NULL,
+		quic_single_stream_server_stream_open_cb, NULL,
+		quic_single_stream_server_recv_cb, NULL, &server_listener);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_non_null(server_listener);
+
+	isc_loop_teardown(isc_loop_main(), quic_stop_listening, NULL);
+
+	isc_nm_quicconnect(&client_addr[0], &server_addr, &client_opts, sni,
+			   quic_single_stream_connect_cb, NULL,
+			   quic_unreachable_stream_open_cb, NULL,
+			   quic_single_stream_client_recv_cb, NULL);
+}
+
+ISC_LOOP_TEST_IMPL(quic_nm_listener_handshake_fail) {
+	isc_result_t result;
+
+	client_expected_handshakes = 2;
+	server_expected_handshakes = 2;
+
+	client_opts = (isc_quic_conn_options_t){
+		.tlsctx = client_tlsctx,
+		.alpn = { .base = alpn, .length = sizeof(alpn) },
+		.handshake_timeout = UDP_T_SOFT * NS_PER_MS,
+		.idle_timeout = UDP_T_SOFT * NS_PER_MS,
+	};
+
+	server_opts = (isc_quic_conn_options_t){
+		.tlsctx = server_tlsctx,
+		.alpn = { .base = alpn, .length = sizeof(alpn) },
+		.handshake_timeout = UDP_T_SOFT * NS_PER_MS,
+		.idle_timeout = UDP_T_SOFT * NS_PER_MS,
+	};
+
+	result = isc_nm_listenquic(ISC_NM_LISTEN_ONE, &server_addr,
+				   &server_opts, quic_failed_listener_accept_cb,
+				   NULL, quic_unreachable_stream_open_cb, NULL,
+				   quic_failed_recv_cb, NULL, &server_listener);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_non_null(server_listener);
+
+	isc_loop_teardown(isc_loop_main(), quic_stop_listening, NULL);
+
+	isc_nm_quicconnect(&client_lo_addr, &server_addr, &client_opts, sni,
+			   quic_noop_connect_cb, NULL,
+			   quic_unreachable_stream_open_cb, NULL,
+			   quic_failed_recv_cb, NULL);
+
+	isc_nm_quicconnect(&client_lo_addr, &server_addr, &client_opts, sni,
+			   quic_noop_connect_cb, NULL,
+			   quic_unreachable_stream_open_cb, NULL,
+			   quic_failed_recv_cb, NULL);
+}
+
+static void
+quic_shutdown_udp_recv_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
+			  isc_result_t result, isc_region_t *region,
+			  void *cbarg) {
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_non_null(region);
+
+	isc_quic_conn_unref(cbarg);
+	isc_nmhandle_unref(handle);
+	isc_loopmgr_shutdown();
+}
+
+static void
+quic_udp_send_packet_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
+			isc_result_t result ISC_ATTR_UNUSED, void *cbarg) {
+	isc_mem_put(isc_g_mctx, cbarg, ISC_QUIC_PACKET_MAX_LENGTH);
+}
+
+static void
+quic_listener_handshake_timeout_udp_connect_cb(isc_nmhandle_t *handle,
+					       isc_result_t result,
+					       void *cbarg ISC_ATTR_UNUSED) {
+	isc_quic_router_t *router;
+	isc_quic_conn_t *client;
+	isc_region_t packet;
+	size_t written;
+	uint8_t *raw;
+
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	router = NULL;
+	isc_quic_router_create(isc_g_mctx, ISC_QUIC_CID_MAX_LENGTH, &router);
+	assert_non_null(router);
+
+	client = NULL;
+	result = isc_quic_conn_client_create(
+		isc_g_mctx, router, NULL, NULL, &client_opts,
+		ISC_QUIC_VERSION_V1, (isc_constregion_t){ 0, NULL }, sni,
+		&client_addr[0], &server_addr, &client);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_non_null(client);
+
+	isc_quic_router_detach(&router);
+	isc_nm_read(isc_nmhandle_ref(handle), quic_shutdown_udp_recv_cb,
+		    client);
+
+	raw = isc_mem_get(isc_g_mctx, ISC_QUIC_PACKET_MAX_LENGTH);
+	packet = (isc_region_t){ ISC_QUIC_PACKET_MAX_LENGTH, raw };
+
+	written = 0;
+	result = isc_quic_conn_pull_packet(client, packet, &written,
+					   &handle->local, &handle->peer);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	packet.length = written;
+	isc_nm_send(handle, &packet, quic_udp_send_packet_cb, raw);
+
+	isc_time_t time = {
+		.seconds = 0,
+		.nanoseconds = UDP_T_SOFT * NS_PER_MS,
+	};
+
+	INSIST(faux_trigger_timer == NULL);
+	isc_timer_create(isc_loop_main(), async_loop_shutdown, NULL,
+			 &faux_trigger_timer);
+	isc_timer_start(faux_trigger_timer, isc_timertype_once, &time);
+}
+
+ISC_LOOP_TEST_IMPL(quic_nm_listener_handshake_timeout) {
+	isc_result_t result;
+
+	client_expected_handshakes = 0;
+	server_expected_handshakes = 0;
+
+	client_opts = (isc_quic_conn_options_t){
+		.tlsctx = client_tlsctx,
+		.alpn = { .base = alpn, .length = sizeof(alpn) },
+	};
+
+	server_opts = (isc_quic_conn_options_t){
+		.tlsctx = server_tlsctx,
+		.alpn = { .base = alpn, .length = sizeof(alpn) },
+		.handshake_timeout = UDP_T_SOFT * NS_PER_MS,
+		.idle_timeout = UDP_T_SOFT * NS_PER_MS,
+	};
+
+	result = isc_nm_listenquic(ISC_NM_LISTEN_ALL, &server_addr,
+				   &server_opts, quic_unreachable_accept_cb,
+				   NULL, quic_unreachable_stream_open_cb, NULL,
+				   quic_failed_recv_cb, NULL, &server_listener);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_non_null(server_listener);
+
+	isc_loop_teardown(isc_loop_main(), quic_stop_listening, NULL);
+
+	isc_nm_udpconnect(&client_addr[0], &server_addr,
+			  quic_listener_handshake_timeout_udp_connect_cb, NULL,
+			  UDP_T_SOFT);
+
+	uv_sleep(100);
+}
+
+static void
+quic_client_timeout_server_udp_recv_cb(isc_nmhandle_t *handle,
+				       isc_result_t result,
+				       isc_region_t *region,
+				       void *cbarg ISC_ATTR_UNUSED) {
+	isc_quic_packet_info_t packet_info;
+	isc_quic_conn_t *conn;
+	isc_sockaddr_t peer;
+	isc_region_t packet;
+	uint8_t *raw;
+	size_t written;
+
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_non_null(region);
+
+	if (atomic_fetch_add(&faux_udp_sent, 1) > 1) {
+		return;
+	}
+
+	peer = isc_nmhandle_peeraddr(handle);
+
+	conn = NULL;
+	result = isc_quic_router_handle_packet(
+		faux_server_router, &peer,
+		(isc_constregion_t){ region->length, region->base },
+		&packet_info, NULL, &conn);
+	switch (result) {
+	case ISC_R_CONNREFUSED:
+		assert_null(conn);
+
+		raw = isc_mem_get(isc_g_mctx, ISC_QUIC_PACKET_MAX_LENGTH);
+		packet = (isc_region_t){ ISC_QUIC_PACKET_MAX_LENGTH, raw };
+
+		written = 0;
+		result = isc_quic_router_pull_retry_packet(
+			faux_server_router, packet_info.version,
+			&packet_info.scid, &packet_info.dcid, &peer, packet,
+			&written);
+		assert_int_equal(result, ISC_R_SUCCESS);
+		break;
+	case ISC_R_NOTFOUND:
+		assert_null(conn);
+		result = isc_quic_conn_server_create(
+			isc_g_mctx, faux_server_router, NULL, NULL,
+			&server_opts, &packet_info, &handle->local,
+			&handle->peer, &conn);
+		assert_int_equal(result, ISC_R_SUCCESS);
+		assert_non_null(conn);
+
+		result = isc_quic_conn_push_packet(
+			conn,
+			(isc_constregion_t){ region->length, region->base },
+			&handle->local, &handle->peer);
+		assert_int_equal(result, ISC_R_SUCCESS);
+
+		raw = isc_mem_get(isc_g_mctx, ISC_QUIC_PACKET_MAX_LENGTH);
+		packet = (isc_region_t){ ISC_QUIC_PACKET_MAX_LENGTH, raw };
+
+		written = 0;
+		result = isc_quic_conn_pull_packet(
+			conn, packet, &written, &handle->local, &handle->peer);
+		assert_int_equal(result, ISC_R_SUCCESS);
+
+		isc_quic_conn_detach(&conn);
+		break;
+	default:
+		UNREACHABLE();
+	}
+
+	packet.length = written;
+	isc_nm_send(handle, &packet, quic_udp_send_packet_cb, raw);
+}
+
+static void
+quic_client_timeout_connect_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
+			       isc_result_t result,
+			       void *cbarg ISC_ATTR_UNUSED) {
+	atomic_fetch_add_relaxed(&client_timeouts, 1);
+
+	assert_int_not_equal(result, ISC_R_SUCCESS);
+
+	isc_nmhandle_close(handle);
+	isc_loopmgr_shutdown();
+}
+
+ISC_LOOP_TEST_IMPL(quic_nm_client_handshake_timeout) {
+	isc_result_t result;
+
+	client_expected_handshakes = 0;
+	server_expected_handshakes = 0;
+
+	client_opts = (isc_quic_conn_options_t){
+		.tlsctx = client_tlsctx,
+		.alpn = { .base = alpn, .length = sizeof(alpn) },
+		.handshake_timeout = UDP_T_SOFT * NS_PER_MS,
+		.idle_timeout = UDP_T_SOFT * NS_PER_MS,
+	};
+
+	server_opts = (isc_quic_conn_options_t){
+		.tlsctx = server_tlsctx,
+		.alpn = { .base = alpn, .length = sizeof(alpn) },
+	};
+
+	result = isc_nm_listenudp(ISC_NM_LISTEN_ALL, &server_addr,
+				  quic_client_timeout_server_udp_recv_cb, NULL,
+				  &udp_listen_sock);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_non_null(udp_listen_sock);
+
+	isc_loop_teardown(isc_loop_main(), udp_stop_listening, NULL);
+
+	isc_nm_quicconnect(&client_addr[0], &server_addr, &client_opts, sni,
+			   quic_client_timeout_connect_cb, NULL,
+			   quic_unreachable_stream_open_cb, NULL,
+			   quic_unreachable_recv_cb, NULL);
+}
+
 ISC_TEST_LIST_START
 ISC_TEST_ENTRY(isc_quic_router_cid)
 ISC_TEST_ENTRY(isc_quic_router_stateless_reset)
@@ -1462,6 +2154,15 @@ ISC_TEST_ENTRY_CUSTOM(isc_quic_conn_large_data_dns, setup_managers,
 		      teardown_managers)
 ISC_TEST_ENTRY_CUSTOM(isc_quic_conn_closed_stream_no_write, setup_managers,
 		      teardown_managers)
+ISC_TEST_ENTRY_CUSTOM(quic_nm_noop, setup_quic_nm_test, teardown_quic_nm_test)
+ISC_TEST_ENTRY_CUSTOM(quic_nm_single_stream, setup_quic_nm_test,
+		      teardown_quic_nm_test)
+ISC_TEST_ENTRY_CUSTOM(quic_nm_listener_handshake_fail, setup_quic_nm_test,
+		      teardown_quic_nm_test)
+ISC_TEST_ENTRY_CUSTOM(quic_nm_listener_handshake_timeout, setup_quic_nm_test,
+		      teardown_quic_nm_test)
+ISC_TEST_ENTRY_CUSTOM(quic_nm_client_handshake_timeout, setup_quic_nm_test,
+		      teardown_quic_nm_test)
 ISC_TEST_LIST_END
 
 ISC_TEST_MAIN_CUSTOM(global_setup, global_teardown);

@@ -19,30 +19,25 @@
 #include <isc/result.h>
 #include <isc/types.h>
 
+/* For backwards compatibility */
+#define isc_tlsctx_free isc_tlsctx_detach
+
 typedef struct ssl_ctx_st isc_tlsctx_t;
 typedef struct ssl_st	  isc_tls_t;
 
 typedef struct x509_store_st isc_tls_cert_store_t;
 
 void
-isc_tlsctx_free(isc_tlsctx_t **ctpx);
-/*%<
- * Free a TLS client or server context.
- *
- * Requires:
- *\li	'ctxp' != NULL and '*ctxp' != NULL.
- */
+isc_tlsctx_attach(isc_tlsctx_t *tlsctx, isc_tlsctx_t **tlsctxp);
 
 void
-isc_tlsctx_attach(isc_tlsctx_t *src, isc_tlsctx_t **ptarget);
-/*%<
- * Attach to the TLS context.
- *
- * Requires:
- *\li	'src' != NULL;
- *\li	'ptarget' != NULL;
- *\li	'*ptarget' == NULL.
- */
+isc_tlsctx_detach(isc_tlsctx_t **ctpx);
+
+isc_tlsctx_t *
+isc_tlsctx_ref(isc_tlsctx_t *tlsctx);
+
+void
+isc_tlsctx_unref(isc_tlsctx_t *tlsctx);
 
 isc_result_t
 isc_tlsctx_createserver(const char *keyfile, const char *certfile,

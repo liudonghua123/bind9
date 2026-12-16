@@ -217,7 +217,7 @@ struct isc_quic_conn_callbacks {
 	 * \brief
 	 * Callback function for when handshake has been completed
 	 */
-	void (*handshake_completed)(void *cbarg);
+	isc_result_t (*handshake_completed)(void *cbarg);
 
 	/**
 	 * \brief
