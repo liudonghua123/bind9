@@ -17148,24 +17148,6 @@ do_checkds(dns_zone_t *zone, dst_key_t *key, isc_stdtime_t now,
 	return true;
 }
 
-static isc_result_t
-validate_ds(dns_zone_t *zone, dns_message_t *message) {
-	UNUSED(zone);
-	UNUSED(message);
-
-	/* Get closest trust anchor */
-
-	/* Check that trust anchor is (grand)parent of zone. */
-
-	/* Find the DNSKEY signing the message. */
-
-	/* Check that DNSKEY is in chain of trust. */
-
-	/* Validate DS RRset. */
-
-	return ISC_R_SUCCESS;
-}
-
 static void
 checkds_done(void *arg) {
 	dns_request_t *request = (dns_request_t *)arg;
@@ -17213,9 +17195,6 @@ checkds_done(void *arg) {
 	dns_zone_log(zone, ISC_LOG_DEBUG(3),
 		     "checkds: DS response from %s: %.*s", addrbuf,
 		     (int)buf.used, rcode);
-
-	/* Validate response. */
-	CHECK(validate_ds(zone, message));
 
 	/* Check RCODE. */
 	if (message->rcode != dns_rcode_noerror) {
