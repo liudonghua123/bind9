@@ -80,3 +80,4 @@ ContinuationIndentWidth: 8
 RemoveParentheses: ReturnStatement
 RemoveSemicolon: true
 SpaceBeforeParens: ControlStatementsExceptControlMacros
+ForEachMacros: [ 'ISC_LIST_FOREACH', 'ISC_LIST_FOREACH_SAFE' ]
