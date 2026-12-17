@@ -141,7 +141,7 @@ newslab(dns_rdataset_t *rdataset, isc_mem_t *mctx, isc_region_t *region,
 
 #if DNS_SLABHEADER_TRACE
 	fprintf(stderr,
-		"%s:%s:%s:%u:t%" PRItid ":%p->references = %" PRIuFAST32 "\n",
+		"%s:%s:%s:%u:t%" PRItid ":%p->references = %" PRIref "\n",
 		__func__, func, file, line, isc_tid(), header,
 		header->references);
 #else
@@ -527,7 +527,7 @@ dns_slabheader__reset(dns_slabheader_t *h, dns_dbnode_t *node, const char *func,
 
 #if DNS_SLABHEADER_TRACE
 	fprintf(stderr,
-		"%s:%s:%s:%u:t%" PRItid ":%p->references = %" PRIuFAST32 "\n",
+		"%s:%s:%s:%u:t%" PRItid ":%p->references = %" PRIref "\n",
 		__func__, func, file, line, isc_tid(), h, h->references);
 #else
 	UNUSED(func);

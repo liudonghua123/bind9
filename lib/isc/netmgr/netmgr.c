@@ -439,7 +439,7 @@ isc___nmsocket_attach(isc_nmsocket_t *sock, isc_nmsocket_t **target FLARG) {
 		rsock = sock;
 	}
 
-	NETMGR_TRACE_LOG("isc__nmsocket_attach():%p->references = %" PRIuFAST32
+	NETMGR_TRACE_LOG("isc__nmsocket_attach():%p->references = %" PRIref
 			 "\n",
 			 rsock, isc_refcount_current(&rsock->references) + 1);
 
@@ -550,8 +550,8 @@ nmsocket_has_active_handles(isc_nmsocket_t *sock) {
 
 static void
 nmsocket_maybe_destroy(isc_nmsocket_t *sock FLARG) {
-	NETMGR_TRACE_LOG("%s():%p->references = %" PRIuFAST32 "\n", __func__,
-			 sock, isc_refcount_current(&sock->references));
+	NETMGR_TRACE_LOG("%s():%p->references = %" PRIref "\n", __func__, sock,
+			 isc_refcount_current(&sock->references));
 
 	if (sock->parent != NULL) {
 		/*
@@ -602,7 +602,7 @@ isc___nmsocket_prep_destroy(isc_nmsocket_t *sock FLARG) {
 	REQUIRE(sock->parent == NULL);
 
 	NETMGR_TRACE_LOG("isc___nmsocket_prep_destroy():%p->references = "
-			 "%" PRIuFAST32 "\n",
+			 "%" PRIref "\n",
 			 sock, isc_refcount_current(&sock->references));
 
 	/*
@@ -675,7 +675,7 @@ isc___nmsocket_detach(isc_nmsocket_t **sockp FLARG) {
 		rsock = sock;
 	}
 
-	NETMGR_TRACE_LOG("isc__nmsocket_detach():%p->references = %" PRIuFAST32
+	NETMGR_TRACE_LOG("isc__nmsocket_detach():%p->references = %" PRIref
 			 "\n",
 			 rsock, isc_refcount_current(&rsock->references) - 1);
 
@@ -778,8 +778,7 @@ isc___nmsocket_init(isc_nmsocket_t *sock, isc__networker_t *worker,
 
 	isc_refcount_init(&sock->references, 1);
 
-	NETMGR_TRACE_LOG("isc__nmsocket_init():%p->references = %" PRIuFAST32
-			 "\n",
+	NETMGR_TRACE_LOG("isc__nmsocket_init():%p->references = %" PRIref "\n",
 			 sock, isc_refcount_current(&sock->references));
 
 	sock->magic = NMSOCK_MAGIC;
@@ -853,9 +852,9 @@ isc___nmhandle_get(isc_nmsocket_t *sock, isc_sockaddr_t const *peer,
 		handle = alloc_handle(sock);
 	}
 
-	NETMGR_TRACE_LOG(
-		"isc__nmhandle_get():handle %p->references = %" PRIuFAST32 "\n",
-		handle, isc_refcount_current(&handle->references));
+	NETMGR_TRACE_LOG("isc__nmhandle_get():handle %p->references = %" PRIref
+			 "\n",
+			 handle, isc_refcount_current(&handle->references));
 
 	isc___nmsocket_attach(sock, &handle->sock FLARG_PASS);
 
@@ -2959,7 +2958,7 @@ nmsocket_type_totext(isc_nmsocket_type type) {
 
 static void
 nmhandle_dump(isc_nmhandle_t *handle) {
-	fprintf(stderr, "Active handle %p, refs %" PRIuFAST32 "\n", handle,
+	fprintf(stderr, "Active handle %p, refs %" PRIref "\n", handle,
 		isc_refcount_current(&handle->references));
 	fprintf(stderr, "Created by:\n");
 	isc_backtrace_symbols_fd(handle->backtrace, handle->backtrace_size,
@@ -2970,7 +2969,7 @@ nmhandle_dump(isc_nmhandle_t *handle) {
 static void
 nmsocket_dump(isc_nmsocket_t *sock) {
 	fprintf(stderr, "\n=================\n");
-	fprintf(stderr, "Active %s socket %p, type %s, refs %" PRIuFAST32 "\n",
+	fprintf(stderr, "Active %s socket %p, type %s, refs %" PRIref "\n",
 		sock->client ? "client" : "server", sock,
 		nmsocket_type_totext(sock->type),
 		isc_refcount_current(&sock->references));

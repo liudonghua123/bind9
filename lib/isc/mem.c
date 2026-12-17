@@ -1268,8 +1268,8 @@ isc_mempool_getfillcount(isc_mempool_t *restrict mpctx) {
 static void
 print_contexts(FILE *file) {
 	ISC_LIST_FOREACH(contexts, ctx, link) {
-		fprintf(file, "context: %p (%s): %" PRIuFAST32 " references\n",
-			ctx, ctx->name[0] == 0 ? "<unknown>" : ctx->name,
+		fprintf(file, "context: %p (%s): %" PRIref " references\n", ctx,
+			ctx->name[0] == 0 ? "<unknown>" : ctx->name,
 			isc_refcount_current(&ctx->references));
 		print_active(ctx, file);
 	}
@@ -1338,8 +1338,7 @@ xml_renderctx(isc_mem_t *ctx, size_t *inuse, xmlTextWriterPtr writer) {
 
 	TRY0(xmlTextWriterStartElement(writer, ISC_XMLCHAR "references"));
 	TRY0(xmlTextWriterWriteFormatString(
-		writer, "%" PRIuFAST32,
-		isc_refcount_current(&ctx->references)));
+		writer, "%" PRIref, isc_refcount_current(&ctx->references)));
 	TRY0(xmlTextWriterEndElement(writer)); /* references */
 
 	*inuse += isc_mem_inuse(ctx);
