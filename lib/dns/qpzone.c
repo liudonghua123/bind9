@@ -22,6 +22,7 @@
 #include <isc/async.h>
 #include <isc/atomic.h>
 #include <isc/file.h>
+#include <isc/hash.h>
 #include <isc/hashmap.h>
 #include <isc/heap.h>
 #include <isc/hex.h>
@@ -133,6 +134,13 @@ struct qpz_version {
 	/* Locked by database lock. */
 	bool writer;
 	qpz_changedlist_t changed_list;
+	/*
+	 * Hash table of the entries on changed_list, keyed by node, so
+	 * add_changed() can tell in O(1) whether a node is already on the
+	 * list.  Created on first use; only a writer version has one, and it
+	 * is destroyed when the writer is closed.
+	 */
+	isc_hashmap_t *changed_hash;
 	qpz_resignedlist_t resigned_list;
 	ISC_LINK(qpz_version_t) link;
 	bool secure;
@@ -1472,6 +1480,15 @@ closeversion(dns_db_t *db, dns_dbversion_t **versionp,
 	ISC_LIST_INIT(resigned_list);
 
 	/*
+	 * Nothing can be added to the changed list any more, and some of its
+	 * entries may be freed below, so the hash table must not outlive
+	 * this.
+	 */
+	if (version->changed_hash != NULL) {
+		isc_hashmap_destroy(&version->changed_hash);
+	}
+
+	/*
 	 * Update the zone's secure status in version before making
 	 * it the current version.
 	 */
@@ -1869,16 +1886,52 @@ cname_and_other(qpznode_t *node, uint32_t serial) {
 	return false;
 }
 
+static bool
+changed_match(void *value, const void *key) {
+	const qpz_changed_t *changed = value;
+
+	return changed->node == key;
+}
+
+static uint32_t
+changed_hashval(const qpznode_t *node) {
+	uintptr_t nodeptr = (uintptr_t)node;
+
+	return isc_hash32(&nodeptr, sizeof(nodeptr), true);
+}
+
+/*
+ * Make sure 'node' is on the changed list of the writer 'version', and return
+ * its entry.  A node is added only once, no matter how many changes are made
+ * to it in this version, so that the cost of closing the version (in
+ * particular, of a rollback) is not quadratic in the number of changes to a
+ * single node.
+ */
 static qpz_changed_t *
 add_changed(qpzonedb_t *qpdb, qpznode_t *node,
 	    qpz_version_t *version DNS__DB_FLARG) {
-	qpz_changed_t *changed = qpz_changed_new(qpdb->common.mctx,
-						 node DNS__DB_FLARG_PASS);
+	qpz_changed_t *changed = NULL;
+	uint32_t hashval = changed_hashval(node);
+	isc_result_t result;
 
 	RWLOCK(&qpdb->lock, isc_rwlocktype_write);
 	REQUIRE(version->writer);
 
-	ISC_LIST_INITANDAPPEND(version->changed_list, changed, link);
+	if (version->changed_hash == NULL) {
+		isc_hashmap_create(qpdb->common.mctx, 1,
+				   &version->changed_hash);
+	}
+
+	result = isc_hashmap_find(version->changed_hash, hashval, changed_match,
+				  node, (void **)&changed);
+	if (result == ISC_R_NOTFOUND) {
+		changed = qpz_changed_new(qpdb->common.mctx,
+					  node DNS__DB_FLARG_PASS);
+		result = isc_hashmap_add(version->changed_hash, hashval,
+					 changed_match, node, changed, NULL);
+		INSIST(result == ISC_R_SUCCESS);
+		ISC_LIST_INITANDAPPEND(version->changed_list, changed, link);
+	}
 	RWUNLOCK(&qpdb->lock, isc_rwlocktype_write);
 
 	return changed;
