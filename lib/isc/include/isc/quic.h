@@ -153,6 +153,24 @@ struct isc_quic_conn_callbacks {
 
 	/**
 	 * \brief
+	 * Callback function for when a stream could not be closed gracefully or
+	 * abruptly.
+	 *
+	 * Called when the connection is terminated abruptly.
+	 */
+	void (*stream_abandoned)(isc_quic_conn_t *conn, void *cbarg,
+				 int64_t stream_id, void *stream_data);
+
+	/**
+	 * \brief
+	 * Callback function for when a stream is reset by the peer.
+	 */
+	isc_result_t (*stream_reset)(isc_quic_conn_t *conn, void *cbarg,
+				     int64_t stream_id, void *stream_data,
+				     uint64_t final_size, uint64_t error_code);
+
+	/**
+	 * \brief
 	 * Callback function for when there is data to be read in a stream.
 	 *
 	 * Called by isc_quic_conn_push_packet when there is data to be read
@@ -164,6 +182,23 @@ struct isc_quic_conn_callbacks {
 	isc_result_t (*data_read)(isc_quic_conn_t *conn, void *cbarg,
 				  isc_quic_stream_data_info_t info,
 				  isc_constregion_t	      data);
+
+	/**
+	 * \brief
+	 * Callback function for when a data chunk can no longer be acknowledged
+	 * by the peer.
+	 */
+	isc_result_t (*data_abandoned)(isc_quic_conn_t *conn, void *cbarg,
+				       isc_quic_stream_data_info_t info,
+				       isc_constregion_t	   data);
+
+	/**
+	 * \brief
+	 * Callback function for when the pushed stream data is acknowledged by
+	 * the endpoint.
+	 */
+	void (*data_acked)(isc_quic_conn_t *conn, void *cbarg, void *dataarg,
+			   isc_quic_stream_data_info_t info);
 };
 
 struct isc_quic_stream_data_info {
@@ -626,6 +661,18 @@ isc_quic_conn_next_expiry_time(isc_quic_conn_t *conn);
  * \retval isc_quic_timestamp_invalid if there are no timeouts to be handled
  */
 
+isc_nanosecs_t
+isc_quic_conn_probe_timeout(isc_quic_conn_t *conn);
+/**<
+ * \brief
+ * Get the probe timeout.
+ *
+ * \par Requires
+ * \li `conn` is a valid QUIC connection state machine.
+ *
+ * \retval isc_quic_timestamp_invalid if there isn't a PTO value.
+ */
+
 isc_result_t
 isc_quic_conn_shutdown_stream(isc_quic_conn_t *conn, int64_t stream_id,
 			      uint64_t application_code);
@@ -662,8 +709,8 @@ isc_quic_conn_open_bidi_stream(isc_quic_conn_t *conn, int64_t *stream_idp,
 
 isc_result_t
 isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
-			       const uint8_t *data, size_t len)
-	ISC_ATTR_ACCESS(read_only, 3, 4);
+			       void *dataarg, bool fin, const uint8_t *data,
+			       size_t len) ISC_ATTR_ACCESS(read_only, 5, 6);
 /**<
  * \brief
  * Push stream data to the QUIC connection state machine.

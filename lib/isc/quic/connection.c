@@ -77,6 +77,7 @@ struct isc__quic_stream_data {
 	bool zerortt;
 	int64_t stream_id;
 	size_t length;
+	void *dataarg;
 	ISC_LINK(isc__quic_stream_data_t) link;
 	uint8_t bytes[] ISC_ATTR_COUNTED_BY(length);
 };
@@ -240,6 +241,11 @@ update_key_cb(ngtcp2_conn *ngconn, uint8_t *rx_secret, uint8_t *tx_secret,
 	      const uint8_t *current_tx_secret, size_t secretlen,
 	      void *user_data);
 
+static int
+stream_reset_cb(ngtcp2_conn *ngconn, int64_t stream_id, uint64_t final_size,
+		uint64_t app_error_code, void *user_data,
+		void *stream_user_data);
+
 static void
 delete_crypto_aead_ctx_cb(ngtcp2_conn *ngconn, ngtcp2_crypto_aead_ctx *ngctx,
 			  void *user_data);
@@ -307,6 +313,7 @@ static const ngtcp2_callbacks client_cb = {
 #endif /* NGTCP2_CALLBACKS_V3 */
 	.remove_connection_id = remove_connection_id_cb,
 	.update_key = update_key_cb,
+	.stream_reset = stream_reset_cb,
 	.delete_crypto_aead_ctx = delete_crypto_aead_ctx_cb,
 	.delete_crypto_cipher_ctx = delete_crypto_cipher_ctx_cb,
 #ifndef NGTCP2_CALLBACKS_V3
@@ -344,6 +351,7 @@ static const ngtcp2_callbacks server_cb = {
 #endif /* !NGTCP2_CALLBACKS_V3 */
 	.remove_connection_id = remove_connection_id_cb,
 	.update_key = update_key_cb,
+	.stream_reset = stream_reset_cb,
 	.delete_crypto_aead_ctx = delete_crypto_aead_ctx_cb,
 	.delete_crypto_cipher_ctx = delete_crypto_cipher_ctx_cb,
 #ifndef NGTCP2_CALLBACKS_V3
@@ -832,6 +840,27 @@ cleanup:
 	return result;
 }
 
+static void
+abandon_streams(isc_quic_conn_t *conn) {
+	INSIST(conn->cb->stream_abandoned != NULL);
+
+	ISC_LIST_FOREACH(conn->streams, stream, link) {
+		ISC_LIST_UNLINK(conn->streams, stream, link);
+
+		ISC_LIST_FOREACH(stream->ack_data, data, link) {
+			isc_mem_put(
+				conn->mem.user_data, data,
+				STRUCT_FLEX_SIZE(data, bytes, data->length));
+		}
+
+		conn->cb->stream_abandoned(isc_quic_conn_ref(conn), conn->cbarg,
+					   stream->id, stream->data);
+		isc_quic_conn_unref(conn);
+
+		isc_mem_put(conn->mem.user_data, stream, sizeof(*stream));
+	}
+}
+
 static isc_result_t
 pull_packet_invalid(isc_quic_conn_t *conn ISC_ATTR_UNUSED,
 		    isc_region_t out ISC_ATTR_UNUSED,
@@ -932,6 +961,10 @@ pull_packet_connected(isc_quic_conn_t *conn, isc_region_t out, size_t *written,
 
 		if (ISC_LIST_NEXT(data, link) == NULL) {
 			flags = NGTCP2_WRITE_STREAM_FLAG_NONE;
+		}
+
+		if (data->finish) {
+			flags |= NGTCP2_WRITE_STREAM_FLAG_FIN;
 		}
 
 		stream_id = data->stream_id;
@@ -1261,6 +1294,7 @@ acked_stream_data_offset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 			    int64_t stream_id, uint64_t offset,
 			    uint64_t datalen, void *user_data,
 			    void *stream_user_data) {
+	isc_quic_stream_data_info_t info;
 	isc__quic_stream_t *stream = stream_user_data;
 	isc_quic_conn_t *conn = user_data;
 	uint64_t last_acked_offset = stream->last_acked_offset;
@@ -1273,6 +1307,19 @@ acked_stream_data_offset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 		}
 		last_acked_offset += data->length;
 		ISC_LIST_UNLINK(stream->ack_data, data, link);
+
+		if (conn->cb != NULL && conn->cb->data_acked != NULL) {
+			info = (isc_quic_stream_data_info_t){
+				.final = data->finish,
+				.zerortt = data->zerortt,
+				.stream_id = stream_id,
+				.stream_data = stream->data,
+			};
+
+			conn->cb->data_acked(conn, conn->cbarg, data->dataarg,
+					     info);
+		}
+
 		isc_mem_put(conn->mem.user_data, data,
 			    STRUCT_FLEX_SIZE(data, bytes, data->length));
 	}
@@ -1503,6 +1550,28 @@ cleanup:
 	}
 
 	return NGTCP2_ERR_CALLBACK_FAILURE;
+}
+
+static int
+stream_reset_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, int64_t stream_id,
+		uint64_t final_size, uint64_t app_error_code, void *user_data,
+		void *stream_user_data) {
+	isc__quic_stream_t *stream = stream_user_data;
+	isc_quic_conn_t *conn = user_data;
+	isc_result_t result;
+
+	if (conn->cb != NULL && conn->cb->stream_reset != NULL) {
+		result = conn->cb->stream_reset(
+			isc_quic_conn_ref(conn), conn->cbarg, stream_id,
+			stream->data, final_size, app_error_code);
+		isc_quic_conn_unref(conn);
+
+		if (result != ISC_R_SUCCESS) {
+			return NGTCP2_ERR_CALLBACK_FAILURE;
+		}
+	}
+
+	return 0;
 }
 
 static void
@@ -2697,6 +2766,10 @@ isc_quic_conn_shutdown(isc_quic_conn_t *conn) {
 		(void)isc_quic_router_del_cid(conn->router, cid);
 	}
 
+	if (conn->cb != NULL && conn->cb->stream_abandoned != NULL) {
+		abandon_streams(conn);
+	}
+
 	return ISC_R_SUCCESS;
 }
 
@@ -2795,6 +2868,17 @@ isc_quic_conn_next_expiry_time(isc_quic_conn_t *conn) {
 #endif
 }
 
+isc_nanosecs_t
+isc_quic_conn_probe_timeout(isc_quic_conn_t *conn) {
+	REQUIRE(VALID_CONNECTION(conn));
+
+#if NGTCP2_VERSION_NUM >= 0x011700 /* 1.23.0 */
+	return ngtcp2_conn_get_pto2(conn->inner);
+#else
+	return ngtcp2_conn_get_pto(conn->inner);
+#endif
+}
+
 isc_result_t
 isc_quic_conn_open_bidi_stream(isc_quic_conn_t *conn, int64_t *stream_idp,
 			       void *user_data) {
@@ -2841,7 +2925,8 @@ isc_quic_conn_open_bidi_stream(isc_quic_conn_t *conn, int64_t *stream_idp,
 
 isc_result_t
 isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
-			       const uint8_t *data, size_t len) {
+			       void *dataarg, bool fin, const uint8_t *data,
+			       size_t len) {
 	isc__quic_stream_data_t *outgoing;
 
 	REQUIRE(VALID_CONNECTION(conn));
@@ -2860,9 +2945,12 @@ isc_quic_conn_push_stream_data(isc_quic_conn_t *conn, int64_t stream_id,
 	outgoing = isc_mem_get(conn->mem.user_data,
 			       STRUCT_FLEX_SIZE(outgoing, bytes, len));
 	*outgoing = (isc__quic_stream_data_t){
+		.finish = fin,
 		.stream_id = stream_id,
 		.length = len,
+		.dataarg = dataarg,
 		.link = ISC_LINK_INITIALIZER,
+
 	};
 	memmove(outgoing->bytes, data, len);
 
