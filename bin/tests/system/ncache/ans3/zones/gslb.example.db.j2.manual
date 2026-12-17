@@ -1,0 +1,4 @@
+{% include "_common/zones/template.db.j2.manual" %}
+
+www	TXT	"ans3 answers A queries for this name with a CNAME"
+target	A	192.0.2.1

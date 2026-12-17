@@ -31,9 +31,14 @@ pytestmark = pytest.mark.extra_artifacts(
 
 
 def bootstrap():
-    zone = isctest.zone.Zone("example.", isctest.template.ANS1, signed=True)
-    zone.configure(csk=True)
-    return {"trust_anchors": zone.trust_anchors()}
+    child = isctest.zone.Zone("gslb.example.", isctest.template.ANS3)
+    child.configure()
+
+    parent = isctest.zone.Zone("example.", isctest.template.ANS1, signed=True)
+    parent.delegations = [child]
+    parent.configure(csk=True)
+
+    return {"trust_anchors": parent.trust_anchors()}
 
 
 def test_late_cd_answer_meets_cached_nodata(ans1, ns2):
