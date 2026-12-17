@@ -46,6 +46,7 @@ struct stream_state {
 struct conn_state {
 	isc_quic_conn_t *conn;
 	ISC_LIST(stream_state_t) stream;
+	uint8_t token[ISC_QUIC_BIND_NORMAL_TOKEN_LENGTH];
 };
 
 struct endpoint {
@@ -183,6 +184,9 @@ static isc_sockaddr_t server_addr;
 static void
 handshake_completed_cb(void *cbarg);
 
+static void
+new_token_cb(isc_quic_conn_t *conn, void *cbarg, isc_constregion_t token);
+
 static isc_result_t
 stream_opened_cb(isc_quic_conn_t *conn, void *cbarg, void **stream_data,
 		 int64_t stream_id);
@@ -199,6 +203,7 @@ data_read_cb(isc_quic_conn_t *conn, void *cbarg,
 
 static const isc_quic_conn_callbacks_t callbacks = {
 	.handshake_completed = handshake_completed_cb,
+	.new_token = new_token_cb,
 	.stream_opened = stream_opened_cb,
 	.stream_closed = stream_closed_cb,
 	.data_read = data_read_cb,
@@ -296,6 +301,23 @@ static void
 handshake_completed_cb(void *cbarg) {
 	endpoint_t *e = cbarg;
 	atomic_fetch_add_relaxed(&e->handshakes, 1);
+}
+
+static void
+new_token_cb(isc_quic_conn_t *conn, void *cbarg, isc_constregion_t token) {
+	endpoint_t *e = cbarg;
+	size_t i;
+
+	for (i = 0; i < e->len; i++) {
+		if (e->state[i].conn == conn) {
+			assert_int_equal(token.length,
+					 ISC_QUIC_BIND_NORMAL_TOKEN_LENGTH);
+			memmove(e->state[i].token, token.base, token.length);
+			return;
+		}
+	}
+
+	UNREACHABLE();
 }
 
 static isc_result_t
@@ -407,7 +429,8 @@ ISC_RUN_TEST_IMPL(isc_quic_router_cid) {
 	conn = NULL;
 	result = isc_quic_conn_client_create(
 		isc_g_mctx, router, NULL, NULL, &opts, ISC_QUIC_VERSION_V1,
-		NULL, &client_addr[0], &server_addr, &conn);
+		(isc_constregion_t){ 0, NULL }, NULL, &client_addr[0],
+		&server_addr, &conn);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	cid = (isc_constregion_t){ sizeof(client_dcid), client_dcid };
@@ -465,7 +488,8 @@ ISC_RUN_TEST_IMPL(isc_quic_router_stateless_reset) {
 	conn = NULL;
 	result = isc_quic_conn_client_create(
 		isc_g_mctx, router, NULL, NULL, &opts, ISC_QUIC_VERSION_V1,
-		NULL, &client_addr[0], &server_addr, &conn);
+		(isc_constregion_t){ 0, NULL }, NULL, &client_addr[0],
+		&server_addr, &conn);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	isc_random_buf(token, sizeof(token));
@@ -507,10 +531,9 @@ ISC_RUN_TEST_IMPL(isc_quic_router_stateless_reset) {
 }
 
 ISC_RUN_TEST_IMPL(isc_quic_router_packet) {
+	isc_quic_packet_info_t info;
 	isc_quic_router_t *router = NULL;
 	isc_quic_conn_t *conn, *found;
-	isc_quic_version_t version;
-	isc_constregion_t dcid, scid;
 	isc_result_t result;
 	isc_tid_t tid = ISC_TID_UNKNOWN;
 
@@ -525,90 +548,100 @@ ISC_RUN_TEST_IMPL(isc_quic_router_packet) {
 	conn = NULL;
 	result = isc_quic_conn_client_create(
 		isc_g_mctx, router, NULL, NULL, &opts, ISC_QUIC_VERSION_V1,
-		NULL, &client_addr[0], &server_addr, &conn);
+		(isc_constregion_t){ 0, NULL }, NULL, &client_addr[0],
+		&server_addr, &conn);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	/* Initial CRYPTO frames MUST be 1200 bytes */
 	found = NULL;
 	result = isc_quic_router_handle_packet(
-		router, (isc_constregion_t){ 1199, initial_frame_v1 }, &version,
-		&dcid, &scid, NULL, &found);
+		router, &client_addr[0],
+		(isc_constregion_t){ 1199, initial_frame_v1 }, &info, NULL,
+		&found);
 	assert_int_equal(result, ISC_R_IGNORE);
-	assert_int_equal(version, ISC_QUIC_VERSION_V1);
+	assert_int_equal(info.version, ISC_QUIC_VERSION_V1);
 	assert_ptr_equal(found, NULL);
 
 	/* Use reserved version 0x0A0A0A0A */
 	result = isc_quic_router_handle_packet(
-		router,
+		router, &client_addr[0],
 		(isc_constregion_t){ 1200, initial_frame_reserved_version },
-		&version, &dcid, &scid, NULL, &found);
+		&info, NULL, &found);
 	assert_int_equal(result, ISC_R_NOTIMPLEMENTED);
-	assert_int_equal(version, ISC_QUIC_VERSION_UNKNOWN);
+	assert_int_equal(info.version, ISC_QUIC_VERSION_UNKNOWN);
 	assert_ptr_equal(found, NULL);
 
+	/* No token */
 	result = isc_quic_router_handle_packet(
-		router, (isc_constregion_t){ 1200, initial_frame_v1 }, &version,
-		&dcid, &scid, NULL, &found);
-	assert_int_equal(result, ISC_R_NOTFOUND);
-	assert_int_equal(version, ISC_QUIC_VERSION_V1);
-	assert_int_equal(dcid.length, sizeof(client_dcid));
-	assert_memory_equal(dcid.base, client_dcid, dcid.length);
+		router, &client_addr[0],
+		(isc_constregion_t){ 1200, initial_frame_v1 }, &info, NULL,
+		&found);
+	assert_int_equal(result, ISC_R_CONNREFUSED);
+	assert_int_equal(info.version, ISC_QUIC_VERSION_V1);
+	assert_int_equal(info.dcid.length, sizeof(client_dcid));
+	assert_memory_equal(info.dcid.raw, client_dcid, info.dcid.length);
 	assert_ptr_equal(found, NULL);
 
 	/* A 1-RTT packet for an unknown connection: caller MAY send a reset */
 	result = isc_quic_router_handle_packet(
-		router,
+		router, &client_addr[0],
 		(isc_constregion_t){ sizeof(short_header_v1), short_header_v1 },
-		NULL, &dcid, &scid, NULL, &found);
+		&info, NULL, &found);
 	assert_int_equal(result, ISC_R_UNEXPECTED);
 	assert_null(found);
-	assert_int_equal(dcid.length, sizeof(client_dcid));
-	assert_memory_equal(dcid.base, client_dcid, dcid.length);
+	assert_int_equal(info.dcid.length, sizeof(client_dcid));
+	assert_memory_equal(info.dcid.raw, client_dcid, info.dcid.length);
 
-	result = isc_quic_router_add_cid(router, dcid, connection_tid, conn);
+	result = isc_quic_router_add_cid(
+		router, (isc_constregion_t){ info.dcid.length, info.dcid.raw },
+		connection_tid, conn);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	result = isc_quic_router_handle_packet(
-		router, (isc_constregion_t){ 1200, initial_frame_v1 }, &version,
-		&dcid, &scid, NULL, &found);
+		router, &client_addr[0],
+		(isc_constregion_t){ 1200, initial_frame_v1 }, &info, NULL,
+		&found);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	assert_int_equal(version, ISC_QUIC_VERSION_V1);
+	assert_int_equal(info.version, ISC_QUIC_VERSION_V1);
 	assert_ptr_equal(found, conn);
 	isc_quic_conn_unref(found);
 
 	found = NULL;
 	result = isc_quic_router_handle_packet(
-		router, (isc_constregion_t){ 500, initial_frame_v1 }, &version,
-		&dcid, &scid, NULL, &found);
+		router, &client_addr[0],
+		(isc_constregion_t){ 500, initial_frame_v1 }, &info, NULL,
+		&found);
 	assert_int_equal(result, ISC_R_SUCCESS);
 	assert_ptr_equal(found, conn);
 	isc_quic_conn_unref(found);
 
 	found = NULL;
 	result = isc_quic_router_handle_packet(
-		router,
+		router, &client_addr[0],
 		(isc_constregion_t){ sizeof(short_header_v1), short_header_v1 },
-		NULL, &dcid, &scid, &tid, &found);
+		&info, &tid, &found);
 	assert_int_equal(result, ISC_R_SUCCESS);
 	assert_ptr_equal(found, conn);
 	assert_int_equal(tid, connection_tid);
-	assert_int_equal(dcid.length, sizeof(client_dcid));
-	assert_memory_equal(dcid.base, client_dcid, dcid.length);
+	assert_int_equal(info.dcid.length, sizeof(client_dcid));
+	assert_memory_equal(info.dcid.raw, client_dcid, info.dcid.length);
 	isc_quic_conn_unref(found);
 
-	result = isc_quic_router_del_cid(router, dcid);
+	result = isc_quic_router_del_cid(
+		router, (isc_constregion_t){ info.dcid.length, info.dcid.raw });
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	found = NULL;
 	result = isc_quic_router_handle_packet(
-		router, (isc_constregion_t){ 1200, initial_frame_v1 }, &version,
-		&dcid, &scid, NULL, &found);
-	assert_int_equal(result, ISC_R_NOTFOUND);
+		router, &client_addr[0],
+		(isc_constregion_t){ 1200, initial_frame_v1 }, &info, NULL,
+		&found);
+	assert_int_equal(result, ISC_R_CONNREFUSED);
 
 	result = isc_quic_router_handle_packet(
-		router,
+		router, &client_addr[0],
 		(isc_constregion_t){ sizeof(short_header_v1), short_header_v1 },
-		NULL, &dcid, &scid, NULL, &found);
+		&info, NULL, &found);
 	assert_int_equal(result, ISC_R_UNEXPECTED);
 	assert_null(found);
 
@@ -617,10 +650,10 @@ ISC_RUN_TEST_IMPL(isc_quic_router_packet) {
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	result = isc_quic_router_handle_packet(
-		router,
+		router, &client_addr[0],
 		(isc_constregion_t){ sizeof(stateless_reset_packet),
 				     stateless_reset_packet },
-		NULL, &dcid, &scid, NULL, &found);
+		&info, NULL, &found);
 	assert_int_equal(result, ISC_R_CONNECTIONRESET);
 	isc_quic_conn_unref(found);
 
@@ -633,14 +666,13 @@ ISC_RUN_TEST_IMPL(isc_quic_router_packet) {
 }
 
 ISC_LOOP_TEST_IMPL(isc_quic_conn_base) {
-	isc_constregion_t dcid, scid;
+	isc_quic_packet_info_t info;
 	isc_quic_conn_t *conn = NULL;
 	isc_sockaddr_t from, to;
 	isc_result_t result;
 	endpoint_t *client, *server;
 	struct stream_state *quic_stream;
-	isc_quic_version_t version;
-	uint8_t buf[1200];
+	uint8_t buf[ISC_QUIC_PACKET_MAX_LENGTH];
 	size_t len, i;
 
 	isc_region_t out = { sizeof(buf), buf };
@@ -653,7 +685,8 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_base) {
 	for (i = 0; i < client_len; i++) {
 		result = isc_quic_conn_client_create(
 			isc_g_mctx, client->router, &callbacks, client,
-			&client->opts, ISC_QUIC_VERSION_V1, "bind9.local",
+			&client->opts, ISC_QUIC_VERSION_V1,
+			(isc_constregion_t){ 0, NULL }, "bind9.local",
 			&client_addr[i], &server_addr, &client->state[i].conn);
 		assert_int_equal(result, ISC_R_SUCCESS);
 
@@ -672,14 +705,42 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_base) {
 
 		conn = NULL;
 		result = isc_quic_router_handle_packet(
-			server->router, (isc_constregion_t){ len, buf },
-			&version, &dcid, &scid, NULL, &conn);
+			server->router, &from, (isc_constregion_t){ len, buf },
+			&info, NULL, &conn);
+		assert_int_equal(result, ISC_R_CONNREFUSED);
+		assert_int_not_equal(info.dcid.length, 0);
+		assert_int_not_equal(info.scid.length, 0);
+		assert_int_equal(info.original_dcid.length, 0);
+
+		len = 0;
+		result = isc_quic_router_pull_retry_packet(
+			server->router, info.version, &info.scid, &info.dcid,
+			&from, out, &len);
+		assert_int_equal(result, ISC_R_SUCCESS);
+
+		result = isc_quic_conn_push_packet(
+			client->state[i].conn, (isc_constregion_t){ len, buf },
+			&from, &to);
+		assert_int_equal(result, ISC_R_SUCCESS);
+
+		len = 0;
+		result = isc_quic_conn_pull_packet(client->state[i].conn, out,
+						   &len, &from, &to);
+		assert_int_equal(result, ISC_R_SUCCESS);
+		assert_int_equal(len, ISC_QUIC_PACKET_MAX_LENGTH);
+
+		conn = NULL;
+		result = isc_quic_router_handle_packet(
+			server->router, &from, (isc_constregion_t){ len, buf },
+			&info, NULL, &conn);
 		assert_int_equal(result, ISC_R_NOTFOUND);
+		assert_int_not_equal(info.scid.length, 0);
+		assert_int_not_equal(info.dcid.length, 0);
 
 		server->state[i].conn = NULL;
 		result = isc_quic_conn_server_create(
 			isc_g_mctx, server->router, &callbacks, server,
-			&server->opts, version, dcid, scid, &to, &from,
+			&server->opts, &info, &to, &from,
 			&server->state[i].conn);
 		assert_int_equal(result, ISC_R_SUCCESS);
 		assert_non_null(server->state[i].conn);
@@ -743,8 +804,9 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_base) {
 				ISC_SOCKADDR_CMPADDR | ISC_SOCKADDR_CMPPORT));
 
 			result = isc_quic_router_handle_packet(
-				server->router, (isc_constregion_t){ len, buf },
-				NULL, &dcid, &scid, NULL, &conn);
+				server->router, &from,
+				(isc_constregion_t){ len, buf }, &info, NULL,
+				&conn);
 			assert_int_equal(result, ISC_R_SUCCESS);
 
 			result = isc_quic_conn_push_packet(
@@ -782,8 +844,8 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_base) {
 		assert_int_not_equal(len, 0);
 
 		result = isc_quic_router_handle_packet(
-			server->router, (isc_constregion_t){ len, buf }, NULL,
-			&dcid, &scid, NULL, &conn);
+			server->router, &client_addr[i],
+			(isc_constregion_t){ len, buf }, &info, NULL, &conn);
 		assert_int_equal(result, ISC_R_SUCCESS);
 
 		result = isc_quic_conn_push_packet(
@@ -826,43 +888,143 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_base) {
 	isc_loopmgr_shutdown();
 }
 
-ISC_LOOP_TEST_IMPL(isc_quic_conn_closed_stream_no_write) {
-	isc_constregion_t dcid, scid;
+ISC_LOOP_TEST_IMPL(isc_quic_conn_token) {
+	isc_quic_packet_info_t info;
 	isc_quic_conn_t *conn = NULL;
 	isc_sockaddr_t from, to;
 	isc_result_t result;
 	endpoint_t *client, *server;
-	struct stream_state *quic_stream;
-	isc_quic_version_t version;
-	uint8_t buf[1200];
-	size_t len;
+	uint8_t raw[ISC_QUIC_PACKET_MAX_LENGTH];
+	size_t written;
 
-	isc_constregion_t packet = { 0, buf };
-	isc_region_t out = { sizeof(buf), buf };
+	isc_constregion_t packet = { 0, raw };
+	isc_region_t out = { sizeof(raw), raw };
 
 	endpoint_create(true, 1, &server);
 	endpoint_create(false, 1, &client);
 
 	result = isc_quic_conn_client_create(
 		isc_g_mctx, client->router, &callbacks, client, &client->opts,
-		ISC_QUIC_VERSION_V1, "bind9.local", &client_addr[0],
-		&server_addr, &client->state[0].conn);
+		ISC_QUIC_VERSION_V1, (isc_constregion_t){ 0, NULL },
+		"bind9.local", &client_addr[0], &server_addr,
+		&client->state[0].conn);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
-	len = 0;
-	result = isc_quic_conn_pull_packet(client->state[0].conn, out, &len,
+	written = 0;
+	result = isc_quic_conn_pull_packet(client->state[0].conn, out, &written,
 					   &from, &to);
 	assert_int_equal(result, ISC_R_SUCCESS);
+	packet.length = written;
 
-	packet.length = len;
 	conn = NULL;
-	result = isc_quic_router_handle_packet(server->router, packet, &version,
-					       &dcid, &scid, NULL, &conn);
+	result = isc_quic_router_handle_packet(server->router, &client_addr[0],
+					       packet, &info, NULL, &conn);
+	assert_int_equal(result, ISC_R_CONNREFUSED);
+
+	written = 0;
+	result = isc_quic_router_pull_retry_packet(
+		server->router, info.version, &info.scid, &info.dcid,
+		&client_addr[0], out, &written);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	packet.length = written;
+
+	result = isc_quic_conn_push_packet(client->state[0].conn, packet,
+					   &client_addr[0], &server_addr);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	packet.length = 0;
+
+	written = 0;
+	result = isc_quic_conn_pull_packet(client->state[0].conn, out, &written,
+					   &from, &to);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	packet.length = written;
+
+	conn = NULL;
+	result = isc_quic_router_handle_packet(server->router, &client_addr[0],
+					       packet, &info, NULL, &conn);
 	assert_int_equal(result, ISC_R_NOTFOUND);
+
 	server->state[0].conn = NULL;
 	result = isc_quic_conn_server_create(
 		isc_g_mctx, server->router, &callbacks, server, &server->opts,
-		version, dcid, scid, &to, &from, &server->state[0].conn);
+		&info, &to, &from, &server->state[0].conn);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	result = isc_quic_conn_push_packet(server->state[0].conn, packet, &to,
+					   &from);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	while (client->handshakes == 0 && server->handshakes == 0) {
+		try_exchange_packets(client->state[0].conn,
+				     server->state[0].conn);
+	}
+
+	endpoint_destroy(&client);
+	endpoint_destroy(&server);
+
+	isc_loopmgr_shutdown();
+}
+
+ISC_LOOP_TEST_IMPL(isc_quic_conn_closed_stream_no_write) {
+	isc_quic_packet_info_t info;
+	isc_quic_conn_t *conn = NULL;
+	isc_sockaddr_t from, to;
+	isc_result_t result;
+	endpoint_t *client, *server;
+	struct stream_state *quic_stream;
+	uint8_t raw[ISC_QUIC_PACKET_MAX_LENGTH];
+	size_t written;
+
+	isc_constregion_t packet = { 0, raw };
+	isc_region_t out = { sizeof(raw), raw };
+
+	endpoint_create(true, 1, &server);
+	endpoint_create(false, 1, &client);
+
+	result = isc_quic_conn_client_create(
+		isc_g_mctx, client->router, &callbacks, client, &client->opts,
+		ISC_QUIC_VERSION_V1, (isc_constregion_t){ 0, NULL },
+		"bind9.local", &client_addr[0], &server_addr,
+		&client->state[0].conn);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	written = 0;
+	result = isc_quic_conn_pull_packet(client->state[0].conn, out, &written,
+					   &from, &to);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	packet.length = written;
+
+	conn = NULL;
+	result = isc_quic_router_handle_packet(server->router, &client_addr[0],
+					       packet, &info, NULL, &conn);
+	assert_int_equal(result, ISC_R_CONNREFUSED);
+
+	written = 0;
+	result = isc_quic_router_pull_retry_packet(
+		server->router, info.version, &info.scid, &info.dcid,
+		&client_addr[0], out, &written);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	packet.length = written;
+
+	result = isc_quic_conn_push_packet(client->state[0].conn, packet,
+					   &client_addr[0], &server_addr);
+	assert_int_equal(result, ISC_R_SUCCESS);
+
+	written = 0;
+	result = isc_quic_conn_pull_packet(client->state[0].conn, out, &written,
+					   &from, &to);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	packet.length = written;
+
+	conn = NULL;
+	result = isc_quic_router_handle_packet(server->router, &client_addr[0],
+					       packet, &info, NULL, &conn);
+	assert_int_equal(result, ISC_R_NOTFOUND);
+
+	server->state[0].conn = NULL;
+	result = isc_quic_conn_server_create(
+		isc_g_mctx, server->router, &callbacks, server, &server->opts,
+		&info, &to, &from, &server->state[0].conn);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	result = isc_quic_conn_push_packet(server->state[0].conn, packet, &to,
@@ -911,12 +1073,12 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_closed_stream_no_write) {
 	result = isc_quic_conn_shutdown_stream(client->state[0].conn,
 					       quic_stream->id, 123);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	len = 0;
-	result = isc_quic_conn_pull_packet(client->state[0].conn, out, &len,
+	written = 0;
+	result = isc_quic_conn_pull_packet(client->state[0].conn, out, &written,
 					   &from, &to);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	assert_int_not_equal(len, 0);
-	packet.length = len;
+	assert_int_not_equal(written, 0);
+	packet.length = written;
 	result = isc_quic_conn_push_packet(server->state[0].conn, packet, &to,
 					   &from);
 	assert_int_equal(result, ISC_R_SUCCESS);
@@ -924,11 +1086,11 @@ ISC_LOOP_TEST_IMPL(isc_quic_conn_closed_stream_no_write) {
 	/*
 	 * Because the stream has been closed, the messages will not be used.
 	 */
-	len = 0;
-	result = isc_quic_conn_pull_packet(server->state[0].conn, out, &len,
+	written = 0;
+	result = isc_quic_conn_pull_packet(server->state[0].conn, out, &written,
 					   &from, &to);
 	assert_int_equal(result, ISC_R_IGNORE);
-	assert_int_equal(len, 0);
+	assert_int_equal(written, 0);
 
 	endpoint_destroy(&client);
 	endpoint_destroy(&server);
@@ -941,6 +1103,7 @@ ISC_TEST_ENTRY(isc_quic_router_cid)
 ISC_TEST_ENTRY(isc_quic_router_stateless_reset)
 ISC_TEST_ENTRY(isc_quic_router_packet)
 ISC_TEST_ENTRY_CUSTOM(isc_quic_conn_base, setup_managers, teardown_managers)
+ISC_TEST_ENTRY_CUSTOM(isc_quic_conn_token, setup_managers, teardown_managers)
 ISC_TEST_ENTRY_CUSTOM(isc_quic_conn_closed_stream_no_write, setup_managers,
 		      teardown_managers)
 ISC_TEST_LIST_END

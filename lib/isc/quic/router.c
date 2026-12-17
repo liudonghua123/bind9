@@ -16,6 +16,8 @@
 #include <ngtcp2/ngtcp2.h>
 
 #include <isc/attributes.h>
+#include <isc/buffer.h>
+#include <isc/crypto.h>
 #include <isc/hash.h>
 #include <isc/hmac.h>
 #include <isc/magic.h>
@@ -23,8 +25,53 @@
 #include <isc/quic.h>
 #include <isc/random.h>
 #include <isc/safe.h>
+#include <isc/sockaddr.h>
 #include <isc/urcu.h>
 #include <isc/util.h>
+
+#include "quic_p.h"
+
+/**
+ * \brief
+ * Maximum length of the serialized retry data fed into HMAC.
+ *
+ * The format is as following:
+ * ```
+ * uint8[5]	"B9rV1"
+ * uint8	'T'
+ * uint64	Current timestamp in big-endian nanoseconds
+ * uint8	'D'
+ * uint8	Length of the original DCID
+ * uint8[]	Original DCID
+ * uint8	'S'
+ * uint8	Length of the retry SCID
+ * uint8[]	Retry SCID
+ * uint8	'V'
+ * uint32	QUIC version number wire format in big-endian
+ * uint8	'4' if the peer address is IPv4, '6' if IPv6
+ * uint8[]	Peer address in native-endian of the server
+ * uint8	'0'
+ * ```
+ */
+#define RETRY_SERIALIZED_MAX_LENGTH 81
+
+/**
+ * \brief
+ * Maximum length of the serialized normal data fed into HMAC.
+ *
+ * The format is as following:
+ * ```
+ * uint8[5]	"B9nV1"
+ * uint64	Current timestamp in big-endian nanoseconds
+ * uint8[16]	Random bytes
+ * uint8	'4' if the peer address if IPv4, '6' if IPv6
+ * uint8[]	Peer address in native-endian of the server
+ * uint8	'0'
+ * ```
+ */
+#define NORMAL_SERIALIZED_MAX_LENGTH 47
+
+#define VALID_ROUTER(r) ISC_MAGIC_VALID(r, router_magic)
 
 typedef struct cid_entry cid_entry_t;
 typedef struct reset_entry_t reset_entry_t;
@@ -55,7 +102,8 @@ struct isc_quic_router {
 	size_t cidlen;
 	struct cds_lfht *cid_ht;
 	struct cds_lfht *reset_ht;
-	uint8_t hmac_key[ISC_SHA256_DIGESTLENGTH];
+	uint8_t reset_key[ISC_SHA256_DIGESTLENGTH];
+	uint8_t token_key[ISC_SHA256_DIGESTLENGTH];
 };
 
 constexpr uint32_t router_magic = ISC_MAGIC('Q', 'U', 'I', 'r');
@@ -68,6 +116,20 @@ constexpr uint32_t router_magic = ISC_MAGIC('Q', 'U', 'I', 'r');
 constexpr uint8_t quic_long_header_bit = 0x80;
 constexpr unsigned long ht_init_size = (1 << 4); /* Must be power of 2 */
 constexpr unsigned long ht_min_size = (1 << 4);	 /* Must be power of 2 */
+
+constexpr size_t normal_token_random_length = 16;
+
+constexpr uint8_t retry_token_prefix = 'R';
+
+constexpr uint8_t normal_token_prefix = 'N';
+
+constexpr isc_nanosecs_t retry_token_lifetime = 10 * NGTCP2_SECONDS;
+
+constexpr isc_nanosecs_t normal_token_lifetime = 7200 * NGTCP2_SECONDS;
+
+static const uint8_t retry_token_personality[] = { 'B', '9', 'r', 'V', '1' };
+
+static const uint8_t normal_token_personality[] = { 'B', '9', 'n', 'V', '1' };
 
 STATIC_ASSERT(ISC_QUIC_CID_MIN_LENGTH == NGTCP2_MIN_CIDLEN,
 	      "QUIC minimum CID length mismatches with the definition "
@@ -113,6 +175,263 @@ reset_free(struct rcu_head *rcu_head) {
 	isc_mem_putanddetach(&entry->mctx, entry, sizeof(*entry));
 }
 
+/**
+ * \brief
+ * Generate BIND specific retry token.
+ *
+ * The current format is as following:
+ * ```
+ * uint8[32]	HMAC
+ * uint8	'T'
+ * uint64	Creation time in big-endian nanoseconds
+ * uint8	'D'
+ * uint8	Length of the Original DCID
+ * uint8[]	Original DCID
+ */
+static isc_result_t
+derive_retry_token(const isc_quic_router_t *router, uint32_t ngversion,
+		   ngtcp2_cid *retry_ngscid, isc_quic_cid_t *original_dcid,
+		   isc_sockaddr_t *peer, isc_buffer_t *token) {
+	unsigned int maclen;
+	isc_region_t used;
+	isc_buffer_t b;
+	uint8_t serialized[RETRY_SERIALIZED_MAX_LENGTH];
+	uint8_t mac[ISC_SHA256_DIGESTLENGTH];
+
+	REQUIRE(VALID_ROUTER(router));
+
+	isc_buffer_init(&b, serialized, sizeof(serialized));
+	isc_buffer_putmem(&b, retry_token_personality,
+			  sizeof(retry_token_personality));
+	isc_buffer_putuint8(&b, 'T');
+	isc_buffer_putuint64(&b, isc_time_monotonic());
+	isc_buffer_putuint8(&b, 'D');
+	isc_buffer_putuint8(&b, original_dcid->length);
+	isc_buffer_putmem(&b, original_dcid->raw, original_dcid->length);
+	isc_buffer_putuint8(&b, 'S');
+	isc_buffer_putuint8(&b, retry_ngscid->datalen);
+	isc_buffer_putmem(&b, retry_ngscid->data, retry_ngscid->datalen);
+
+	isc_buffer_putuint8(&b, 'V');
+	isc_buffer_putuint32(&b, ngversion);
+
+	switch (peer->type.sa.sa_family) {
+	case AF_INET:
+		isc_buffer_putuint8(&b, '4');
+		isc_buffer_putuint32(&b, peer->type.sin.sin_addr.s_addr);
+		break;
+	case AF_INET6:
+		isc_buffer_putuint8(&b, '6');
+		isc_buffer_putmem(&b, peer->type.sin6.sin6_addr.s6_addr,
+				  sizeof(peer->type.sin6.sin6_addr.s6_addr));
+		break;
+	default:
+		UNREACHABLE();
+	}
+
+	isc_buffer_putuint8(&b, '0');
+
+	isc_buffer_usedregion(&b, &used);
+
+	maclen = sizeof(mac);
+	RETERR(isc_hmac(ISC_MD_SHA256, router->token_key,
+			sizeof(router->token_key), used.base, used.length, mac,
+			&maclen));
+	INSIST(maclen == ISC_SHA256_DIGESTLENGTH);
+
+	isc_buffer_putuint8(token, retry_token_prefix);
+	isc_buffer_putmem(token, mac, maclen);
+	isc_buffer_putmem(token, serialized + sizeof(retry_token_personality),
+			  sizeof(uint8_t) + sizeof(isc_nanosecs_t) +
+				  sizeof(uint8_t) + sizeof(uint8_t) +
+				  original_dcid->length);
+
+	return ISC_R_SUCCESS;
+}
+
+ISC_ATTR_ACCESS(read_only, 6, 7) static isc_result_t
+verify_retry_token(const isc_quic_router_t *router, uint32_t ngversion,
+		   isc_constregion_t retry_scid, isc_quic_cid_t *original_dcidp,
+		   const isc_sockaddr_t *peer, const uint8_t *token,
+		   size_t len) {
+	isc_nanosecs_t expires_at;
+	unsigned int maclen;
+	isc_region_t used;
+	isc_buffer_t b;
+	uint8_t serialized[RETRY_SERIALIZED_MAX_LENGTH];
+	uint8_t mac[ISC_SHA256_DIGESTLENGTH];
+	uint8_t cidlen;
+
+	INSIST(token != NULL && len >= ISC_QUIC_BIND_RETRY_TOKEN_MIN_LENGTH &&
+	       len <= ISC_QUIC_BIND_RETRY_TOKEN_MAX_LENGTH);
+	REQUIRE(retry_scid.base != NULL &&
+		retry_scid.length >= ISC_QUIC_CID_MIN_LENGTH &&
+		retry_scid.length <= ISC_QUIC_CID_MAX_LENGTH);
+	REQUIRE(original_dcidp != NULL);
+
+	original_dcidp->length = 0;
+
+	INSIST(token != NULL && *token == retry_token_prefix);
+
+	if (len < ISC_QUIC_BIND_RETRY_TOKEN_MIN_LENGTH ||
+	    len > ISC_QUIC_BIND_RETRY_TOKEN_MAX_LENGTH)
+	{
+		return ISC_R_INVALIDPROTO;
+	}
+
+	isc_buffer_init(&b, serialized, sizeof(serialized));
+	isc_buffer_putmem(&b, retry_token_personality,
+			  sizeof(retry_token_personality));
+	/*
+	 * uint8	'T'
+	 * uint64	Current timestamp in big-endian nanoseconds
+	 * uint8	'D'
+	 * uint8	Length of the original DCID
+	 * uint8[]	Original DCID
+	 */
+	isc_buffer_putmem(
+		&b,
+		token + ISC_SHA256_DIGESTLENGTH + sizeof(retry_token_prefix),
+		len - ISC_SHA256_DIGESTLENGTH - sizeof(retry_token_prefix));
+
+	isc_buffer_putuint8(&b, 'S');
+	isc_buffer_putuint8(&b, retry_scid.length);
+	isc_buffer_putmem(&b, retry_scid.base, retry_scid.length);
+
+	isc_buffer_putuint8(&b, 'V');
+	isc_buffer_putuint32(&b, ngversion);
+
+	switch (peer->type.sa.sa_family) {
+	case AF_INET:
+		isc_buffer_putuint8(&b, '4');
+		isc_buffer_putuint32(&b, peer->type.sin.sin_addr.s_addr);
+		break;
+	case AF_INET6:
+		isc_buffer_putuint8(&b, '6');
+		isc_buffer_putmem(&b, peer->type.sin6.sin6_addr.s6_addr,
+				  sizeof(peer->type.sin6.sin6_addr.s6_addr));
+		break;
+	default:
+		UNREACHABLE();
+	}
+
+	isc_buffer_putuint8(&b, '0');
+
+	isc_buffer_usedregion(&b, &used);
+
+	maclen = sizeof(mac);
+	RETERR(isc_hmac(ISC_MD_SHA256, router->token_key,
+			sizeof(router->token_key), used.base, used.length, mac,
+			&maclen));
+	INSIST(maclen == ISC_SHA256_DIGESTLENGTH);
+
+	if (!isc_safe_memequal(token + sizeof(retry_token_prefix), mac,
+			       ISC_SHA256_DIGESTLENGTH))
+	{
+		return ISC_R_CRYPTOFAILURE;
+	}
+
+	isc_buffer_init(&b, UNCONST(token), len);
+	isc_buffer_add(&b, len);
+	isc_buffer_forward(&b, ISC_SHA256_DIGESTLENGTH +
+				       sizeof(retry_token_prefix));
+
+	if (isc_buffer_getuint8(&b) != 'T') {
+		return ISC_R_INVALIDPROTO;
+	}
+
+	expires_at = isc_buffer_getuint64(&b);
+	if (ckd_add(&expires_at, expires_at, retry_token_lifetime)) {
+		return ISC_R_TIMEDOUT;
+	}
+
+	if (expires_at < isc_time_monotonic()) {
+		return ISC_R_TIMEDOUT;
+	}
+
+	if (isc_buffer_getuint8(&b) != 'D') {
+		return ISC_R_INVALIDPROTO;
+	}
+
+	cidlen = isc_buffer_getuint8(&b);
+	if (cidlen < ISC_QUIC_CID_MIN_LENGTH ||
+	    cidlen > ISC_QUIC_CID_MAX_LENGTH)
+	{
+		return ISC_R_INVALIDPROTO;
+	}
+
+	original_dcidp->length = cidlen;
+	memmove(original_dcidp->raw, isc_buffer_current(&b), cidlen);
+
+	return ISC_R_SUCCESS;
+}
+
+ISC_ATTR_ACCESS(read_only, 3, 4) static isc_result_t
+verify_normal_token(const isc_quic_router_t *router, const isc_sockaddr_t *peer,
+		    const uint8_t *token, size_t len) {
+	isc_nanosecs_t expires_at;
+	unsigned int maclen;
+	isc_region_t used;
+	isc_buffer_t b;
+	uint8_t serialized[NORMAL_SERIALIZED_MAX_LENGTH];
+	uint8_t mac[ISC_SHA256_DIGESTLENGTH];
+
+	INSIST(token != NULL && *token == normal_token_prefix);
+
+	if (len != ISC_QUIC_BIND_NORMAL_TOKEN_LENGTH) {
+		return ISC_R_INVALIDPROTO;
+	}
+
+	isc_buffer_init(&b, serialized, sizeof(serialized));
+	isc_buffer_putmem(&b, normal_token_personality,
+			  sizeof(normal_token_personality));
+	isc_buffer_putmem(
+		&b,
+		token + sizeof(normal_token_prefix) + ISC_SHA256_DIGESTLENGTH,
+		len - sizeof(normal_token_prefix) - ISC_SHA256_DIGESTLENGTH);
+	switch (peer->type.sa.sa_family) {
+	case AF_INET:
+		isc_buffer_putuint8(&b, '4');
+		isc_buffer_putuint32(&b, peer->type.sin.sin_addr.s_addr);
+		break;
+	case AF_INET6:
+		isc_buffer_putuint8(&b, '6');
+		isc_buffer_putmem(&b, peer->type.sin6.sin6_addr.s6_addr,
+				  sizeof(peer->type.sin6.sin6_addr.s6_addr));
+		break;
+	default:
+		UNREACHABLE();
+	}
+
+	isc_buffer_putuint8(&b, '0');
+
+	isc_buffer_usedregion(&b, &used);
+
+	maclen = sizeof(mac);
+	RETERR(isc_hmac(ISC_MD_SHA256, router->token_key,
+			sizeof(router->token_key), used.base, used.length, mac,
+			&maclen));
+	INSIST(maclen == ISC_SHA256_DIGESTLENGTH);
+
+	if (!isc_safe_memequal(token + sizeof(normal_token_prefix), mac,
+			       sizeof(mac)))
+	{
+		return ISC_R_CRYPTOFAILURE;
+	}
+
+	expires_at = ISC_U8TO64_BE(token + sizeof(normal_token_prefix) +
+				   ISC_SHA256_DIGESTLENGTH);
+	if (ckd_add(&expires_at, expires_at, normal_token_lifetime)) {
+		return ISC_R_TIMEDOUT;
+	}
+
+	if (expires_at < isc_time_monotonic()) {
+		return ISC_R_TIMEDOUT;
+	}
+
+	return ISC_R_SUCCESS;
+}
+
 static void
 destroy(isc_quic_router_t *router) {
 	struct cds_lfht_iter iter;
@@ -131,7 +450,8 @@ destroy(isc_quic_router_t *router) {
 	}
 	RUNTIME_CHECK(!cds_lfht_destroy(router->reset_ht, NULL));
 
-	isc_safe_memwipe(router->hmac_key, sizeof(router->hmac_key));
+	isc_safe_memwipe(router->reset_key, sizeof(router->reset_key));
+	isc_safe_memwipe(router->token_key, sizeof(router->token_key));
 
 	router->magic = 0;
 
@@ -165,7 +485,8 @@ isc_quic_router_create(isc_mem_t *mctx, size_t cidlen,
 	INSIST(router->cid_ht != NULL);
 	INSIST(router->reset_ht != NULL);
 
-	isc_random_buf(router->hmac_key, sizeof(router->hmac_key));
+	isc_random_buf(router->reset_key, sizeof(router->reset_key));
+	isc_random_buf(router->token_key, sizeof(router->token_key));
 
 	*routerp = router;
 }
@@ -278,6 +599,109 @@ isc_quic_router_del_cid(isc_quic_router_t *router, isc_constregion_t cid) {
 	return result;
 }
 
+isc_result_t
+isc_quic_router_pull_retry_packet(const isc_quic_router_t *router,
+				  isc_quic_version_t version,
+				  isc_quic_cid_t *packet_scid,
+				  isc_quic_cid_t *packet_dcid,
+				  isc_sockaddr_t *peer, isc_region_t out,
+				  size_t *writtenp) {
+	isc_region_t region;
+	isc_buffer_t b;
+	ngtcp2_cid ngdcid, ngscid, retry_ngscid;
+	uint32_t ngversion;
+	uint8_t raw[ISC_QUIC_BIND_RETRY_TOKEN_MAX_LENGTH];
+
+	REQUIRE(VALID_ROUTER(router));
+	REQUIRE(writtenp != NULL && out.base != NULL &&
+		out.length >= ISC_QUIC_PACKET_MAX_LENGTH);
+	REQUIRE(packet_scid != NULL &&
+		packet_scid->length >= ISC_QUIC_CID_MIN_LENGTH &&
+		packet_scid->length <= ISC_QUIC_CID_MAX_LENGTH);
+	REQUIRE(packet_dcid != NULL &&
+		packet_dcid->length >= ISC_QUIC_CID_MIN_LENGTH &&
+		packet_dcid->length <= ISC_QUIC_CID_MAX_LENGTH);
+
+	switch (version) {
+	case ISC_QUIC_VERSION_V1:
+		ngversion = NGTCP2_PROTO_VER_V1;
+		break;
+	case ISC_QUIC_VERSION_V2:
+		ngversion = NGTCP2_PROTO_VER_V2;
+		break;
+	default:
+		return ISC_R_NOTIMPLEMENTED;
+	}
+
+	retry_ngscid.datalen = ISC_QUIC_CID_MAX_LENGTH;
+	isc_random_buf(retry_ngscid.data, ISC_QUIC_CID_MAX_LENGTH);
+
+	isc_buffer_init(&b, raw, sizeof(raw));
+	RETERR(derive_retry_token(router, ngversion, &retry_ngscid, packet_dcid,
+				  peer, &b));
+	isc_buffer_usedregion(&b, &region);
+
+	ngscid.datalen = packet_scid->length;
+	memmove(ngscid.data, packet_scid->raw, packet_scid->length);
+	ngdcid.datalen = packet_dcid->length;
+	memmove(ngdcid.data, packet_dcid->raw, packet_dcid->length);
+
+	return isc__quic_write_retry_packet(ngversion, &ngdcid, &ngscid,
+					    &retry_ngscid, region, writtenp,
+					    out);
+}
+
+isc_result_t
+isc_quic_router_derive_normal_token(
+	const isc_quic_router_t *router, const struct sockaddr *peer,
+	uint8_t token[ISC_QUIC_BIND_NORMAL_TOKEN_LENGTH]) {
+	const struct sockaddr_in6 *in6;
+	const struct sockaddr_in *in;
+	unsigned int maclen;
+	isc_region_t used;
+	isc_buffer_t b;
+	uint8_t serialized[NORMAL_SERIALIZED_MAX_LENGTH];
+	uint8_t mac[ISC_SHA256_DIGESTLENGTH];
+
+	REQUIRE(VALID_ROUTER(router));
+	REQUIRE(peer != NULL && token != NULL);
+
+	isc_buffer_init(&b, serialized, sizeof(serialized));
+	isc_buffer_putmem(&b, normal_token_personality,
+			  sizeof(normal_token_personality));
+	isc_random_buf(isc_buffer_used(&b), normal_token_random_length);
+	isc_buffer_add(&b, normal_token_random_length);
+	switch (peer->sa_family) {
+	case AF_INET:
+		in = (const struct sockaddr_in *)(void *)peer;
+		isc_buffer_putuint32(&b, in->sin_addr.s_addr);
+		break;
+	case AF_INET6:
+		in6 = (const struct sockaddr_in6 *)(void *)peer;
+		isc_buffer_putmem(&b, in6->sin6_addr.s6_addr,
+				  sizeof(in6->sin6_addr.s6_addr));
+		break;
+	default:
+		UNREACHABLE();
+	}
+
+	isc_buffer_usedregion(&b, &used);
+
+	maclen = sizeof(mac);
+	RETERR(isc_hmac(ISC_MD_SHA256, router->token_key,
+			sizeof(router->token_key), used.base, used.length, mac,
+			&maclen));
+	INSIST(maclen == ISC_SHA256_DIGESTLENGTH);
+
+	isc_buffer_init(&b, token, ISC_QUIC_BIND_NORMAL_TOKEN_LENGTH);
+	isc_buffer_putuint8(&b, normal_token_prefix);
+	isc_buffer_putmem(&b, mac, sizeof(mac));
+	isc_buffer_putmem(&b, serialized + sizeof(normal_token_personality),
+			  normal_token_random_length);
+
+	return ISC_R_SUCCESS;
+}
+
 void
 isc_quic_router_stateless_reset_from_cid(
 	const isc_quic_router_t *router, isc_constregion_t cid,
@@ -294,8 +718,8 @@ isc_quic_router_stateless_reset_from_cid(
 	 * HMAC failing here is inactionable and points to an unignorable
 	 * libcrypto issue.
 	 */
-	INSIST(isc_hmac(ISC_MD_SHA256, router->hmac_key,
-			sizeof(router->hmac_key), cid.base, cid.length, mac,
+	INSIST(isc_hmac(ISC_MD_SHA256, router->reset_key,
+			sizeof(router->reset_key), cid.base, cid.length, mac,
 			&maclen) == ISC_R_SUCCESS);
 
 	STATIC_ASSERT(sizeof(mac) >= ISC_QUIC_STATELESS_TOKEN_LENGTH,
@@ -415,20 +839,28 @@ isc_quic_router_del_stateless_reset(
 
 isc_result_t
 isc_quic_router_handle_packet(isc_quic_router_t *router,
+			      const isc_sockaddr_t *peer,
 			      isc_constregion_t packet,
-			      isc_quic_version_t *versionp,
-			      isc_constregion_t *dcidp,
-			      isc_constregion_t *scidp, isc_tid_t *tidp,
+			      isc_quic_packet_info_t *info, isc_tid_t *tidp,
 			      isc_quic_conn_t **connp) {
-	isc_constregion_t dcid, scid;
 	ngtcp2_version_cid version;
 	const uint8_t *token;
+	ngtcp2_pkt_hd hd;
+	isc_result_t result;
 	int r;
 
-	REQUIRE(router != NULL && router->magic == router_magic);
+	REQUIRE(VALID_ROUTER(router));
+	REQUIRE(peer != NULL);
 	REQUIRE(packet.base != NULL && packet.length != 0);
-	REQUIRE(dcidp != NULL && scidp != NULL);
+	REQUIRE(info != NULL);
 	REQUIRE(connp != NULL && *connp == NULL);
+
+	info->version = ISC_QUIC_VERSION_INVALID;
+	info->dcid.length = 0;
+	info->scid.length = 0;
+	info->original_dcid.length = 0;
+	info->token_kind = ISC_QUIC_TOKEN_INVALID;
+	info->token_len = 0;
 
 	r = ngtcp2_pkt_decode_version_cid(&version, packet.base, packet.length,
 					  router->cidlen);
@@ -436,13 +868,23 @@ isc_quic_router_handle_packet(isc_quic_router_t *router,
 	case 0:
 		break;
 	case NGTCP2_ERR_VERSION_NEGOTIATION:
-		SET_IF_NOT_NULL(versionp, ISC_QUIC_VERSION_UNKNOWN);
+		info->version = ISC_QUIC_VERSION_UNKNOWN;
+
+		if (version.dcidlen > ISC_QUIC_CID_MAX_LENGTH ||
+		    version.scidlen > ISC_QUIC_CID_MAX_LENGTH)
+		{
+			return ISC_R_IGNORE;
+		}
+
 		/*
 		 * ngtcp2 populates all fields of `version` on this path so
 		 * the caller can build the Version Negotiation response.
 		 */
-		*dcidp = (isc_constregion_t){ version.dcidlen, version.dcid };
-		*scidp = (isc_constregion_t){ version.scidlen, version.scid };
+		info->dcid.length = version.dcidlen;
+		memmove(info->dcid.raw, version.dcid, version.dcidlen);
+		info->scid.length = version.scidlen;
+		memmove(info->scid.raw, version.scid, version.scidlen);
+
 		return ISC_R_NOTIMPLEMENTED;
 	case NGTCP2_ERR_INVALID_ARGUMENT:
 	default:
@@ -451,27 +893,36 @@ isc_quic_router_handle_packet(isc_quic_router_t *router,
 		 * to add a new function version instead but this is an easy
 		 * reassurance.
 		 */
-		SET_IF_NOT_NULL(versionp, ISC_QUIC_VERSION_INVALID);
 		return ISC_R_INVALIDPROTO;
 	}
 
 	switch (version.version) {
 	case NGTCP2_PROTO_VER_V1:
-		SET_IF_NOT_NULL(versionp, ISC_QUIC_VERSION_V1);
+		info->version = ISC_QUIC_VERSION_V1;
 		break;
 	case NGTCP2_PROTO_VER_V2:
-		SET_IF_NOT_NULL(versionp, ISC_QUIC_VERSION_V2);
+		info->version = ISC_QUIC_VERSION_V2;
 		break;
 	default:
-		SET_IF_NOT_NULL(versionp, ISC_QUIC_VERSION_UNKNOWN);
+		info->version = ISC_QUIC_VERSION_UNKNOWN;
 		break;
 	}
 
-	dcid = (isc_constregion_t){ version.dcidlen, version.dcid };
-	scid = (isc_constregion_t){ version.scidlen, version.scid };
+	if (version.dcidlen > ISC_QUIC_CID_MAX_LENGTH ||
+	    version.scidlen > ISC_QUIC_CID_MAX_LENGTH)
+	{
+		return ISC_R_IGNORE;
+	}
 
-	*dcidp = dcid;
-	*scidp = scid;
+	if (version.dcid != NULL) {
+		info->dcid.length = version.dcidlen;
+		memmove(info->dcid.raw, version.dcid, version.dcidlen);
+	}
+
+	if (version.scid != NULL) {
+		info->scid.length = version.scidlen;
+		memmove(info->scid.raw, version.scid, version.scidlen);
+	}
 
 	if (version.version == 0) {
 		/*
@@ -514,9 +965,11 @@ isc_quic_router_handle_packet(isc_quic_router_t *router,
 	 * is only bounded above by ngtcp2.  Guard the lookup so an out-of-range
 	 * (e.g. zero-length) DCID does not trip the REQUIRE in get_cid().
 	 */
-	if (dcid.length >= ISC_QUIC_CID_MIN_LENGTH &&
-	    dcid.length <= ISC_QUIC_CID_MAX_LENGTH &&
-	    isc_quic_router_get_cid(router, dcid, tidp, connp) == ISC_R_SUCCESS)
+	if (info->dcid.length >= ISC_QUIC_CID_MIN_LENGTH &&
+	    isc_quic_router_get_cid(
+		    router,
+		    (isc_constregion_t){ info->dcid.length, info->dcid.raw },
+		    tidp, connp) == ISC_R_SUCCESS)
 	{
 		return ISC_R_SUCCESS;
 	}
@@ -532,7 +985,58 @@ isc_quic_router_handle_packet(isc_quic_router_t *router,
 		return ISC_R_UNEXPECTED;
 	}
 
-	if (ngtcp2_accept(NULL, packet.base, packet.length) != 0) {
+	if (ngtcp2_accept(&hd, packet.base, packet.length) != 0) {
+		return ISC_R_IGNORE;
+	}
+
+	switch (hd.type) {
+	case NGTCP2_PKT_INITIAL:
+	case NGTCP2_PKT_0RTT:
+		/* No token! */
+		if (hd.tokenlen == 0) {
+			info->token_kind = ISC_QUIC_TOKEN_NONE;
+			return ISC_R_CONNREFUSED;
+		}
+
+		/*
+		 * GCC doesn't like constexpr-shims for pre-C23 inside switches
+		 */
+		if (hd.token[0] == retry_token_prefix) {
+			result = verify_retry_token(
+				router, hd.version,
+				(isc_constregion_t){ hd.dcid.datalen,
+						     hd.dcid.data },
+				&info->original_dcid, peer, hd.token,
+				hd.tokenlen);
+			if (result != ISC_R_SUCCESS) {
+				info->original_dcid.length = 0;
+				return ISC_R_IGNORE;
+			}
+
+			info->token_kind = ISC_QUIC_TOKEN_RETRY;
+		} else if (hd.token[0] == normal_token_prefix) {
+			result = verify_normal_token(router, peer, hd.token,
+						     hd.tokenlen);
+			/*
+			 * We pretend that a normal token failure as not having
+			 * a validated address as recommended by RFC9000,
+			 * Section 8.1.3.
+			 */
+			if (result != ISC_R_SUCCESS) {
+				info->token_kind = ISC_QUIC_TOKEN_NONE;
+				return ISC_R_CONNREFUSED;
+			}
+
+			info->token_kind = ISC_QUIC_TOKEN_NORMAL;
+		} else {
+			info->token_kind = ISC_QUIC_TOKEN_INVALID;
+			return ISC_R_IGNORE;
+		}
+
+		info->token_len = hd.tokenlen;
+		memmove(info->token, hd.token, hd.tokenlen);
+		break;
+	default:
 		return ISC_R_IGNORE;
 	}
 

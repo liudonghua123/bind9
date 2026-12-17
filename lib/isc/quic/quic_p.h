@@ -91,6 +91,12 @@ struct isc__quic_crypto_frame_data {
 #endif /* HAVE_OPENSSL_3 */
 
 isc_result_t
+isc__quic_write_retry_packet(uint32_t ngversion, ngtcp2_cid *ngdcid,
+			     ngtcp2_cid *ngscid, ngtcp2_cid *retry_ngscid,
+			     isc_region_t token, size_t *writtenp,
+			     isc_region_t out);
+
+isc_result_t
 isc__quic_setup_read_key(isc_quic_conn_t *conn, bool is_server,
 			 ngtcp2_encryption_level nglevel,
 			 isc_constregion_t secret);
