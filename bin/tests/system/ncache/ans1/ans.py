@@ -51,6 +51,23 @@ class HeldAddressHandler(SingleResponseHandler):
     ]
 
 
+class UnsignedCnameHandler(SingleResponseHandler):
+    """
+    Answer an A query for nocname.example with an unsigned CNAME.  Queries
+    of any other type for that name are not matched and get the zone's
+    response; for CNAME that is a signed NODATA.
+    """
+
+    matcher = Qname("nocname.example.") & Qtype(dns.rdatatype.A)
+    answer = [
+        rrset(
+            matcher.of(Qname).qname,
+            dns.rdatatype.CNAME,
+            f"a.{matcher.of(Qname).qname.parent()}",
+        )
+    ]
+
+
 class UntilReleased(ResponseHandlerWrapper):
     """
     Hold the responses of the wrapped handler until the "release._control."
@@ -87,7 +104,10 @@ def main() -> None:
         default_aa=True, default_rcode=dns.rcode.NOERROR
     )
     release = asyncio.Event()
-    server.install_response_handlers(UntilReleased(HeldAddressHandler(), release))
+    server.install_response_handlers(
+        UntilReleased(HeldAddressHandler(), release),
+        UnsignedCnameHandler(),
+    )
     server.install_control_command(ReleaseCommand(release))
     server.run()
 

@@ -17,6 +17,7 @@ import pytest
 import isctest
 
 NAME = "nodata.example."
+NO_CNAME = "nocname.example."
 ALIAS = "www.gslb.example."
 TARGET = "target.gslb.example."
 
@@ -77,6 +78,26 @@ def test_late_cd_answer_meets_cached_nodata(ans1, ns2):
 
         res = pending.result()
 
+    isctest.check.noerror(res)
+    isctest.check.empty_answer(res)
+
+
+def test_cd_cname_answer_meets_validated_cname_nodata(ns2):
+    """
+    ans1 serves a signed zone in which nocname.example has no CNAME record,
+    yet it answers A queries for that name with an unsigned CNAME.  A CD=0
+    CNAME query gets the NODATA validated as secure and cached.  A CD=1 A
+    query then starts a non-validating fetch, whose CNAME answer ns2 must
+    discard: DNSSEC proves that the name has no CNAME.
+    """
+    msg = isctest.query.create(NO_CNAME, "CNAME")
+    res = isctest.query.udp(msg, ns2.ip)
+    isctest.check.noerror(res)
+    isctest.check.adflag(res)
+    isctest.check.empty_answer(res)
+
+    msg = isctest.query.create(NO_CNAME, "A", cd=True)
+    res = isctest.query.udp(msg, ns2.ip)
     isctest.check.noerror(res)
     isctest.check.empty_answer(res)
 
