@@ -433,27 +433,6 @@ journal_write(dns_journal_t *j, void *mem, size_t nbytes) {
 	return ISC_R_SUCCESS;
 }
 
-static isc_result_t
-journal_fsync(dns_journal_t *j) {
-	isc_result_t result;
-
-	result = isc_stdio_flush(j->fp);
-	if (result != ISC_R_SUCCESS) {
-		isc_log_write(DNS_LOGCATEGORY_GENERAL, DNS_LOGMODULE_JOURNAL,
-			      ISC_LOG_ERROR, "%s: flush: %s", j->filename,
-			      isc_result_totext(result));
-		return ISC_R_UNEXPECTED;
-	}
-	result = isc_stdio_sync(j->fp);
-	if (result != ISC_R_SUCCESS) {
-		isc_log_write(DNS_LOGCATEGORY_GENERAL, DNS_LOGMODULE_JOURNAL,
-			      ISC_LOG_ERROR, "%s: fsync: %s", j->filename,
-			      isc_result_totext(result));
-		return ISC_R_UNEXPECTED;
-	}
-	return ISC_R_SUCCESS;
-}
-
 /*
  * Read/write a transaction header at the current file position.
  */
@@ -1248,11 +1227,11 @@ dns_journal_commit(dns_journal_t *j) {
 	 * Just write out a updated header.
 	 */
 	if (j->state == JOURNAL_STATE_INLINE) {
-		CHECK(journal_fsync(j));
+		CHECK(isc_stdio_sync(j->fp));
 		journal_header_encode(&j->header, &rawheader);
 		CHECK(journal_seek(j, 0));
 		CHECK(journal_write(j, &rawheader, sizeof(rawheader)));
-		CHECK(journal_fsync(j));
+		CHECK(isc_stdio_sync(j->fp));
 		j->state = JOURNAL_STATE_WRITE;
 		return ISC_R_SUCCESS;
 	}
@@ -1321,11 +1300,6 @@ dns_journal_commit(dns_journal_t *j) {
 	}
 #endif /* ifdef notyet */
 
-	/*
-	 * Commit the transaction data to stable storage.
-	 */
-	CHECK(journal_fsync(j));
-
 	if (j->state == JOURNAL_STATE_TRANSACTION) {
 		off_t offset;
 		offset = (j->x.pos[1].offset - j->x.pos[0].offset) -
@@ -1339,6 +1313,11 @@ dns_journal_commit(dns_journal_t *j) {
 					 j->x.pos[0].serial,
 					 j->x.pos[1].serial));
 	}
+
+	/*
+	 * Commit the transaction data to stable storage.
+	 */
+	CHECK(isc_stdio_sync(j->fp));
 
 	/*
 	 * Update the journal header.
@@ -1363,9 +1342,9 @@ dns_journal_commit(dns_journal_t *j) {
 	CHECK(index_to_disk(j));
 
 	/*
-	 * Commit the header to stable storage.
+	 * Commit the header and the index to stable storage.
 	 */
-	CHECK(journal_fsync(j));
+	CHECK(isc_stdio_sync(j->fp));
 
 	/*
 	 * We no longer have a transaction open.
@@ -2415,8 +2394,6 @@ dns_journal_compact(isc_mem_t *mctx, char *filename, uint32_t serial,
 	isc_result_t result;
 	unsigned int indexend;
 	char newname[PATH_MAX];
-	char backup[PATH_MAX];
-	bool is_backup = false;
 	bool rewrite = false;
 	bool downgrade = false;
 
@@ -2431,15 +2408,7 @@ dns_journal_compact(isc_mem_t *mctx, char *filename, uint32_t serial,
 			  filename);
 	RUNTIME_CHECK(result < sizeof(newname));
 
-	result = snprintf(backup, sizeof(backup), "%.*s.jbk", (int)namelen,
-			  filename);
-	RUNTIME_CHECK(result < sizeof(backup));
-
 	result = journal_open(mctx, filename, false, false, false, &j1);
-	if (result == ISC_R_NOTFOUND) {
-		is_backup = true;
-		result = journal_open(mctx, backup, false, false, false, &j1);
-	}
 	if (result != ISC_R_SUCCESS) {
 		return result;
 	}
@@ -2688,15 +2657,12 @@ dns_journal_compact(isc_mem_t *mctx, char *filename, uint32_t serial,
 			j2->header.end.offset = indexend + len;
 		}
 
-		CHECK(journal_fsync(j2));
-
 		/*
 		 * Update the journal header.
 		 */
 		journal_header_encode(&j2->header, &rawheader);
 		CHECK(journal_seek(j2, 0));
 		CHECK(journal_write(j2, &rawheader, sizeof(rawheader)));
-		CHECK(journal_fsync(j2));
 
 		/*
 		 * Build new index.
@@ -2711,11 +2677,12 @@ dns_journal_compact(isc_mem_t *mctx, char *filename, uint32_t serial,
 		 * Write index.
 		 */
 		CHECK(index_to_disk(j2));
-		CHECK(journal_fsync(j2));
 
 		indexend = j2->header.end.offset;
 		POST(indexend);
 	}
+
+	CHECK(isc_stdio_sync(j2->fp));
 
 	/*
 	 * Close both journals before trying to rename files.
@@ -2724,35 +2691,12 @@ dns_journal_compact(isc_mem_t *mctx, char *filename, uint32_t serial,
 	dns_journal_destroy(&j2);
 
 	/*
-	 * With a UFS file system this should just succeed and be atomic.
+	 * With a POSIX file system this should just succeed and be atomic.
 	 * Any IXFR outs will just continue and the old journal will be
 	 * removed on final close.
-	 *
-	 * With MSDOS / NTFS we need to do a two stage rename, triggered
-	 * by EEXIST.  (If any IXFR's are running in other threads, however,
-	 * this will fail, and the journal will not be compacted.  But
-	 * if so, hopefully they'll be finished by the next time we
-	 * compact.)
 	 */
 	if (rename(newname, filename) == -1) {
-		if (errno == EEXIST && !is_backup) {
-			result = isc_file_remove(backup);
-			if (result != ISC_R_SUCCESS &&
-			    result != ISC_R_FILENOTFOUND)
-			{
-				CHECK(result);
-			}
-			if (rename(filename, backup) == -1) {
-				goto maperrno;
-			}
-			if (rename(newname, filename) == -1) {
-				goto maperrno;
-			}
-			(void)isc_file_remove(backup);
-		} else {
-		maperrno:
-			CLEANUP(ISC_R_FAILURE);
-		}
+		CLEANUP(ISC_R_FAILURE);
 	}
 
 	result = ISC_R_SUCCESS;

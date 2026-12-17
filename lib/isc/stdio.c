@@ -28,6 +28,13 @@ isc_stdio_open(const char *filename, const char *mode, FILE **fp) {
 	if (f == NULL) {
 		return isc__errno2result(errno);
 	}
+
+	int r = setvbuf(f, NULL, _IONBF, 0);
+	if (r != 0) {
+		fclose(f);
+		return isc__errno2result(errno);
+	}
+
 	*fp = f;
 	return ISC_R_SUCCESS;
 }
@@ -105,23 +112,10 @@ isc_stdio_write(const void *ptr, size_t size, size_t nmemb, FILE *f,
 }
 
 isc_result_t
-isc_stdio_flush(FILE *f) {
-	int r;
-
-	r = fflush(f);
-	if (r == 0) {
-		return ISC_R_SUCCESS;
-	} else {
-		return isc__errno2result(errno);
-	}
+isc_stdio_flush(FILE *f ISC_ATTR_UNUSED) {
+	/* We disable buffering when opening the file */
+	return ISC_R_SUCCESS;
 }
-
-/*
- * OpenBSD has deprecated ENOTSUP in favor of EOPNOTSUPP.
- */
-#if defined(EOPNOTSUPP) && !defined(ENOTSUP)
-#define ENOTSUP EOPNOTSUPP
-#endif /* if defined(EOPNOTSUPP) && !defined(ENOTSUP) */
 
 isc_result_t
 isc_stdio_sync(FILE *f) {
@@ -133,13 +127,14 @@ isc_stdio_sync(FILE *f) {
 	}
 
 	/*
-	 * Only call fsync() on regular files.
+	 * Only call fdatasync() on regular files; it fails with EINVAL on
+	 * pipes and terminals, which the stream dumpers write to.
 	 */
 	if ((buf.st_mode & S_IFMT) != S_IFREG) {
 		return ISC_R_SUCCESS;
 	}
 
-	r = fsync(fileno(f));
+	r = fdatasync(fileno(f));
 	if (r == 0) {
 		return ISC_R_SUCCESS;
 	} else {
