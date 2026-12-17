@@ -82,13 +82,16 @@ def test_late_cd_answer_meets_cached_nodata(ans1, ns2):
     isctest.check.empty_answer(res)
 
 
-def test_cd_cname_answer_meets_validated_cname_nodata(ns2):
+def test_cd_cname_answer_meets_validated_cname_nodata(ans1, ns2):
     """
     ans1 serves a signed zone in which nocname.example has no CNAME record,
     yet it answers A queries for that name with an unsigned CNAME.  A CD=0
     CNAME query gets the NODATA validated as secure and cached.  A CD=1 A
     query then starts a non-validating fetch, whose CNAME answer ns2 must
     discard: DNSSEC proves that the name has no CNAME.
+
+    The zone holds an A record for the name, or else ns2 would synthesize
+    the answer to the A query from the cached NSEC without asking ans1.
     """
     msg = isctest.query.create(NO_CNAME, "CNAME")
     res = isctest.query.udp(msg, ns2.ip)
@@ -96,8 +99,10 @@ def test_cd_cname_answer_meets_validated_cname_nodata(ns2):
     isctest.check.adflag(res)
     isctest.check.empty_answer(res)
 
-    msg = isctest.query.create(NO_CNAME, "A", cd=True)
-    res = isctest.query.udp(msg, ns2.ip)
+    with ans1.watch_log_from_here() as watcher:
+        msg = isctest.query.create(NO_CNAME, "A", cd=True)
+        res = isctest.query.udp(msg, ns2.ip)
+        watcher.wait_for_line(f"Received {NO_CNAME.rstrip('.')}/IN/A ")
     isctest.check.noerror(res)
     isctest.check.empty_answer(res)
 
