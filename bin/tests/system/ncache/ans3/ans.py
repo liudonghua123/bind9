@@ -32,7 +32,7 @@ class CnameForAddressQueryHandler(SingleResponseHandler):
         rrset(
             matcher.of(Qname).qname,
             dns.rdatatype.CNAME,
-            "target.gslb.example.",
+            f"target.{matcher.of(Qname).qname.parent()}",
             ttl=16,
         )
     ]
