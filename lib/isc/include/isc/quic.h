@@ -337,6 +337,12 @@ struct isc_quic_stream_data_info {
 struct isc_quic_conn_options {
 	/**
 	 * \brief
+	 * Use 16-bit data length prefixes when handling stream data.
+	 */
+	bool dns_wire;
+
+	/**
+	 * \brief
 	 * TLS context used by the QUIC connection.
 	 */
 	isc_tlsctx_t *tlsctx;
