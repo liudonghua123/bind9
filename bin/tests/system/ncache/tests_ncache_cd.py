@@ -90,15 +90,21 @@ def test_cd_cname_answer_meets_validated_cname_nodata(ans1, ns2):
     query then starts a non-validating fetch, whose CNAME answer ns2 must
     discard: DNSSEC proves that the name has no CNAME.
 
+    This test passes on an unpatched resolver too.  It fails if the fix
+    lets an unsigned CNAME replace a secure denial.
+
     The zone holds an A record for the name, or else ns2 would synthesize
     the answer to the A query from the cached NSEC without asking ans1.
     """
+    # Cache a NODATA for CNAME, validated as secure.
     msg = isctest.query.create(NO_CNAME, "CNAME")
     res = isctest.query.udp(msg, ns2.ip)
     isctest.check.noerror(res)
     isctest.check.adflag(res)
     isctest.check.empty_answer(res)
 
+    # The CD=1 query must reach ans1, and its CNAME answer must be
+    # discarded.
     with ans1.watch_log_from_here() as watcher:
         msg = isctest.query.create(NO_CNAME, "A", cd=True)
         res = isctest.query.udp(msg, ns2.ip)
@@ -115,14 +121,17 @@ def test_cd_cname_answer_meets_cached_cname_nodata(ns2):
     validated as insecure and cached.  A CD=1 A query then starts a
     non-validating fetch, whose CNAME answer is less trusted than that
     negative entry.  ns2 must follow the CNAME all the same: the entry
-    denies the CNAME type and says nothing about A.
+    denies the CNAME type and says nothing about A.  Before the fix, ns2
+    answered with an empty NOERROR until the negative entry expired.
     """
+    # Cache a NODATA for CNAME, validated as insecure.
     msg = isctest.query.create(ALIAS, "CNAME")
     res = isctest.query.udp(msg, ns2.ip)
     isctest.check.noerror(res)
     isctest.check.noadflag(res)
     isctest.check.empty_answer(res)
 
+    # The CD=1 answer must follow the CNAME.
     msg = isctest.query.create(ALIAS, "A", cd=True)
     res = isctest.query.udp(msg, ns2.ip)
     isctest.check.noerror(res)
