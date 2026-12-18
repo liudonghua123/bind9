@@ -4136,7 +4136,8 @@ self_signed(dns_zone_t *zone, dns_name_t *name, dns_rdataset_t *dsset,
 				(void)dns_rdata_tostruct(&dsrdata, &ds);
 
 				if (ds.key_tag != dst_key_id(key) ||
-				    ds.algorithm != dst_key_alg(key))
+				    ds.algorithm != dst_algorithm_tosecalg(
+							    dst_key_alg(key)))
 				{
 					continue;
 				}
