@@ -51,7 +51,8 @@ def test_cname_prefetch_asks_for_client_qtype(ans3, ns2):
     does not hold, with the lowest TTL that ns2 prefetches.  When an A query
     finds the cached CNAME close to its expiry, ns2 must refresh it with an
     A query.  A CNAME query would get NODATA from ans3, and a negative entry
-    would take the place of the CNAME in the cache.
+    would take the place of the CNAME in the cache.  Before the fix, the
+    prefetch was a CNAME query.
     """
     msg = isctest.query.create(ALIAS, "A")
     answer = [
@@ -59,6 +60,7 @@ def test_cname_prefetch_asks_for_client_qtype(ans3, ns2):
         dns.rrset.from_text(TARGET, 300, "IN", "A", "192.0.2.1"),
     ]
 
+    # Cache the CNAME.
     res = isctest.query.udp(msg, ns2.ip)
     isctest.check.noerror(res)
     assert res.answer == answer, res
@@ -66,6 +68,7 @@ def test_cname_prefetch_asks_for_client_qtype(ans3, ns2):
     # Wait until the TTL of the cached CNAME is within the prefetch trigger.
     time.sleep(res.answer[0].ttl - PREFETCH_TRIGGER + 1)
 
+    # Trigger the prefetch, which must ask ans3 for the A type.
     with ans3.watch_log_from_here() as watcher:
         res = isctest.query.udp(msg, ns2.ip)
         isctest.check.noerror(res)
