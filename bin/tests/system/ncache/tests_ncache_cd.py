@@ -136,6 +136,6 @@ def test_cd_cname_answer_meets_cached_cname_nodata(ns2):
     res = isctest.query.udp(msg, ns2.ip)
     isctest.check.noerror(res)
     assert res.answer == [
-        dns.rrset.from_text(ALIAS, 16, "IN", "CNAME", TARGET),
+        dns.rrset.from_text(ALIAS, 300, "IN", "CNAME", TARGET),
         dns.rrset.from_text(TARGET, 300, "IN", "A", "192.0.2.1"),
     ], res
