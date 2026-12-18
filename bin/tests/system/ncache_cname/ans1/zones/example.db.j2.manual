@@ -1,0 +1,6 @@
+{% include "_common/zones/template.db.j2.manual" %}
+
+; ans1 answers A queries for this name with a CNAME.  The A record keeps
+; ns2 from synthesizing a NODATA for A from the NSEC record.
+nocname	A	192.0.2.1
+target	A	192.0.2.1

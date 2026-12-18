@@ -1,0 +1,6 @@
+{% include "_common/zones/template.db.j2.manual" %}
+
+; ans1 answers A queries for this name with a CNAME.  The TXT record
+; makes the name exist, so that a CNAME query gets NODATA.
+www	TXT	"no CNAME here"
+target	A	192.0.2.1
