@@ -9,6 +9,10 @@
 # See the COPYRIGHT file distributed with this work for additional
 # information regarding copyright ownership.
 
+from re import compile as Re
+
+import time
+
 import dns.rrset
 import pytest
 
@@ -17,6 +21,10 @@ import isctest
 INSECURE_CNAME = "www.insecure.example."
 INSECURE_TARGET = "target.insecure.example."
 SECURE_NO_CNAME = "nocname.example."
+PREFETCH_CNAME = "alias.insecure.example."
+
+# ns2 has "prefetch 10 16".
+PREFETCH_TRIGGER = 10
 
 pytestmark = pytest.mark.extra_artifacts(
     [
@@ -92,3 +100,39 @@ def test_cd_cname_answer_meets_validated_cname_nodata(ans1, ns2):
         watcher.wait_for_line(f"Received {SECURE_NO_CNAME.rstrip('.')}/IN/A ")
     isctest.check.noerror(res)
     isctest.check.empty_answer(res)
+
+
+def test_cname_prefetch_asks_for_client_qtype(ans1, ns2):
+    """
+    The unsigned zone insecure.example holds alias.insecure.example, a
+    CNAME with the lowest TTL that ns2 prefetches.  When an A query finds
+    the cached CNAME close to its expiry, ns2 must refresh it with an A
+    query.  From a server that answers A queries with a CNAME it does not
+    hold, as for www.insecure.example, a CNAME query would get NODATA, and
+    a negative entry would take the place of the CNAME in the cache.
+    Before the fix, the prefetch was a CNAME query.
+    """
+    msg = isctest.query.create(PREFETCH_CNAME, "A")
+    answer = [
+        dns.rrset.from_text(PREFETCH_CNAME, 16, "IN", "CNAME", INSECURE_TARGET),
+        dns.rrset.from_text(INSECURE_TARGET, 300, "IN", "A", "192.0.2.1"),
+    ]
+
+    # Cache the CNAME.
+    res = isctest.query.udp(msg, ns2.ip)
+    isctest.check.noerror(res)
+    assert res.answer == answer, res
+
+    # Wait until the TTL of the cached CNAME is within the prefetch trigger.
+    time.sleep(res.answer[0].ttl - PREFETCH_TRIGGER + 1)
+
+    # Trigger the prefetch, which must ask ans1 for the A type.
+    with ans1.watch_log_from_here() as watcher:
+        res = isctest.query.udp(msg, ns2.ip)
+        isctest.check.noerror(res)
+        assert res.answer == answer, res
+        assert 0 < res.answer[0].ttl <= PREFETCH_TRIGGER, res
+        prefetch = watcher.wait_for_line(
+            Re(r"Received alias\.insecure\.example/IN/(\w+) ")
+        )
+    assert prefetch.group(1) == "A"

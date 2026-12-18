@@ -4,3 +4,5 @@
 ; makes the name exist, so that a CNAME query gets NODATA.
 www	TXT	"no CNAME here"
 target	A	192.0.2.1
+; the lowest TTL that ns2, with "prefetch 10 16", prefetches
+alias	16	CNAME	target
