@@ -328,6 +328,22 @@ n=$((n + 1))
 test "$ret" -eq 0 || echo_i "failed"
 status=$((status + ret))
 
+echo_ic "check that dnssec-signzone correctly removes unsupported ZONEMD records ($n)"
+ret=0
+(
+  cd signer/general || exit 1
+  rm -f signed.zone.$n
+  $SIGNER -O full -f signed.zone.$n -o example.com. test16.db >signer.out.$n
+  count=$(grep -c 'example\.com\. SOA RRSIG NSEC DNSKEY$' signed.zone.$n) || exit 1
+  test $count -eq 1 || exit 1
+  count=$(grep -c "RRSIG.ZONEMD" signed.zone.$n)
+  test $count -eq 0 || exit 1
+  test -f signed.zone.$n
+) || ret=1
+n=$((n + 1))
+test "$ret" -eq 0 || echo_i "failed"
+status=$((status + ret))
+
 get_default_algorithm_key_ids_from_sigs() {
   zone=$1
 

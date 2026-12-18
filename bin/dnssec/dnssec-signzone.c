@@ -88,6 +88,7 @@
 #include <dns/soa.h>
 #include <dns/time.h>
 #include <dns/update.h>
+#include <dns/zonemd.h>
 #include <dns/zoneverify.h>
 
 #include <dst/dst.h>
@@ -2265,6 +2266,46 @@ nsec3clean(dns_name_t *name, dns_dbnode_t *node, unsigned int hashalg,
 }
 
 static void
+delete_unsupported_zonemd(void) {
+	dns_dbnode_t *node = NULL;
+	dns_rdataset_t rdataset = DNS_RDATASET_INIT;
+	dns_diff_t diff;
+	dns_difftuple_t *tuple = NULL;
+	isc_result_t result;
+
+	/* Is there already a ZONEMD? */
+	result = dns_db_getoriginnode(gdb, &node);
+	check_result(result, "dns_db_getoriginnode()");
+	result = dns_db_findrdataset(gdb, node, gversion, dns_rdatatype_zonemd,
+				     0, 0, &rdataset, NULL);
+	dns_db_detachnode(&node);
+	if (result == ISC_R_NOTFOUND) {
+		return;
+	}
+	check_result(result, "dns_db_findrdataset(ZONEMD)");
+
+	dns_diff_init(isc_g_mctx, &diff);
+
+	DNS_RDATASET_FOREACH(&rdataset) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		dns_rdataset_current(&rdataset, &rdata);
+		if (dns_zonemd_supported(&rdata)) {
+			continue;
+		}
+		dns_difftuple_create(isc_g_mctx, DNS_DIFFOP_DEL,
+				     dns_db_origin(gdb), rdataset.ttl, &rdata,
+				     &tuple);
+		dns_diff_append(&diff, &tuple);
+	}
+	dns_rdataset_disassociate(&rdataset);
+
+	result = dns_diff_applysilently(&diff, gdb, gversion);
+	check_result(result, "dns_diff_applysilently");
+
+	dns_diff_clear(&diff);
+}
+
+static void
 addzonemd(uint8_t scheme, uint8_t digest_type) {
 	dns_dbnode_t *node = NULL;
 	dns_rdata_zonemd_t zonemd;
@@ -2367,6 +2408,8 @@ setup_zonemd(void) {
 			result = ISC_R_SUCCESS;
 		}
 		check_result(result, "dns_db_deleterdataset()");
+	} else {
+		delete_unsupported_zonemd();
 	}
 
 	if (add_zonemd) {
