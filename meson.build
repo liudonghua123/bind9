@@ -947,6 +947,7 @@ if dnstap_opt.allowed()
     proto_dep = dependency('libprotobuf-c', required: dnstap_opt)
     if protoc.found() and fstrm_dep.found() and proto_dep.found()
         config.set('HAVE_DNSTAP', 1)
+        config.set_quoted('FSTRM_VERSION', fstrm_dep.version())
     endif
 endif
 
@@ -1040,6 +1041,7 @@ if gssapi_opt.allowed() and krb5_config.found()
 
     if krb5_dep.found() and gssapi_dep.found()
         config.set('HAVE_GSSAPI', 1)
+        config.set_quoted('GSSAPI_VERSION', gssapi_dep.version())
     endif
 endif
 
@@ -1048,6 +1050,7 @@ cap_dep = null_dep
 cap_dep = dependency('libcap', required: host_machine.system() == 'linux')
 if cap_dep.found()
     config.set('HAVE_LIBCAP', 1)
+    config.set_quoted('LIBCAP_VERSION', cap_dep.version())
 endif
 
 ## libscf (Solaris SMF)

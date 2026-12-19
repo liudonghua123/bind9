@@ -22,7 +22,7 @@
 
 #ifdef HAVE_DNSTAP
 #include <protobuf-c/protobuf-c.h>
-#endif
+#endif /* ifdef HAVE_DNSTAP */
 
 #include <defaultconfig.h>
 
@@ -64,7 +64,7 @@
 
 #ifdef HAVE_JSON_C
 #include <json_c_version.h>
-#endif /* HAVE_JSON_C */
+#endif /* ifdef HAVE_JSON_C */
 
 #ifdef HAVE_GEOIP2
 #include <maxminddb.h>
@@ -103,11 +103,17 @@
 #endif /* ifdef HAVE_ZLIB */
 #ifdef HAVE_LIBNGHTTP2
 #include <nghttp2/nghttp2.h>
-#endif
+#endif /* ifdef HAVE_LIBNGHTTP2 */
 
 #ifdef HAVE_LIBNGTCP2
 #include <ngtcp2/ngtcp2.h>
-#endif /* HAVE_LIBNGTCP2 */
+#endif /* ifdef HAVE_LIBNGTCP2 */
+
+#include <lmdb.h>
+
+#ifdef HAVE_LIBCAP
+#include <sys/capability.h>
+#endif /* ifdef HAVE_LIBCAP */
 
 /* On DragonFly BSD the header does not provide jemalloc API */
 #if defined(HAVE_MALLOC_NP_H) && !defined(__DragonFly__)
@@ -512,10 +518,38 @@ format_supported_algorithms(void (*emit)(isc_buffer_t *b)) {
 }
 
 static void
+format_features(isc_buffer_t *b) {
+	size_t start = isc_buffer_usedlength(b);
+
+#ifdef HAVE_LIBNGHTTP2
+	isc_buffer_putstr(b, " DoH");
+#endif /* ifdef HAVE_LIBNGHTTP2 */
+#ifdef HAVE_LIBNGTCP2
+	isc_buffer_putstr(b, " DoQ");
+#endif /* ifdef HAVE_LIBNGTCP2 */
+#ifdef HAVE_DNSTAP
+	isc_buffer_putstr(b, " dnstap");
+#endif /* ifdef HAVE_DNSTAP */
+#ifdef HAVE_GEOIP2
+	isc_buffer_putstr(b, " GeoIP2");
+#endif /* ifdef HAVE_GEOIP2 */
+#ifdef HAVE_GSSAPI
+	isc_buffer_putstr(b, " GSS-API");
+#endif
+#ifdef HAVE_DTRACE
+	isc_buffer_putstr(b, " tracing");
+#endif
+#ifdef HAVE_ZLIB
+	isc_buffer_putstr(b, " zlib");
+#endif
+	if (isc_buffer_usedlength(b) == start) {
+		isc_buffer_putstr(b, " none");
+	}
+}
+
+static void
 printversion(bool verbose) {
 	char rndcconf[PATH_MAX], *dot = NULL;
-	isc_buffer_t b;
-	char buf[512];
 
 	printf("%s (%s) <id:%s>\n", PACKAGE_STRING, PACKAGE_DESCRIPTION,
 	       PACKAGE_SRCID);
@@ -526,6 +560,17 @@ printversion(bool verbose) {
 
 	printf("running on %s\n", named_os_uname());
 	printf("built by %s with %s\n", PACKAGE_BUILDER, PACKAGE_CONFIGARGS);
+
+	isc_buffer_t b;
+	char features[256];
+	isc_buffer_init(&b, features, sizeof(features));
+	isc_buffer_putstr(&b, "features:");
+	format_features(&b);
+	printf("%.*s\n", (int)isc_buffer_usedlength(&b),
+	       (char *)isc_buffer_base(&b));
+	printf("FIPS mode: %s\n",
+	       isc_crypto_fips_mode() ? "active" : "not active");
+
 #ifdef __clang__
 	printf("compiled by CLANG %s\n", __VERSION__);
 #else /* ifdef __clang__ */
@@ -554,40 +599,54 @@ printversion(bool verbose) {
 #elif defined(M_VERSION)
 	printf("compiled with system jemalloc version: %u\n", M_VERSION);
 #endif
-#if HAVE_LIBNGHTTP2
+#ifdef HAVE_LIBNGHTTP2
 	nghttp2_info *nginfo = NULL;
 	printf("compiled with libnghttp2 version: %s\n", NGHTTP2_VERSION);
 	nginfo = nghttp2_version(1);
 	printf("linked to libnghttp2 version: %s\n", nginfo->version_str);
-#endif
+#endif /* ifdef HAVE_LIBNGHTTP2 */
 #ifdef HAVE_LIBNGTCP2
 	const ngtcp2_info *ngtcpinfo = ngtcp2_version(0);
 	printf("compiled with libngtcp2 version: %s\n", NGTCP2_VERSION);
 	printf("linked to libngtcp2 version: %s\n", ngtcpinfo->version_str);
-#endif /* HAVE_LIBNGTCP2 */
+#endif /* ifdef HAVE_LIBNGTCP2 */
 #ifdef HAVE_LIBXML2
+	int xmlver = atoi(xmlParserVersion);
 	printf("compiled with libxml2 version: %s\n", LIBXML_DOTTED_VERSION);
-	printf("linked to libxml2 version: %s\n", xmlParserVersion);
+	printf("linked to libxml2 version: %d.%d.%d\n", xmlver / 10000,
+	       xmlver % 10000 / 100, xmlver % 100);
 #endif /* ifdef HAVE_LIBXML2 */
-#if defined(HAVE_JSON_C)
+#ifdef HAVE_JSON_C
 	printf("compiled with json-c version: %s\n", JSON_C_VERSION);
 	printf("linked to json-c version: %s\n", json_c_version());
-#endif /* if defined(HAVE_JSON_C) */
-#if defined(HAVE_ZLIB) && defined(ZLIB_VERSION)
+#endif /* ifdef HAVE_JSON_C */
+#ifdef HAVE_ZLIB
 	printf("compiled with zlib version: %s\n", ZLIB_VERSION);
 	printf("linked to zlib version: %s\n", zlibVersion());
-#endif /* if defined(HAVE_ZLIB) && defined(ZLIB_VERSION) */
-#if defined(HAVE_GEOIP2)
-	/* Unfortunately, no version define on link time */
+#endif /* ifdef HAVE_ZLIB */
+#ifdef HAVE_GEOIP2
 	printf("linked to maxminddb version: %s\n", MMDB_lib_version());
-#endif /* if defined(HAVE_GEOIP2) */
-#if defined(HAVE_DNSTAP)
+#endif /* ifdef HAVE_GEOIP2 */
+#ifdef HAVE_DNSTAP
+	printf("compiled with libfstrm version: %s\n", FSTRM_VERSION);
 	printf("compiled with protobuf-c version: %s\n", PROTOBUF_C_VERSION);
 	printf("linked to protobuf-c version: %s\n", protobuf_c_version());
-#endif /* if defined(HAVE_DNSTAP) */
-	printf("threads support is enabled\n");
+#endif /* ifdef HAVE_DNSTAP */
+	printf("compiled with LMDB version: %d.%d.%d\n", MDB_VERSION_MAJOR,
+	       MDB_VERSION_MINOR, MDB_VERSION_PATCH);
+	printf("linked to LMDB version: %s\n", mdb_version(NULL, NULL, NULL));
+#ifdef HAVE_LIBCAP
+#if defined(LIBCAP_MAJOR) && defined(LIBCAP_MINOR)
+	printf("compiled with libcap version: %d.%d\n", LIBCAP_MAJOR,
+	       LIBCAP_MINOR);
+#else
+	printf("compiled with libcap version: %s\n", LIBCAP_VERSION);
+#endif
+#endif /* ifdef HAVE_LIBCAP */
+#ifdef HAVE_GSSAPI
+	printf("compiled with GSS-API version: %s\n", GSSAPI_VERSION);
+#endif /* ifdef HAVE_GSSAPI */
 
-	isc_buffer_init(&b, buf, sizeof(buf));
 	format_supported_algorithms(printit);
 	printf("\n");
 
@@ -611,11 +670,11 @@ printversion(bool verbose) {
 	printf("  rndc configuration:   %s\n", rndcconf);
 	printf("  nsupdate session key: %s\n", named_g_defaultsessionkeyfile);
 	printf("  named PID file:       %s\n", named_g_defaultpidfile);
-#if defined(HAVE_GEOIP2)
+#ifdef HAVE_GEOIP2
 #define RTC(x) RUNTIME_CHECK((x) == ISC_R_SUCCESS)
 	printf("  geoip-directory:      %s\n",
 	       MAXMINDDB_PREFIX "/share/GeoIP\n");
-#endif /* HAVE_GEOIP2 */
+#endif /* ifdef HAVE_GEOIP2 */
 }
 
 static void
@@ -1097,6 +1156,18 @@ setup(void) {
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE, "built with %s", PACKAGE_CONFIGARGS);
 
+	isc_buffer_t b;
+	char features[256];
+	isc_buffer_init(&b, features, sizeof(features));
+	isc_buffer_putstr(&b, "features:");
+	format_features(&b);
+	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
+		      ISC_LOG_NOTICE, "%.*s", (int)isc_buffer_usedlength(&b),
+		      (char *)isc_buffer_base(&b));
+	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
+		      ISC_LOG_NOTICE, "FIPS mode: %s",
+		      isc_crypto_fips_mode() ? "active" : "not active");
+
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE, "running as: %s%s%s",
 		      isc_commandline_progname, saved_command_line, ellipsis);
@@ -1145,7 +1216,7 @@ setup(void) {
 		      ISC_LOG_NOTICE,
 		      "compiled with system jemalloc version: %u", M_VERSION);
 #endif
-#if HAVE_LIBNGHTTP2
+#ifdef HAVE_LIBNGHTTP2
 	nghttp2_info *nginfo = NULL;
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE, "compiled with libnghttp2 version: %s",
@@ -1154,45 +1225,80 @@ setup(void) {
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE, "linked to libnghttp2 version: %s",
 		      nginfo->version_str);
-#endif
+#endif /* ifdef HAVE_LIBNGHTTP2 */
+#ifdef HAVE_LIBNGTCP2
+	const ngtcp2_info *ngtcpinfo = ngtcp2_version(0);
+	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
+		      ISC_LOG_NOTICE, "compiled with libngtcp2 version: %s",
+		      NGTCP2_VERSION);
+	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
+		      ISC_LOG_NOTICE, "linked to libngtcp2 version: %s",
+		      ngtcpinfo->version_str);
+#endif /* ifdef HAVE_LIBNGTCP2 */
 #ifdef HAVE_LIBXML2
+	int xmlver = atoi(xmlParserVersion);
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE, "compiled with libxml2 version: %s",
 		      LIBXML_DOTTED_VERSION);
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
-		      ISC_LOG_NOTICE, "linked to libxml2 version: %s",
-		      xmlParserVersion);
+		      ISC_LOG_NOTICE, "linked to libxml2 version: %d.%d.%d",
+		      xmlver / 10000, xmlver % 10000 / 100, xmlver % 100);
 #endif /* ifdef HAVE_LIBXML2 */
-#if defined(HAVE_JSON_C)
+#ifdef HAVE_JSON_C
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE, "compiled with json-c version: %s",
 		      JSON_C_VERSION);
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE, "linked to json-c version: %s",
 		      json_c_version());
-#endif /* if defined(HAVE_JSON_C) */
-#if defined(HAVE_ZLIB) && defined(ZLIB_VERSION)
+#endif /* ifdef HAVE_JSON_C */
+#ifdef HAVE_ZLIB
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE, "compiled with zlib version: %s",
 		      ZLIB_VERSION);
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE, "linked to zlib version: %s",
 		      zlibVersion());
-#endif /* if defined(HAVE_ZLIB) && defined(ZLIB_VERSION) */
-#if defined(HAVE_GEOIP2)
-	/* Unfortunately, no version define on link time */
+#endif /* ifdef HAVE_ZLIB */
+#ifdef HAVE_GEOIP2
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE, "linked to maxminddb version: %s",
 		      MMDB_lib_version());
-#endif /* if defined(HAVE_GEOIP2) */
-#if defined(HAVE_DNSTAP)
+#endif /* ifdef HAVE_GEOIP2 */
+#ifdef HAVE_DNSTAP
+	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
+		      ISC_LOG_NOTICE, "compiled with libfstrm version: %s",
+		      FSTRM_VERSION);
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE, "compiled with protobuf-c version: %s",
 		      PROTOBUF_C_VERSION);
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE, "linked to protobuf-c version: %s",
 		      protobuf_c_version());
-#endif /* if defined(HAVE_DNSTAP) */
+#endif /* ifdef HAVE_DNSTAP */
+	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
+		      ISC_LOG_NOTICE, "compiled with LMDB version: %d.%d.%d",
+		      MDB_VERSION_MAJOR, MDB_VERSION_MINOR, MDB_VERSION_PATCH);
+	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
+		      ISC_LOG_NOTICE, "linked to LMDB version: %s",
+		      mdb_version(NULL, NULL, NULL));
+#ifdef HAVE_LIBCAP
+#if defined(LIBCAP_MAJOR) && defined(LIBCAP_MINOR)
+	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
+		      ISC_LOG_NOTICE, "compiled with libcap version: %d.%d",
+		      LIBCAP_MAJOR, LIBCAP_MINOR);
+#else
+	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
+		      ISC_LOG_NOTICE, "compiled with libcap version: %s",
+		      LIBCAP_VERSION);
+#endif
+#endif /* ifdef HAVE_LIBCAP */
+#ifdef HAVE_GSSAPI
+	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
+		      ISC_LOG_NOTICE, "compiled with GSS-API version: %s",
+		      GSSAPI_VERSION);
+#endif /* ifdef HAVE_GSSAPI */
+
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_MAIN,
 		      ISC_LOG_NOTICE,
 		      "----------------------------------------------------");
