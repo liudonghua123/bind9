@@ -2738,7 +2738,7 @@ get_tls_sni_hostname(dig_query_t *query) {
 		return hostname;
 	}
 
-	return NULL;
+	return query->servname;
 }
 
 static isc_tlsctx_t *
