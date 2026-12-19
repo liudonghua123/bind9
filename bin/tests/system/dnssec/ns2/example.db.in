@@ -216,3 +216,10 @@ ns3.keytrap2		A	10.53.0.3
 ; records.  Only the generated supported DS requires DNSKEY matching.
 keytrap3		NS	ns3.keytrap3
 ns3.keytrap3		A	10.53.0.3
+
+; A delegation whose DS records use a private algorithm (PRIVATEDNS) and
+; whose unsigned child publishes many PRIVATEDNS DNSKEYs, so that the
+; insecurity proof's DS-by-DNSKEY matching exceeds the combination quota.
+; The DS records are hand-built in sign.sh (dsset-keytrap-private.example.).
+keytrap-private		NS	ns3.keytrap-private
+ns3.keytrap-private	A	10.53.0.3

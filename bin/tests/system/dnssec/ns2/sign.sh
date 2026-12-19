@@ -135,6 +135,21 @@ while [ $i -le 16 ]; do
   i=$((i + 1))
 done
 
+# Build a DS RRset with private algorithm (PRIVATEDNS, 253) records for
+# the "keytrap-private.example." delegation.  The actual algorithm of such
+# a DS can only be learned from the matching child DNSKEY, so an
+# insecurity proof matches every one of them against the child's DNSKEY
+# RRset; with the many DNSKEYs the child publishes (built in ns3) the
+# DS-by-DNSKEY product exceeds the quota. None of the digests match any DNSKEY.
+: >"dsset-keytrap-private.example."
+i=1
+while [ $i -le 2 ]; do
+  keytag=$((64000 + i))
+  digest=$(printf '%064x' "$i")
+  echo "keytrap-private.example. IN DS $keytag 253 2 $digest" >>"dsset-keytrap-private.example."
+  i=$((i + 1))
+done
+
 # Sign the "example." zone.
 keyname1=$("$KEYGEN" -q -a "$ALTERNATIVE_ALGORITHM" -b "$ALTERNATIVE_BITS" -f KSK "$zone")
 keyname2=$("$KEYGEN" -q -a "$ALTERNATIVE_ALGORITHM" -b "$ALTERNATIVE_BITS" "$zone")

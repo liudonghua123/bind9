@@ -154,6 +154,23 @@ cat "$infile" "$keyname.key" >"$zonefile"
 
 "$SIGNER" -z -o "$zone" "$zonefile" >/dev/null
 
+# An unsigned child whose parent DS RRset (built in ns2) uses a private
+# algorithm, publishing many DNSKEYs of that algorithm (PRIVATEDNS, 253)
+# so that matching the DS records against them during an insecurity
+# proof exceeds the DS-by-DNSKEY combination quota.  The DNSKEY rdata is
+# flags 257, protocol 3, algorithm 253, the private algorithm name "alg."
+# and 27 octets of key material; none matches a parent DS.
+zone=keytrap-private.example.
+infile=template.db.in
+zonefile=keytrap-private.example.db
+
+cp "$infile" "$zonefile"
+i=1
+while [ $i -le 20 ]; do
+  echo "$zone IN DNSKEY \\# 36 010103fd03616c6700$(printf '%054x' "$i")" >>"$zonefile"
+  i=$((i + 1))
+done
+
 #
 zone=secure.example.
 infile=secure.example.db.in
