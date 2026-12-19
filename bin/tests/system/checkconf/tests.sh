@@ -685,6 +685,14 @@ if [ $ret -ne 0 ]; then echo_i "failed"; fi
 status=$((status + ret))
 
 n=$((n + 1))
+echo_i "checking named-checkconf kasp short key length warning ($n)"
+ret=0
+$CHECKCONF warn-kasp-keylen.conf >checkconf.out$n 2>&1 || ret=1
+grep "dnssec-policy: key with algorithm rsasha256 has key length 1024, shorter than the minimum of 1280 bits recommended for new keys" <checkconf.out$n >/dev/null || ret=1
+if [ $ret -ne 0 ]; then echo_i "failed"; fi
+status=$((status + ret))
+
+n=$((n + 1))
 echo_i "checking named-checkconf kasp offline-ksk with csk errors ($n)"
 ret=0
 $CHECKCONF kasp-bad-offline-ksk.conf >checkconf.out$n 2>&1 && ret=1

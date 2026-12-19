@@ -64,7 +64,7 @@
  * These are set here for backwards compatibility.  They are
  * raised to 2048 in FIPS mode.
  */
-static int min_rsa = 1024;
+static int min_rsa = DST_RSA_MINSIZE;
 static int min_dh = 128;
 
 ISC_NORETURN static void
@@ -482,6 +482,13 @@ keygen(keygen_ctx_t *ctx, const char *keyname) {
 		    (ctx->size < min_rsa || ctx->size > MAX_RSA))
 		{
 			fatal("RSA key size %d out of range", ctx->size);
+		}
+		if (ctx->size != 0 && ctx->size < DST_RSA_RECOMMENDED_MIN) {
+			fprintf(stderr,
+				"WARNING: RSA key size %d is shorter than the "
+				"minimum of %d bits recommended for new "
+				"keys\n",
+				ctx->size, DST_RSA_RECOMMENDED_MIN);
 		}
 		break;
 	case DST_ALG_ECDSA256:
@@ -1017,7 +1024,7 @@ main(int argc, char **argv) {
 	 * The minimum sizes are both raised to 2048.
 	 */
 	if (isc_crypto_fips_mode()) {
-		min_rsa = min_dh = 2048;
+		min_rsa = min_dh = DST_RSA_MINSIZE_FIPS;
 	}
 
 	setup_logging();

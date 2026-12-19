@@ -82,7 +82,7 @@ typedef struct ksr_ctx ksr_ctx_t;
  * These are set here for backwards compatibility.
  * They are raised to 2048 in FIPS mode.
  */
-static int min_rsa = 1024;
+static int min_rsa = DST_RSA_MINSIZE;
 static int min_dh = 128;
 
 #define KSR_LINESIZE   1500 /* should be long enough for any DNSKEY record */
@@ -339,6 +339,13 @@ create_key(ksr_ctx_t *ksr, dns_kasp_t *kasp, dns_kasp_key_t *kaspkey,
 		    (ksr->size < min_rsa || ksr->size > MAX_RSA))
 		{
 			fatal("RSA key size %d out of range", ksr->size);
+		}
+		if (ksr->size != 0 && ksr->size < DST_RSA_RECOMMENDED_MIN) {
+			fprintf(stderr,
+				"WARNING: RSA key size %d is shorter than the "
+				"minimum of %d bits recommended for new "
+				"keys\n",
+				ksr->size, DST_RSA_RECOMMENDED_MIN);
 		}
 		break;
 	case DST_ALG_ECDSA256:
@@ -1380,7 +1387,7 @@ main(int argc, char *argv[]) {
 	 * The minimum sizes are both raised to 2048.
 	 */
 	if (isc_crypto_fips_mode()) {
-		min_rsa = min_dh = 2048;
+		min_rsa = min_dh = DST_RSA_MINSIZE_FIPS;
 	}
 
 	setup_logging();

@@ -6465,6 +6465,9 @@ keys
     number.  An optional second parameter specifies the key's size in
     bits.  If it is omitted, as shown in the example for the second and
     third keys, an appropriate default size for the algorithm is used.
+    RSA keys must be between 1024 and 4096 bits; RSA keys shorter than
+    1280 bits are still accepted so that existing keys keep working, but
+    a warning is logged and new keys should be at least 1280 bits.
     Each KSK/ZSK pair must have the same algorithm. A CSK combines the
     functionality of a ZSK and a KSK.
 

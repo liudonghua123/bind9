@@ -434,11 +434,11 @@ dns_kasp_key_size(dns_kasp_key_t *key) {
 	case DST_ALG_RSASHA512PRIVATEOID:
 		if (key->length > -1) {
 			size = (unsigned int)key->length;
-			if (size < 1024) {
-				size = 1024;
+			if (size < DST_RSA_MINSIZE) {
+				size = DST_RSA_MINSIZE;
 			}
-			if (size > 4096) {
-				size = 4096;
+			if (size > DST_RSA_MAXSIZE) {
+				size = DST_RSA_MAXSIZE;
 			}
 		} else {
 			size = 2048;

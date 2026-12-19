@@ -68,13 +68,12 @@ Options
 
    This option specifies the number of bits in the key. The choice of key size
    depends on the algorithm used: RSA keys must be between 1024 and 4096
-   bits; Diffie-Hellman keys must be between 128 and 4096 bits. Elliptic
+   bits, and a warning is printed for RSA keys shorter than 1280 bits;
+   Diffie-Hellman keys must be between 128 and 4096 bits. Elliptic
    curve algorithms do not need this parameter.
 
    If the key size is not specified, some algorithms have pre-defined
-   defaults. For example, RSA keys for use as DNSSEC zone-signing keys
-   have a default size of 1024 bits; RSA keys for use as key-signing
-   keys (KSKs, generated with :option:`-f KSK <-f>`) default to 2048 bits.
+   defaults. For example, RSA keys default to 2048 bits.
 
 .. option:: -c class
 

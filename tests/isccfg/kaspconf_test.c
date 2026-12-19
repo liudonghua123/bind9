@@ -122,6 +122,9 @@ ISC_RUN_TEST_IMPL(kaspkey_rsa_length) {
 		{ CSK_POLICY("rsasha1 1024"), ISC_R_SUCCESS },
 		{ CSK_POLICY("nsec3rsasha1 1023"), ISC_R_RANGE },
 		{ CSK_POLICY("nsec3rsasha1 1024"), ISC_R_SUCCESS },
+		/* Lengths below the recommended 1280 are still accepted. */
+		{ CSK_POLICY("rsasha256 1279"), ISC_R_SUCCESS },
+		{ CSK_POLICY("rsasha256 1280"), ISC_R_SUCCESS },
 		/* The maximum is 4096 for all of them. */
 		{ CSK_POLICY("rsasha256 4096"), ISC_R_SUCCESS },
 		{ CSK_POLICY("rsasha256 4097"), ISC_R_RANGE },
