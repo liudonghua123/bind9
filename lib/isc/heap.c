@@ -129,6 +129,10 @@ resize(isc_heap_t *heap) {
 	REQUIRE(VALID_HEAP(heap));
 
 	new_size = ISC_CHECKED_ADD(heap->size, heap->size_increment);
+	/* Minimum size of a heap is 2.  The 0th element is not used. */
+	if (new_size == 1) {
+		new_size++;
+	}
 	new_bytes = ISC_CHECKED_MUL(new_size, sizeof(void *));
 	old_bytes = ISC_CHECKED_MUL(heap->size, sizeof(void *));
 
