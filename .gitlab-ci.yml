@@ -348,14 +348,6 @@ stages:
   rules:
     - *default_triggering_rules_list
 
-.code-triggering-rules: &code_triggering_rules
-  rules:
-    - *rule_mr_code
-    - *rule_mr_manual
-    - *rule_tag
-    - *rule_source_other_than_mr
-    - *rule_branch_after_autorebase
-
 .shell-triggering-rules: &shell_triggering_rules
   rules:
     - *rule_mr_shell
@@ -399,7 +391,7 @@ stages:
       build
 
 .git-clone-bind9-qa: &git_clone_bind9-qa
-  - git clone --depth 1 https://gitlab.isc.org/isc-projects/bind9-qa.git "$CI_PROJECT_DIR"/bind9-qa
+  - git clone --depth 1 --branch mnowak/respdiff-tcp-transport https://gitlab.isc.org/isc-projects/bind9-qa.git "$CI_PROJECT_DIR"/bind9-qa
 
 # change directory to the workspace before including this
 .find_python: &find_python
@@ -644,7 +636,20 @@ stages:
     - find build/man/ -maxdepth 2 -name "*.[0-9]" -exec mandoc -T lint "{}" \; | ( ! grep -v -e "skipping paragraph macro. sp after" -e "unknown font, skipping request. ft C" -e "input text line longer than 80 bytes" )
 
 .respdiff: &respdiff_job
-  <<: *code_triggering_rules
+  # Every respdiff job runs once per query transport (RESPDIFF_TRANSPORT), so
+  # that TCP connection handling gets compared and, under ThreadSanitizer,
+  # raced, too.  The TCP variants are skipped in merge request pipelines.
+  rules:
+    - if: '$RESPDIFF_TRANSPORT != "udp" && $CI_MERGE_REQUEST_DIFF_BASE_SHA != null'
+      when: never
+    - *rule_mr_code
+    - *rule_mr_manual
+    - *rule_tag
+    - *rule_source_other_than_mr
+    - *rule_branch_after_autorebase
+  parallel:
+    matrix:
+      - RESPDIFF_TRANSPORT: [udp, tcp]
   stage: system
   before_script:
     - *configure
@@ -2591,7 +2596,7 @@ respdiff:
   <<: *respdiff_job
   <<: *base_image
   variables:
-    EXTRA_SETUP_FILES: "--native-file ci/respdiff.ini"
+    EXTRA_SETUP_FILES: "--native-file ci/respdiff.ini --native-file ci/clang-trixie.ini"
     MAX_DISAGREEMENTS_PERCENTAGE: "0.3"
   script:
     - bash respdiff.sh -m /usr/lib/x86_64-linux-gnu/libjemalloc.so.2 -s named -q "${PWD}/100k_mixed.txt" -c 3 -w "${PWD}/rspworkdir" -r "${PWD}/respdiff" "${CI_PROJECT_DIR}" "/usr/local/respdiff-reference-bind/sbin/named"
@@ -2601,7 +2606,7 @@ respdiff:asan:
   <<: *respdiff_job
   <<: *base_image
   variables:
-    EXTRA_SETUP_FILES: "--native-file ci/respdiff-asan.ini"
+    EXTRA_SETUP_FILES: "--native-file ci/respdiff-asan.ini --native-file ci/clang-trixie.ini --native-file ci/clang-sanitizer.ini"
     MAX_DISAGREEMENTS_PERCENTAGE: "0.3"
   script:
     - bash respdiff.sh -s named -q "${PWD}/100k_mixed.txt" -c 3 -w "${PWD}/rspworkdir" -r "${PWD}/respdiff" "${CI_PROJECT_DIR}" "/usr/local/respdiff-reference-bind/sbin/named"
@@ -2622,7 +2627,7 @@ respdiff-third-party:
   <<: *respdiff_job
   <<: *base_image
   variables:
-    EXTRA_SETUP_FILES: "--native-file ci/respdiff-third-party.ini"
+    EXTRA_SETUP_FILES: "--native-file ci/respdiff-third-party.ini --native-file ci/clang-trixie.ini"
     MAX_DISAGREEMENTS_PERCENTAGE: "0.5"
   script:
     - bash respdiff.sh -s third_party -q "${PWD}/100k_mixed.txt" -c 1 -w "${PWD}/rspworkdir" -r "${PWD}/respdiff" "${CI_PROJECT_DIR}"
@@ -2658,7 +2663,7 @@ respdiff-third-party:
 respdiff:recent-named:
   <<: *respdiff_recent_named
   variables:
-    EXTRA_SETUP_FILES: "--native-file ci/respdiff.ini"
+    EXTRA_SETUP_FILES: "--native-file ci/respdiff.ini --native-file ci/clang-trixie.ini"
     MAX_DISAGREEMENTS_PERCENTAGE: "0.15"
 
 # Performance tests
