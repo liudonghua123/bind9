@@ -10,6 +10,7 @@ $ORIGIN @fqdn@
 				)
 
 				NS	ns2
+				NS	ns3
 
 ns2				A	10.53.0.2
 ns3				A	10.53.0.3
@@ -27,3 +28,6 @@ scanner				A	10.53.0.2
 @zone.name@.		NS	@ns_name@.
 @ns_name@.		A	@zone.ns.ip@
 {% endfor %}
+
+; Some data in between delegation and apex
+f.g.@fqdn@			A	10.53.0.99

@@ -1,0 +1,8 @@
+{% if pc_tlds is defined %}
+{% for zone in pc_tlds %}
+zone "@zone@" {
+	type primary;
+	file "@zone@.db.signed";
+};
+{% endfor %}
+{% endif %}

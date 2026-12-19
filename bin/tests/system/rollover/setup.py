@@ -1705,11 +1705,11 @@ def configure_straight2none(tld: str) -> list[Zone]:
     return zones
 
 
-def configure_ksk_doubleksk(tld: str) -> list[Zone]:
+def configure_ksk_doubleksk(tld: str, child_name="ksk-doubleksk") -> list[Zone]:
     # The zones at ksk-doubleksk.$tld represent the various steps of a KSK
     # Double-KSK rollover.
     zones = []
-    zone = f"ksk-doubleksk.{tld}"
+    zone = f"{child_name}.{tld}"
     cds = "cds:sha-256"
     keygen = EnvCmd("KEYGEN", "-a ECDSAP256SHA256 -L 7200")
 
