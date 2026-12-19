@@ -142,7 +142,7 @@ tcp_connect_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req) {
 	}
 	isc__nm_incstats(sock, STATID_OPEN);
 
-	if (req->local.length != 0) {
+	if (req->local.type.sa.sa_family != 0) {
 		r = uv_tcp_bind(&sock->uv_handle.tcp, &req->local.type.sa, 0);
 		if (r != 0) {
 			isc__nm_incstats(sock, STATID_BINDFAIL);

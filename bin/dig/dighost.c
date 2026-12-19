@@ -947,7 +947,7 @@ parse_netprefix(isc_sockaddr_t **sap, const char *value) {
 	}
 
 	sa = isc_mem_get(isc_g_mctx, sizeof(*sa));
-	*sa = (isc_sockaddr_t){ .length = 0 };
+	*sa = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 
 	if (strcmp(buf, "0") == 0) {
 		sa->type.sa.sa_family = AF_UNSPEC;
@@ -1000,7 +1000,6 @@ parse_netprefix(isc_sockaddr_t **sap, const char *value) {
 	}
 
 done:
-	sa->length = prefix_length;
 	*sap = sa;
 
 	return ISC_R_SUCCESS;
@@ -2434,7 +2433,17 @@ setup_lookup(dig_lookup_t *lookup) {
 			size_t addrl;
 
 			sa = &lookup->ecs_addr->type.sa;
-			plen = lookup->ecs_addr->length;
+
+			switch (sa->sa_family) {
+			case AF_INET:
+				plen = sizeof(lookup->ecs_addr->type.sin);
+				break;
+			case AF_INET6:
+				plen = sizeof(lookup->ecs_addr->type.sin6);
+				break;
+			default:
+				UNREACHABLE();
+			}
 
 			/* Round up prefix len to a multiple of 8 */
 			addrl = (plen + 7) / 8;

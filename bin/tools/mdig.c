@@ -626,7 +626,17 @@ sendquery(struct query *query) {
 			isc_buffer_t b;
 
 			sa = &query->ecs_addr->type.sa;
-			plen = query->ecs_addr->length;
+
+			switch (query->ecs_addr->type.sa.sa_family) {
+			case AF_INET:
+				plen = sizeof(query->ecs_addr->type.sin);
+				break;
+			case AF_INET6:
+				plen = sizeof(query->ecs_addr->type.sin6);
+				break;
+			default:
+				UNREACHABLE();
+			}
 
 			/* Round up prefix len to a multiple of 8 */
 			addrl = (plen + 7) / 8;
@@ -1003,7 +1013,6 @@ parse_netprefix(isc_sockaddr_t **sap, const char *value) {
 		fatal("invalid address '%s'", value);
 	}
 
-	sa->length = netmask;
 	*sap = sa;
 
 	return ISC_R_SUCCESS;

@@ -28,6 +28,7 @@
 #include <isc/lib.h>
 #include <isc/managers.h>
 #include <isc/refcount.h>
+#include <isc/sockaddr.h>
 #include <isc/time.h>
 #include <isc/timer.h>
 #include <isc/tls.h>
@@ -163,30 +164,30 @@ setup_test(void **state) {
 
 	setup_netmgr(state);
 
-	udp_connect_addr = (isc_sockaddr_t){ .length = 0 };
+	udp_connect_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	isc_sockaddr_fromin6(&udp_connect_addr, &in6addr_loopback, 0);
 
-	tcp_connect_addr = (isc_sockaddr_t){ .length = 0 };
+	tcp_connect_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	isc_sockaddr_fromin6(&tcp_connect_addr, &in6addr_loopback, 0);
 
-	tls_connect_addr = (isc_sockaddr_t){ .length = 0 };
+	tls_connect_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	isc_sockaddr_fromin6(&tls_connect_addr, &in6addr_loopback, 0);
 
-	udp_server_addr = (isc_sockaddr_t){ .length = 0 };
+	udp_server_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	socket = setup_ephemeral_port(&udp_server_addr, SOCK_DGRAM);
 	if (socket < 0) {
 		return -1;
 	}
 	close(socket);
 
-	tcp_server_addr = (isc_sockaddr_t){ .length = 0 };
+	tcp_server_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	socket = setup_ephemeral_port(&tcp_server_addr, SOCK_STREAM);
 	if (socket < 0) {
 		return -1;
 	}
 	close(socket);
 
-	tls_server_addr = (isc_sockaddr_t){ .length = 0 };
+	tls_server_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	socket = setup_ephemeral_port(&tls_server_addr, SOCK_STREAM);
 	if (socket < 0) {
 		return -1;
@@ -587,7 +588,7 @@ ISC_LOOP_TEST_IMPL(dispatch_timeout_tcp_connect) {
 	*test = (test_dispatch_t){ 0 };
 
 	/* Client */
-	tcp_connect_addr = (isc_sockaddr_t){ .length = 0 };
+	tcp_connect_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	isc_sockaddr_fromin6(&tcp_connect_addr, &in6addr_blackhole, 0);
 
 	testdata.region.base = testdata.message;

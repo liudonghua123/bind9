@@ -123,10 +123,11 @@ isc_sockaddr_t proxy_dst;
 int
 setup_netmgr_test(void **state) {
 	struct in_addr in;
-	tcp_connect_addr = (isc_sockaddr_t){ .length = 0 };
+
+	tcp_connect_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	isc_sockaddr_fromin6(&tcp_connect_addr, &in6addr_loopback, 0);
 
-	tcp_listen_addr = (isc_sockaddr_t){ .length = 0 };
+	tcp_listen_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	isc_sockaddr_fromin6(&tcp_listen_addr, &in6addr_loopback, stream_port);
 
 	RUNTIME_CHECK(inet_pton(AF_INET, "1.2.3.4", &in) == 1);
@@ -552,9 +553,8 @@ stream_accept_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg) {
 void
 stream_recv_send_connect(void *arg) {
 	connect_func connect = (connect_func)arg;
-	isc_sockaddr_t connect_addr;
 
-	connect_addr = (isc_sockaddr_t){ .length = 0 };
+	isc_sockaddr_t connect_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	isc_sockaddr_fromin6(&connect_addr, &in6addr_loopback, 0);
 
 	isc_refcount_increment0(&active_cconnects);
@@ -1276,10 +1276,10 @@ setup_udp_test(void **state) {
 	setup_loopmgr(state);
 	setup_netmgr(state);
 
-	udp_connect_addr = (isc_sockaddr_t){ .length = 0 };
+	udp_connect_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	isc_sockaddr_fromin6(&udp_connect_addr, &in6addr_loopback, 0);
 
-	udp_listen_addr = (isc_sockaddr_t){ .length = 0 };
+	udp_listen_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	isc_sockaddr_fromin6(&udp_listen_addr, &in6addr_loopback,
 			     udp_use_PROXY ? PROXYUDP_TEST_PORT
 					   : UDP_TEST_PORT);
@@ -1412,9 +1412,8 @@ udp__connect_cb(isc_nmhandle_t *handle, isc_result_t eresult, void *cbarg);
 
 static void
 udp_enqueue_connect(void *arg ISC_ATTR_UNUSED) {
-	isc_sockaddr_t connect_addr;
+	isc_sockaddr_t connect_addr = ISC_SOCKADDR_INIT;
 
-	connect_addr = (isc_sockaddr_t){ .length = 0 };
 	isc_sockaddr_fromin6(&connect_addr, &in6addr_loopback, 0);
 
 	isc_refcount_increment0(&active_cconnects);

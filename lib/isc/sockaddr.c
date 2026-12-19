@@ -44,10 +44,6 @@ isc_sockaddr_compare(const isc_sockaddr_t *a, const isc_sockaddr_t *b,
 		     unsigned int flags) {
 	REQUIRE(a != NULL && b != NULL);
 
-	if (a->length != b->length) {
-		return false;
-	}
-
 	/*
 	 * We don't just memcmp because the sin_zero field isn't always
 	 * zero.
@@ -96,9 +92,7 @@ isc_sockaddr_compare(const isc_sockaddr_t *a, const isc_sockaddr_t *b,
 		}
 		break;
 	default:
-		if (memcmp(&a->type, &b->type, a->length) != 0) {
-			return false;
-		}
+		UNREACHABLE();
 	}
 	return true;
 }
@@ -241,7 +235,6 @@ isc_sockaddr_any(isc_sockaddr_t *sockaddr) {
 	sockaddr->type.sin.sin_family = AF_INET;
 	sockaddr->type.sin.sin_addr.s_addr = INADDR_ANY;
 	sockaddr->type.sin.sin_port = 0;
-	sockaddr->length = sizeof(sockaddr->type.sin);
 	ISC_LINK_INIT(sockaddr, link);
 }
 
@@ -251,7 +244,6 @@ isc_sockaddr_any6(isc_sockaddr_t *sockaddr) {
 	sockaddr->type.sin6.sin6_family = AF_INET6;
 	sockaddr->type.sin6.sin6_addr = in6addr_any;
 	sockaddr->type.sin6.sin6_port = 0;
-	sockaddr->length = sizeof(sockaddr->type.sin6);
 	ISC_LINK_INIT(sockaddr, link);
 }
 
@@ -263,7 +255,6 @@ isc_sockaddr_fromin(isc_sockaddr_t *sockaddr, const struct in_addr *ina,
 	/* Use memmove to avoid possible misaligned access. */
 	memmove(&sockaddr->type.sin.sin_addr, ina, sizeof(*ina));
 	sockaddr->type.sin.sin_port = htons(port);
-	sockaddr->length = sizeof(sockaddr->type.sin);
 	ISC_LINK_INIT(sockaddr, link);
 }
 
@@ -289,7 +280,6 @@ isc_sockaddr_fromin6(isc_sockaddr_t *sockaddr, const struct in6_addr *ina6,
 	/* Use memmove to avoid possible misaligned access. */
 	memmove(&sockaddr->type.sin6.sin6_addr, ina6, sizeof(*ina6));
 	sockaddr->type.sin6.sin6_port = htons(port);
-	sockaddr->length = sizeof(sockaddr->type.sin6);
 	ISC_LINK_INIT(sockaddr, link);
 }
 
@@ -302,7 +292,6 @@ isc_sockaddr_v6fromin(isc_sockaddr_t *sockaddr, const struct in_addr *ina,
 	sockaddr->type.sin6.sin6_addr.s6_addr[11] = 0xff;
 	memmove(&sockaddr->type.sin6.sin6_addr.s6_addr[12], ina, 4);
 	sockaddr->type.sin6.sin6_port = htons(port);
-	sockaddr->length = sizeof(sockaddr->type.sin6);
 	ISC_LINK_INIT(sockaddr, link);
 }
 
@@ -337,12 +326,10 @@ isc_sockaddr_fromnetaddr(isc_sockaddr_t *sockaddr, const isc_netaddr_t *na,
 	sockaddr->type.sin.sin_family = na->family;
 	switch (na->family) {
 	case AF_INET:
-		sockaddr->length = sizeof(sockaddr->type.sin);
 		sockaddr->type.sin.sin_addr = na->type.in;
 		sockaddr->type.sin.sin_port = htons(port);
 		break;
 	case AF_INET6:
-		sockaddr->length = sizeof(sockaddr->type.sin6);
 		memmove(&sockaddr->type.sin6.sin6_addr, &na->type.in6, 16);
 		sockaddr->type.sin6.sin6_scope_id = isc_netaddr_getzone(na);
 		sockaddr->type.sin6.sin6_port = htons(port);
@@ -459,8 +446,7 @@ isc_sockaddr_fromsockaddr(isc_sockaddr_t *isa, const struct sockaddr *sa) {
 		return ISC_R_NOTIMPLEMENTED;
 	}
 
-	*isa = (isc_sockaddr_t){ .length = length,
-				 .link = ISC_LINK_INITIALIZER };
+	*isa = (isc_sockaddr_t){ .link = ISC_LINK_INITIALIZER };
 	memmove(isa, sa, length);
 
 	return ISC_R_SUCCESS;

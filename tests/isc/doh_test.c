@@ -283,7 +283,7 @@ setup_test(void **state) {
 	char *env_workers = getenv("ISC_TASK_WORKERS");
 	uv_os_sock_t tcp_listen_sock = -1;
 
-	tcp_listen_addr = (isc_sockaddr_t){ .length = 0 };
+	tcp_listen_addr = (isc_sockaddr_t)ISC_SOCKADDR_INIT;
 	tcp_listen_sock = setup_ephemeral_port(&tcp_listen_addr, SOCK_STREAM);
 	if (tcp_listen_sock < 0) {
 		return -1;

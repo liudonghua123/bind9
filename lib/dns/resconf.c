@@ -241,7 +241,6 @@ add_server(isc_mem_t *mctx, const char *address_str,
 				 res->ai_family);
 		CLEANUP(ISC_R_UNEXPECTED);
 	}
-	address->length = (unsigned int)res->ai_addrlen;
 
 	ISC_LINK_INIT(address, link);
 	ISC_LIST_APPEND(*nameservers, address, link);
