@@ -1,0 +1,24 @@
+/*
+ * A resolver that recurses only for 10.53.0.4, applying the same
+ * response policy as ns1 to a zone of its own.
+ */
+
+options {
+	{% include_indented "_common/options.conf.j2" %}
+	recursion yes;
+	allow-recursion { 10.53.0.4; };
+	dnssec-validation no;
+	response-policy {
+		zone "rpz" recursive-only no;
+	};
+};
+
+{% include "_common/controls.conf.j2" %}
+{% include "_common/root.hint.conf" %}
+
+zone "rpz" {
+	type primary;
+	file "../ns1/rpz.db";
+};
+
+{% include "_common/zones.conf.j2" %}

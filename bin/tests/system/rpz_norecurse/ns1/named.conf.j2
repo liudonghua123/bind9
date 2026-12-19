@@ -1,0 +1,23 @@
+/*
+ * An authoritative-only server that applies a response policy with NS
+ * triggers to every query, non-recursive ones included.
+ */
+
+options {
+	{% include_indented "_common/options.conf.j2" %}
+	recursion no;
+	dnssec-validation no;
+	response-policy {
+		zone "rpz" recursive-only no;
+	};
+};
+
+{% include "_common/controls.conf.j2" %}
+{% include "_common/root.hint.conf" %}
+
+zone "rpz" {
+	type primary;
+	file "rpz.db";
+};
+
+{% include "_common/zones.conf.j2" %}
