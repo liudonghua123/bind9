@@ -14,6 +14,7 @@ from re import compile as Re
 import os
 import time
 
+from dns import rdatatype
 from dns import update
 
 import pytest
@@ -244,19 +245,29 @@ def test_zonemd_update_inline(zone, ns1):
     and both with and without zonemd in the dnssec-policy.
     """
 
+    # return the list of records in the ZONEMD rrset
     def zonemd(zone):
         msg = isctest.query.create(zone, "ZONEMD")
         res = isctest.query.udp(msg, ns1.ip)
         if len(res.answer) != 0:
-            return res.answer[0][0]
+            return [r[0] for r in res.answer if r.rdtype == rdatatype.ZONEMD]
         assert False, "no ZONEMD found"
 
+    # check that old and new contain a matching set of ZONEMD records
+    # (i.e., same scheme and algorithm), but that each pair has different
+    # serial and digest values.
     def different(old, new):
-        return (
-            old.scheme == new.scheme
-            and old.hash_algorithm == new.hash_algorithm
-            and old.serial != new.serial
-            and old.digest != new.digest
+        def key(r):
+            return (r.scheme, r.hash_algorithm)
+
+        oldset = {key(r): r for r in old}
+        newset = {key(r): r for r in new}
+        if set(oldset) != set(newset):
+            return False
+        return all(
+            oldset[k].serial != newset[k].serial
+            and oldset[k].digest != newset[k].digest
+            for k in oldset
         )
 
     with ns1.watch_log_from_start() as watcher:
