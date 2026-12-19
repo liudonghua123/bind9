@@ -3083,11 +3083,12 @@ start_gssrequest(dns_name_t *primary) {
 	uint32_t val = 0;
 	dns_message_t *rmsg = NULL;
 	dns_request_t *request = NULL;
-	dns_name_t *servname;
 	dns_fixedname_t fname;
+	dns_name_t *servname = dns_fixedname_initname(&fname);
 	char namestr[DNS_NAME_FORMATSIZE];
 	char mykeystr[DNS_NAME_FORMATSIZE];
 	char *err_message = NULL;
+	int n;
 
 	debug("start_gssrequest");
 	usevc = true;
@@ -3106,42 +3107,49 @@ start_gssrequest(dns_name_t *primary) {
 	memmove(kserver, &primary_servers[primary_inuse],
 		sizeof(isc_sockaddr_t));
 
-	servname = dns_fixedname_initname(&fname);
-
 	if (realm == NULL) {
 		get_ticket_realm(isc_g_mctx);
 	}
 
-	result = snprintf(servicename, sizeof(servicename), "DNS/%s%s", namestr,
-			  realm ? realm : "");
-	RUNTIME_CHECK(result < sizeof(servicename));
+	n = snprintf(servicename, sizeof(servicename), "DNS/%s%s", namestr,
+		     realm != NULL ? realm : "");
+	if (n < 0 || (unsigned int)n >= sizeof(servicename)) {
+		error("start_gssrequest: unable to construct GSS-API service "
+		      "name");
+		goto failure;
+	}
 	isc_buffer_init(&buf, servicename, strlen(servicename));
 	isc_buffer_add(&buf, strlen(servicename));
 	result = dns_name_fromtext(servname, &buf, dns_rootname, 0);
 	if (result != ISC_R_SUCCESS) {
-		fatal("dns_name_fromtext(servname) failed: %s",
+		error("start_gssrequest: unable to construct GSS-API service "
+		      "name: %s",
 		      isc_result_totext(result));
+		goto failure;
 	}
 
 	keyname = dns_fixedname_initname(&fkname);
 
 	if (user_tkey_name != NULL) {
-		result = snprintf(mykeystr, sizeof(mykeystr), "%s",
-				  user_tkey_name);
+		n = snprintf(mykeystr, sizeof(mykeystr), "%s", user_tkey_name);
 	} else {
 		isc_nonce_buf(&val, sizeof(val));
-		result = snprintf(mykeystr, sizeof(mykeystr), "%u.sig-%s", val,
-				  namestr);
+		n = snprintf(mykeystr, sizeof(mykeystr), "%u.sig-%s", val,
+			     namestr);
 	}
-	RUNTIME_CHECK(result <= sizeof(mykeystr));
+	if (n < 0 || (unsigned int)n >= sizeof(mykeystr)) {
+		error("start_gssrequest: unable to construct TKEY name");
+		goto failure;
+	}
 
 	isc_buffer_init(&buf, mykeystr, strlen(mykeystr));
 	isc_buffer_add(&buf, strlen(mykeystr));
 
 	result = dns_name_fromtext(keyname, &buf, dns_rootname, 0);
 	if (result != ISC_R_SUCCESS) {
-		fatal("dns_name_fromtext(keyname) failed: %s",
+		error("start_gssrequest: unable to construct TKEY name: %s",
 		      isc_result_totext(result));
+		goto failure;
 	}
 
 	/* Windows doesn't recognize name compression in the key name. */
