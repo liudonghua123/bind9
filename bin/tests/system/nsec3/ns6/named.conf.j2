@@ -9,6 +9,11 @@ options {
 
 {% include "_common/controls.conf.j2" %}
 
+zone "." {
+	type primary;
+	file "evil-root.db";
+};
+
 zone "evil.test" {
 	type primary;
 	file "evil.test.db.signed";
