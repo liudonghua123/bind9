@@ -2007,12 +2007,12 @@ system:clang:freebsd14:amd64:
   <<: *freebsd_autoscaler_14_amd64_tags
 
 unit:clang:freebsd14:amd64:
+  parallel: 100
   variables:
     GIT_CLONE_PATH: "${GIT_CLONE_PATH_INSTANCE_EXECUTOR}"
   needs:
     - job: clang:freebsd14:amd64
       artifacts: true
-  retry: 1  # GL #4924
   <<: *unit_test_job
   <<: *freebsd_autoscaler_14_amd64_tags
 
