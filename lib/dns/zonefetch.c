@@ -27,24 +27,20 @@
 void
 dns_zonefetch_run(void *arg) {
 	dns_zonefetch_t *fetch = (dns_zonefetch_t *)arg;
-	dns_zone_t *zone;
-	dns_view_t *view;
-	isc_loop_t *loop;
+	dns_zone_t *zone = fetch->zone;
+	dns_view_t *view = dns_zone_getview(zone);
+	isc_loop_t *loop = dns_zone_getloop(zone);
 	isc_result_t result;
 	dns_resolver_t *resolver = NULL;
 	dns_fetchresponse_t *resp = NULL;
 	isc_mem_t *mctx = NULL;
 
-	zone = fetch->zone;
-	view = dns_zone_getview(zone);
-	loop = dns_zone_getloop(zone);
-
-	INSIST(view != NULL);
-	INSIST(loop != NULL);
-
 	if (dns__zone_exiting(zone)) {
 		CLEANUP(ISC_R_SHUTTINGDOWN);
 	}
+
+	INSIST(view != NULL);
+	INSIST(loop != NULL);
 
 	CHECK(fetch->fetchmethods.start_fetch(fetch));
 	if (isc_log_wouldlog(ISC_LOG_DEBUG(3))) {
