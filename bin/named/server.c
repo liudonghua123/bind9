@@ -50,6 +50,7 @@
 #include <isc/nonce.h>
 #include <isc/parseint.h>
 #include <isc/portset.h>
+#include <isc/queue.h>
 #include <isc/refcount.h>
 #include <isc/result.h>
 #include <isc/signal.h>
@@ -311,15 +312,23 @@ ISC_REFCOUNT_STATIC_DECL(zoneload);
 
 typedef struct {
 	named_server_t *server;
+	isc_queue_t pending;
 } catz_cb_data_t;
+
+typedef enum {
+	CATZ_ADDZONE,
+	CATZ_MODZONE,
+	CATZ_DELZONE,
+} catz_type_t;
 
 typedef struct catz_chgzone {
 	isc_mem_t *mctx;
 	dns_catz_entry_t *entry;
 	dns_catz_zone_t *origin;
+	dns_zone_t *zone;
 	dns_view_t *view;
-	catz_cb_data_t *cbd;
-	bool mod;
+	catz_type_t type;
+	isc_queue_node_t node;
 } catz_chgzone_t;
 
 typedef struct catz_reconfig_data {
@@ -327,12 +336,6 @@ typedef struct catz_reconfig_data {
 	const cfg_obj_t *config;
 	catz_cb_data_t *cbd;
 } catz_reconfig_data_t;
-
-typedef enum {
-	CATZ_ADDZONE,
-	CATZ_MODZONE,
-	CATZ_DELZONE,
-} catz_type_t;
 
 typedef enum {
 	MEMPROF_UNSUPPORTED = 0x00,
@@ -2191,8 +2194,18 @@ configure_rpz(dns_view_t *view, dns_view_t *pview, const cfg_obj_t *rpz_obj,
 }
 
 static void
-catz_addmodzone_cb(void *arg) {
-	catz_chgzone_t *cz = (catz_chgzone_t *)arg;
+catz_chgzone_destroy(catz_chgzone_t *cz) {
+	if (cz->zone != NULL) {
+		dns_zone_detach(&cz->zone);
+	}
+	dns_catz_entry_detach(cz->origin, &cz->entry);
+	dns_catz_zone_detach(&cz->origin);
+	dns_view_weakdetach(&cz->view);
+	isc_mem_putanddetach(&cz->mctx, cz, sizeof(*cz));
+}
+
+static dns_zone_t *
+catz_addmodzone_configure(named_server_t *server, catz_chgzone_t *cz) {
 	isc_result_t result;
 	dns_fwdpolicy_t fwdpolicy = dns_fwdpolicy_none;
 	dns_name_t *name = NULL;
@@ -2202,12 +2215,10 @@ catz_addmodzone_cb(void *arg) {
 	const cfg_obj_t *zlist = NULL;
 	cfg_obj_t *zoneconf = NULL;
 	cfg_obj_t *zoneobj = NULL;
-	dns_zone_t *zone = NULL;
+	dns_zone_t *zone = NULL, *configured = NULL;
 	dns_view_t *view = cz->view;
 
-	if (isc_loop_shuttingdown(isc_loop_get(isc_tid()))) {
-		goto cleanup;
-	}
+	REQUIRE(isc_loopmgr_paused());
 
 	name = dns_catz_entry_getname(cz->entry);
 
@@ -2219,7 +2230,7 @@ catz_addmodzone_cb(void *arg) {
 	if (result == ISC_R_SUCCESS && fwdpolicy == dns_fwdpolicy_only) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 			      ISC_LOG_WARNING,
-			      "catz: catz_addmodzone_cb: "
+			      "catz: catz_addmodzone_configure: "
 			      "zone '%s' will not be processed because of the "
 			      "explicitly configured forwarding for that zone",
 			      nameb);
@@ -2228,7 +2239,7 @@ catz_addmodzone_cb(void *arg) {
 
 	result = dns_view_findzone(view, name, DNS_ZTFIND_EXACT, &zone);
 
-	if (cz->mod) {
+	if (cz->type == CATZ_MODZONE) {
 		dns_catz_zone_t *parentcatz;
 
 		if (result != ISC_R_SUCCESS) {
@@ -2243,7 +2254,7 @@ catz_addmodzone_cb(void *arg) {
 		if (!dns_zone_getadded(zone)) {
 			isc_log_write(NAMED_LOGCATEGORY_GENERAL,
 				      NAMED_LOGMODULE_SERVER, ISC_LOG_WARNING,
-				      "catz: catz_addmodzone_cb: "
+				      "catz: catz_addmodzone_configure: "
 				      "zone '%s' is not a dynamically "
 				      "added zone",
 				      nameb);
@@ -2255,7 +2266,7 @@ catz_addmodzone_cb(void *arg) {
 		if (parentcatz == NULL) {
 			isc_log_write(NAMED_LOGCATEGORY_GENERAL,
 				      NAMED_LOGMODULE_SERVER, ISC_LOG_WARNING,
-				      "catz: catz_addmodzone_cb: "
+				      "catz: catz_addmodzone_configure: "
 				      "zone '%s' exists and is not added by "
 				      "a catalog zone, so won't be modified",
 				      nameb);
@@ -2264,7 +2275,7 @@ catz_addmodzone_cb(void *arg) {
 		if (parentcatz != cz->origin) {
 			isc_log_write(NAMED_LOGCATEGORY_GENERAL,
 				      NAMED_LOGMODULE_SERVER, ISC_LOG_WARNING,
-				      "catz: catz_addmodzone_cb: "
+				      "catz: catz_addmodzone_configure: "
 				      "zone '%s' exists in multiple "
 				      "catalog zones",
 				      nameb);
@@ -2280,7 +2291,7 @@ catz_addmodzone_cb(void *arg) {
 					      NAMED_LOGMODULE_SERVER,
 					      ISC_LOG_WARNING,
 					      "catz: "
-					      "catz_addmodzone_cb: "
+					      "catz_addmodzone_configure: "
 					      "zone '%s' will not be added "
 					      "because it is an explicitly "
 					      "configured zone",
@@ -2290,7 +2301,7 @@ catz_addmodzone_cb(void *arg) {
 					      NAMED_LOGMODULE_SERVER,
 					      ISC_LOG_WARNING,
 					      "catz: "
-					      "catz_addmodzone_cb: "
+					      "catz_addmodzone_configure: "
 					      "zone '%s' will not be added "
 					      "because another catalog zone "
 					      "already contains an entry with "
@@ -2338,15 +2349,12 @@ catz_addmodzone_cb(void *arg) {
 	zoneobj = cfg_listelt_value(cfg_list_first(zlist));
 
 	/* Mark view unfrozen so that zone can be added */
-	isc_loopmgr_pause();
 	dns_view_thaw(view);
-	result = configure_zone(
-		cz->cbd->server->effectiveconfig, zoneobj,
-		view->newzone.vconfig, view, &cz->cbd->server->viewlist,
-		&cz->cbd->server->kasplist, cz->cbd->server->aclctx, true,
-		false, true, cz->mod, NULL);
+	result = configure_zone(server->effectiveconfig, zoneobj,
+				view->newzone.vconfig, view, &server->viewlist,
+				&server->kasplist, server->aclctx, true, false,
+				true, cz->type == CATZ_MODZONE, NULL);
 	dns_view_freeze(view);
-	isc_loopmgr_resume();
 
 	if (result != ISC_R_SUCCESS) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
@@ -2358,6 +2366,36 @@ catz_addmodzone_cb(void *arg) {
 
 	/* Is it there yet? */
 	CHECK(dns_view_findzone(view, name, DNS_ZTFIND_EXACT, &zone));
+
+	/* Later operations in this batch must see the catalog ownership. */
+	dns_zone_setadded(zone, true);
+	dns_zone_set_parentcatz(zone, cz->origin);
+	configured = MOVE_OWNERSHIP(zone);
+
+cleanup:
+	if (confbuf != NULL) {
+		isc_buffer_free(&confbuf);
+	}
+	if (zone != NULL) {
+		dns_zone_detach(&zone);
+	}
+	if (zoneconf != NULL) {
+		cfg_obj_detach(&zoneconf);
+	}
+	return configured;
+}
+
+static void
+catz_addmodzone_load(catz_chgzone_t *cz) {
+	isc_result_t result;
+	dns_zone_t *zone = cz->zone, *current = NULL;
+
+	/* A later operation may have deleted or replaced this zone. */
+	result = dns_view_findzone(cz->view, dns_zone_getorigin(zone),
+				   DNS_ZTFIND_EXACT, &current);
+	if (result != ISC_R_SUCCESS || current != zone) {
+		goto cleanup;
+	}
 
 	/*
 	 * Load the zone from the master file.	If this fails, we'll
@@ -2379,44 +2417,24 @@ catz_addmodzone_cb(void *arg) {
 		}
 
 		/* Remove the zone from the zone table */
-		dns_view_delzone(view, zone);
-		goto cleanup;
+		dns_view_delzone(cz->view, zone);
 	}
-
-	/* Flag the zone as having been added at runtime */
-	dns_zone_setadded(zone, true);
-	dns_zone_set_parentcatz(zone, cz->origin);
 
 cleanup:
-	if (confbuf != NULL) {
-		isc_buffer_free(&confbuf);
+	if (current != NULL) {
+		dns_zone_detach(&current);
 	}
-	if (zone != NULL) {
-		dns_zone_detach(&zone);
-	}
-	if (zoneconf != NULL) {
-		cfg_obj_detach(&zoneconf);
-	}
-	dns_catz_entry_detach(cz->origin, &cz->entry);
-	dns_catz_zone_detach(&cz->origin);
-	dns_view_weakdetach(&view);
-	isc_mem_putanddetach(&cz->mctx, cz, sizeof(*cz));
 }
 
 static void
-catz_delzone_cb(void *arg) {
-	catz_chgzone_t *cz = (catz_chgzone_t *)arg;
+catz_delzone_apply(catz_chgzone_t *cz) {
 	isc_result_t result;
 	dns_zone_t *zone = NULL;
 	dns_db_t *dbp = NULL;
 	char cname[DNS_NAME_FORMATSIZE];
 	const char *file = NULL;
 
-	if (isc_loop_shuttingdown(isc_loop_get(isc_tid()))) {
-		goto cleanup;
-	}
-
-	isc_loopmgr_pause();
+	REQUIRE(isc_loopmgr_paused());
 
 	dns_name_format(dns_catz_entry_getname(cz->entry), cname,
 			DNS_NAME_FORMATSIZE);
@@ -2425,28 +2443,28 @@ catz_delzone_cb(void *arg) {
 	if (result != ISC_R_SUCCESS) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 			      ISC_LOG_WARNING,
-			      "catz: catz_delzone_cb: "
+			      "catz: catz_delzone_apply: "
 			      "zone '%s' not found",
 			      cname);
-		goto resume;
+		goto cleanup;
 	}
 
 	if (!dns_zone_getadded(zone)) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 			      ISC_LOG_WARNING,
-			      "catz: catz_delzone_cb: "
+			      "catz: catz_delzone_apply: "
 			      "zone '%s' is not a dynamically added zone",
 			      cname);
-		goto resume;
+		goto cleanup;
 	}
 
 	if (dns_zone_get_parentcatz(zone) != cz->origin) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 			      ISC_LOG_WARNING,
-			      "catz: catz_delzone_cb: zone "
+			      "catz: catz_delzone_apply: zone "
 			      "'%s' exists in multiple catalog zones",
 			      cname);
-		goto resume;
+		goto cleanup;
 	}
 
 	/* Stop answering for this zone */
@@ -2456,7 +2474,7 @@ catz_delzone_cb(void *arg) {
 	}
 
 	if (dns_view_delzone(cz->view, zone) != ISC_R_SUCCESS) {
-		goto resume;
+		goto cleanup;
 	}
 	file = dns_zone_getfile(zone);
 	if (file != NULL) {
@@ -2469,52 +2487,121 @@ catz_delzone_cb(void *arg) {
 
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 		      ISC_LOG_WARNING,
-		      "catz: catz_delzone_cb: "
+		      "catz: catz_delzone_apply: "
 		      "zone '%s' deleted",
 		      cname);
-resume:
-	isc_loopmgr_resume();
 cleanup:
 	if (zone != NULL) {
 		dns_zone_detach(&zone);
 	}
-	dns_catz_entry_detach(cz->origin, &cz->entry);
-	dns_catz_zone_detach(&cz->origin);
-	dns_view_weakdetach(&cz->view);
-	isc_mem_putanddetach(&cz->mctx, cz, sizeof(*cz));
+}
+
+/*
+ * The main loop is the only consumer.  With workers paused, take a snapshot
+ * and apply its operations in FIFO order.  Keep the operations and configured
+ * zones alive until the caller can finish loading them.
+ */
+static void
+catz_drain(catz_cb_data_t *cbd, isc_queue_t *pending) {
+	catz_chgzone_t *cz = NULL;
+
+	REQUIRE(isc_loop() == isc_loop_main());
+	REQUIRE(isc_loopmgr_paused());
+
+	(void)isc_queue_splice(pending, &cbd->pending);
+	isc_queue_for_each_entry(pending, cz, node) {
+		switch (cz->type) {
+		case CATZ_ADDZONE:
+		case CATZ_MODZONE:
+			cz->zone = catz_addmodzone_configure(cbd->server, cz);
+			break;
+		case CATZ_DELZONE:
+			catz_delzone_apply(cz);
+			break;
+		default:
+			UNREACHABLE();
+		}
+	}
+}
+
+static size_t
+catz_drain_finish(isc_queue_t *pending) {
+	catz_chgzone_t *cz = NULL, *next = NULL;
+	size_t count = 0;
+
+	isc_queue_for_each_entry_safe(pending, cz, next, node) {
+		if (cz->zone != NULL) {
+			catz_addmodzone_load(cz);
+		}
+		catz_chgzone_destroy(cz);
+		count++;
+	}
+	isc_queue_destroy(pending);
+	return count;
+}
+
+static void
+catz_drain_before_reconfig(catz_cb_data_t *cbd) {
+	isc_queue_t pending;
+
+	isc_queue_init(&pending);
+	catz_drain(cbd, &pending);
+	size_t count = catz_drain_finish(&pending);
+	if (count != 0) {
+		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
+			      ISC_LOG_DEBUG(1),
+			      "catz: drained %zu zone operations before "
+			      "reconfiguration",
+			      count);
+	}
+}
+
+static void
+catz_dispatch(void *arg) {
+	catz_cb_data_t *cbd = arg;
+	isc_queue_t pending;
+
+	REQUIRE(isc_loop() == isc_loop_main());
+
+	isc_queue_init(&pending);
+	if (isc_loop_shuttingdown(isc_loop())) {
+		(void)isc_queue_splice(&pending, &cbd->pending);
+	} else {
+		isc_loopmgr_pause();
+		catz_drain(cbd, &pending);
+		isc_loopmgr_resume();
+	}
+
+	/* Initial file loading can be synchronous; let other loops run. */
+	size_t count = catz_drain_finish(&pending);
+	if (count != 0) {
+		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
+			      ISC_LOG_DEBUG(1),
+			      "catz: drained %zu zone operations", count);
+	}
 }
 
 static isc_result_t
 catz_run(dns_catz_entry_t *entry, dns_catz_zone_t *origin, dns_view_t *view,
 	 void *udata, catz_type_t type) {
+	catz_cb_data_t *cbd = udata;
 	catz_chgzone_t *cz = NULL;
-	isc_job_cb action = NULL;
-
-	switch (type) {
-	case CATZ_ADDZONE:
-	case CATZ_MODZONE:
-		action = catz_addmodzone_cb;
-		break;
-	case CATZ_DELZONE:
-		action = catz_delzone_cb;
-		break;
-	default:
-		REQUIRE(0);
-		UNREACHABLE();
-	}
 
 	cz = isc_mem_get(view->mctx, sizeof(*cz));
 	*cz = (catz_chgzone_t){
-		.cbd = (catz_cb_data_t *)udata,
-		.mod = (type == CATZ_MODZONE),
+		.type = type,
 	};
+	isc_queue_node_init(&cz->node);
 	isc_mem_attach(view->mctx, &cz->mctx);
 
 	dns_catz_entry_attach(entry, &cz->entry);
 	dns_catz_zone_attach(origin, &cz->origin);
 	dns_view_weakattach(view, &cz->view);
 
-	isc_async_run(isc_loop_main(), action, cz);
+	/* The wakeup owns no operation: reconfiguration may drain it first. */
+	if (!isc_queue_enqueue(&cbd->pending, &cz->node)) {
+		isc_async_run(isc_loop_main(), catz_dispatch, cbd);
+	}
 
 	return ISC_R_SUCCESS;
 }
@@ -2757,9 +2844,6 @@ configure_catz(dns_view_t *view, dns_view_t *pview, const cfg_obj_t *config,
 	const dns_catz_zones_t *old = NULL;
 	bool pview_must_detach = false;
 	isc_result_t result;
-
-	/* xxxwpk TODO do it cleaner, once, somewhere */
-	ns_catz_cbdata.server = named_g_server;
 
 	zones = cfg_tuple_get(catz_obj, "zone list");
 	if (cfg_list_length(zones, false) == 0) {
@@ -7850,9 +7934,15 @@ apply_configuration(cfg_obj_t *effectiveconfig, cfg_obj_t *userconfig,
 	/* Create a new client TLS context cache */
 	isc_tlsctx_cache_create(isc_g_mctx, &tlsctx_client_cache);
 
-	/* Ensure exclusive access to configuration data. */
+	/*
+	 * Finish already-produced catalog changes against the installed views
+	 * and configuration before configuring their replacements.  Pausing
+	 * also waits for running workers to finish producing operations;
+	 * workers which have not started retain their usual update semantics.
+	 */
 	exclusive = true;
 	isc_loopmgr_pause();
+	catz_drain_before_reconfig(&ns_catz_cbdata);
 
 	/*
 	 * Shut down all dyndb instances.
@@ -9584,6 +9674,8 @@ named_server_create(isc_mem_t *mctx, named_server_t **serverp) {
 	ISC_LIST_INIT(server->kasplist);
 	ISC_LIST_INIT(server->keystorelist);
 	ISC_LIST_INIT(server->viewlist);
+	ns_catz_cbdata.server = server;
+	isc_queue_init(&ns_catz_cbdata.pending);
 
 	atomic_init(&server->reload_status, NAMED_RELOAD_IN_PROGRESS);
 
@@ -9640,6 +9732,8 @@ void
 named_server_destroy(named_server_t **serverp) {
 	named_server_t *server = *serverp;
 	REQUIRE(NAMED_SERVER_VALID(server));
+	INSIST(isc_queue_empty(&ns_catz_cbdata.pending));
+	isc_queue_destroy(&ns_catz_cbdata.pending);
 
 #ifdef HAVE_DNSTAP
 	if (server->dtenv != NULL) {

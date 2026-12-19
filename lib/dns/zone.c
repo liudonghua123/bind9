@@ -256,7 +256,7 @@ zone_attachdb(dns_zone_t *zone, dns_db_t *db);
 static void
 zone_detachdb(dns_zone_t *zone);
 static void
-zone_catz_enable(dns_zone_t *zone, dns_catz_zones_t *catzs);
+zone_catz_setview(dns_zone_t *zone);
 static void
 zone_catz_disable(dns_zone_t *zone);
 static isc_result_t
@@ -870,6 +870,8 @@ dns_zone_setviewcommit(dns_zone_t *zone) {
 
 void
 dns_zone_setviewrevert(dns_zone_t *zone) {
+	dns_zone_t *raw = NULL;
+
 	REQUIRE(DNS_ZONE_VALID(zone));
 
 	LOCK_ZONE(zone);
@@ -877,13 +879,16 @@ dns_zone_setviewrevert(dns_zone_t *zone) {
 		dns__zone_setview_helper(zone, zone->prev_view);
 		dns_view_weakdetach(&zone->prev_view);
 	}
-	if (zone->catzs != NULL) {
-		zone_catz_enable(zone, zone->catzs);
-	}
 	if (dns__zone_inline_secure(zone)) {
-		dns_zone_setviewrevert(zone->raw);
+		dns_zone_attach(zone->raw, &raw);
 	}
 	UNLOCK_ZONE(zone);
+
+	zone_catz_setview(zone);
+	if (raw != NULL) {
+		dns_zone_setviewrevert(raw);
+		dns_zone_detach(&raw);
+	}
 }
 
 /*
@@ -998,24 +1003,37 @@ dns_zone_catz_disable_db(dns_zone_t *zone, dns_db_t *db) {
 }
 
 static void
-zone_catz_enable(dns_zone_t *zone, dns_catz_zones_t *catzs) {
-	REQUIRE(DNS_ZONE_VALID(zone));
-	REQUIRE(catzs != NULL);
+zone_catz_setview(dns_zone_t *zone) {
+	dns_catz_zones_t *catzs = NULL;
+	dns_view_t *view = NULL;
 
-	INSIST(zone->catzs == NULL || zone->catzs == catzs);
-	dns_catz_catzs_set_view(catzs, zone->view);
-	if (zone->catzs == NULL) {
-		dns_catz_zones_attach(catzs, &zone->catzs);
+	LOCK_ZONE(zone);
+	if (zone->catzs != NULL) {
+		dns_catz_zones_attach(zone->catzs, &catzs);
+		dns_view_weakattach(zone->view, &view);
+	}
+	UNLOCK_ZONE(zone);
+
+	if (catzs != NULL) {
+		dns_catz_zone_setview(catzs, &zone->origin, view);
+		dns_view_weakdetach(&view);
+		dns_catz_zones_detach(&catzs);
 	}
 }
 
 void
 dns_zone_catz_enable(dns_zone_t *zone, dns_catz_zones_t *catzs) {
 	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(catzs != NULL);
 
 	LOCK_ZONE(zone);
-	zone_catz_enable(zone, catzs);
+	INSIST(zone->catzs == NULL || zone->catzs == catzs);
+	if (zone->catzs == NULL) {
+		dns_catz_zones_attach(catzs, &zone->catzs);
+	}
 	UNLOCK_ZONE(zone);
+
+	zone_catz_setview(zone);
 }
 
 static void

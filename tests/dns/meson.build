@@ -13,6 +13,7 @@ dns_tests = [
     'acl',
     'badcache',
     'byaddr',
+    'catz_view',
     'compress',
     'db',
     'dbdiff',

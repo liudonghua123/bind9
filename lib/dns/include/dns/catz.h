@@ -326,13 +326,16 @@ dns_catz_zone_get(dns_catz_zones_t *catzs, const dns_name_t *name);
  */
 
 void
-dns_catz_catzs_set_view(dns_catz_zones_t *catzs, dns_view_t *view);
+dns_catz_zone_setview(dns_catz_zones_t *catzs, const dns_name_t *name,
+		      dns_view_t *view);
 /*%<
- * Set a view for 'catzs'.
+ * Set the view of the catalog named 'name', if it is present in 'catzs'.
  *
  * Requires:
  * \li	'catzs' is a valid dns_catz_zones_t.
- * \li	'catzs->view' is NULL or 'catzs->view' == 'view'.
+ * \li	'name' is a valid dns_name_t.
+ * \li	'view' is a valid dns_view_t with the same name as the previous view.
+ * \li	No DNS zone lock is held.
  */
 
 isc_result_t
@@ -428,7 +431,7 @@ dns_catz_zone_for_each_entry2(dns_catz_zone_t *catz, dns_catz_entry_cb2 cb,
  * Iterate on the catalog zone members, call 'cb' on each 'entry'.
  *
  * Requires:
- * \li	'catz' is a valid dns_catz_zones_t.
+ * \li	'catz' is a valid, locked dns_catz_zone_t.
  *
  */
 
