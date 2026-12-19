@@ -1324,12 +1324,15 @@ stream_close_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 	isc__quic_stream_t *stream = stream_user_data;
 	isc_quic_conn_t *conn = user_data;
 	isc_result_t result;
+	int r = 0;
 
 	ISC_LIST_FOREACH(stream->ack_data, data, link) {
 		ISC_LIST_DEQUEUE(stream->ack_data, data, link);
 		isc_mem_put(conn->mem.user_data, data,
 			    STRUCT_FLEX_SIZE(data, bytes, data->length));
 	}
+
+	ISC_LIST_UNLINK(conn->streams, stream, link);
 
 	if (conn->cb != NULL && conn->cb->stream_closed != NULL) {
 		if (flags & NGTCP2_STREAM_CLOSE_FLAG_APP_ERROR_CODE_SET) {
@@ -1342,11 +1345,13 @@ stream_close_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 			conn, conn->cbarg, stream_id, stream->data, kind,
 			app_error_code, app_error_code);
 		if (result != ISC_R_SUCCESS) {
-			return NGTCP2_ERR_CALLBACK_FAILURE;
+			r = NGTCP2_ERR_CALLBACK_FAILURE;
 		}
 	}
 
-	return 0;
+	isc_mem_put(conn->mem.user_data, stream, sizeof(*stream));
+
+	return r;
 }
 #endif /* !NGTCP2_CALLBACKS_V5 */
 
@@ -1732,14 +1737,15 @@ recv_stop_sending_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED,
 	isc_quic_conn_t *conn = user_data;
 	isc_mem_t *mctx = conn->mem.user_data;
 
-	ISC_LIST_UNLINK(conn->streams, stream, link);
+	/*
+	 * `STOP_SENDING` does not close the stream yet but no data will be
+	 * acked from now on.
+	 */
 	ISC_LIST_FOREACH(stream->ack_data, data, link) {
 		ISC_LIST_DEQUEUE(stream->ack_data, data, link);
 		isc_mem_put(mctx, data,
 			    STRUCT_FLEX_SIZE(data, bytes, data->length));
 	}
-
-	isc_mem_put(mctx, stream, sizeof(*stream));
 
 	return 0;
 }
@@ -1756,12 +1762,15 @@ stream_close2_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 	isc_quic_conn_t *conn = user_data;
 	isc_result_t result;
 	bool rx, tx;
+	int r = 0;
 
 	ISC_LIST_FOREACH(stream->ack_data, data, link) {
 		ISC_LIST_DEQUEUE(stream->ack_data, data, link);
 		isc_mem_put(conn->mem.user_data, data,
 			    STRUCT_FLEX_SIZE(data, bytes, data->length));
 	}
+
+	ISC_LIST_UNLINK(conn->streams, stream, link);
 
 	if (conn->cb != NULL && conn->cb->stream_closed != NULL) {
 		rx = flags & NGTCP2_STREAM_CLOSE2_FLAG_RX_APP_ERROR_CODE_SET;
@@ -1781,11 +1790,13 @@ stream_close2_cb(ngtcp2_conn *ngconn ISC_ATTR_UNUSED, uint32_t flags,
 			conn, conn->cbarg, stream_id, stream->data, kind,
 			rx_app_error_code, tx_app_error_code);
 		if (result != ISC_R_SUCCESS) {
-			return NGTCP2_ERR_CALLBACK_FAILURE;
+			r = NGTCP2_ERR_CALLBACK_FAILURE;
 		}
 	}
 
-	return 0;
+	isc_mem_put(conn->mem.user_data, stream, sizeof(*stream));
+
+	return r;
 }
 #endif /* NGTCP2_CALLBACKS_V5 */
 
@@ -2554,13 +2565,13 @@ isc_quic_conn_server_create(
 	ngtcp2_conn_set_tls_native_handle(conn->inner, tls);
 	tls = NULL;
 
+	/* Another thread beat us for this connection */
+	CHECK(isc_quic_router_add_cid(router, initial_dcid, isc_tid(), conn));
+
 	/*
 	 * Probability is 2^{-160}, even these checks are actually not worth it
 	 * the slightest.
 	 */
-	result = isc_quic_router_add_cid(router, initial_dcid, isc_tid(), conn);
-	INSIST(result == ISC_R_SUCCESS);
-
 	result = isc_quic_router_add_cid(
 		router, (isc_constregion_t){ scid.datalen, scid.data },
 		isc_tid(), conn);
@@ -2574,6 +2585,9 @@ cleanup:
 	}
 
 	if (conn != NULL) {
+		if (conn->inner != NULL) {
+			ngtcp2_conn_del(conn->inner);
+		}
 		isc_quic_router_unref(router);
 		isc_mem_put(mctx, conn, sizeof(*conn));
 		isc_mem_unref(mctx);

@@ -387,6 +387,9 @@ isc_result_t
 isc_quic_tlsctx_client_configure(isc_tlsctx_t *tlsctx) {
 	REQUIRE(tlsctx != NULL);
 
+	/* Save memory on idle connections */
+	SSL_CTX_set_mode(tlsctx, SSL_MODE_RELEASE_BUFFERS);
+
 	if (SSL_CTX_set_min_proto_version(tlsctx, TLS1_3_VERSION) != 1) {
 		return isc_ossl_wrap_logged_toresult(
 			ISC_LOGCATEGORY_GENERAL, ISC_LOGMODULE_CRYPTO,
@@ -399,6 +402,19 @@ isc_quic_tlsctx_client_configure(isc_tlsctx_t *tlsctx) {
 isc_result_t
 isc_quic_tlsctx_server_configure(isc_tlsctx_t *tlsctx) {
 	REQUIRE(tlsctx != NULL);
+
+	/*
+	 * Disable the builtin anti-replay protection to get rid of the
+	 * unnecessary internal locking.
+	 *
+	 * Implementing 0-RTT anti replay will need us to encode the transport
+	 * parameters of the previous connection in the ticket.This will be best
+	 * achieved by the router verifying the ticket.
+	 */
+	SSL_CTX_set_options(tlsctx, SSL_OP_NO_ANTI_REPLAY);
+
+	/* Save memory on idle connections */
+	SSL_CTX_set_mode(tlsctx, SSL_MODE_RELEASE_BUFFERS);
 
 	SSL_CTX_set_alpn_select_cb(tlsctx, quic_alpn_select, NULL);
 
