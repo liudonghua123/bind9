@@ -166,14 +166,14 @@ def test_zonemd_dynamic_update(ns2, ns3):
         "ZONEMD",
         "0 1 1 000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
     )
-    res = isctest.query.tcp(up, ns2.ip)
-    isctest.check.noerror(res)
-    zonemd1 = zonemd()
-
-    zone_soa_zonemd_consistent(ns2)
-
-    # wait for a transfer again (first to succeed, so it will be an AXFR)
     with ns3.watch_log_from_here() as watcher:
+        # send update
+        res = isctest.query.tcp(up, ns2.ip)
+        isctest.check.noerror(res)
+        # check correctness
+        zonemd1 = zonemd()
+        zone_soa_zonemd_consistent(ns2)
+        # wait for transfer
         watcher.wait_for_line(Re("mirror.tld/IN.*Transfer status: success"))
 
     zone_soa_zonemd_consistent(ns3)
@@ -309,27 +309,39 @@ def test_zonemd_inline_delete(ns1):
     res = isctest.query.udp(msg, ns1.ip)
     isctest.check.empty_answer(res)
 
+    do_add("TXT", "one")
     do_add(
         "ZONEMD",
         "0 1 1 000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
     )
-    time.sleep(0.5)
 
-    # ZONEMD policy is no, so it shouldn't copy over
+    # wait for "one" to sync over, then check that ZONEMD hasn't been added
+    # (because the ZONEMD policy is no).
+    for _ in range(5):
+        msg = isctest.query.create(zone, "TXT")
+        res = isctest.query.udp(msg, ns1.ip)
+        if any([r for r in res.answer if "one" in r]):
+            break
+        time.sleep(0.5)
+
     msg = isctest.query.create(zone, "ZONEMD")
     res = isctest.query.udp(msg, ns1.ip)
     isctest.check.empty_answer(res)
 
-    do_add("TXT", "one")
     do_add("TXT", "two")
-    do_add("TXT", "three")
 
     up = update.UpdateMessage(zone)
     up.delete(zone, "ZONEMD")
     res = isctest.query.tcp(up, ns1.ip)
     isctest.check.noerror(res)
 
-    time.sleep(0.5)
+    # wait for "two" to sync over, then check that ZONEMD is still missing
+    for _ in range(5):
+        msg = isctest.query.create(zone, "TXT")
+        res = isctest.query.udp(msg, ns1.ip)
+        if any([r for r in res.answer if "two" in r]):
+            break
+        time.sleep(0.5)
 
     msg = isctest.query.create(zone, "ZONEMD")
     res = isctest.query.udp(msg, ns1.ip)
