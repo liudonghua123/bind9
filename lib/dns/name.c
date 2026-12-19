@@ -1476,10 +1476,10 @@ root_label:;
 	return ISC_R_SUCCESS;
 }
 
-isc_result_t
-dns_name_towire(const dns_name_t *name, dns_compress_t *cctx,
-		isc_buffer_t *target) {
-	bool compress, multi;
+static isc_result_t
+name_towire(const dns_name_t *name, dns_compress_t *cctx, isc_buffer_t *target,
+	    uint16_t *coffp) {
+	bool compress;
 	unsigned int here;
 	unsigned int prefix_length;
 	unsigned int suffix_coff;
@@ -1493,6 +1493,10 @@ dns_name_towire(const dns_name_t *name, dns_compress_t *cctx,
 	REQUIRE(DNS_NAME_VALID(name));
 	REQUIRE(ISC_BUFFER_VALID(target));
 
+	if (coffp != NULL) {
+		*coffp = DNS_COMPRESS_OFFSET_INVALID;
+	}
+
 	if (cctx == NULL) {
 		if (isc_buffer_availablelength(target) < name->length) {
 			return ISC_R_NOSPACE;
@@ -1503,40 +1507,19 @@ dns_name_towire(const dns_name_t *name, dns_compress_t *cctx,
 	}
 
 	compress = !name->attributes.nocompress &&
-		   dns_compress_getpermitted(cctx);
-	multi = compress && dns_compress_getmultiuse(cctx);
-
-	/*
-	 * Write a compression pointer directly if the caller passed us
-	 * a pointer to this name's offset that we saved previously.
-	 */
-	if (multi && cctx->coff < 0x4000) {
-		if (isc_buffer_availablelength(target) < 2) {
-			return ISC_R_NOSPACE;
-		}
-		isc_buffer_putuint16(target, cctx->coff | 0xc000);
-		return ISC_R_SUCCESS;
-	}
-
+		   dns_compress_getpermitted(cctx) &&
+		   (cctx->flags & DNS_COMPRESS_DISABLED) == 0;
 	/*
 	 * Always add the name to the compression context; if compression
 	 * is off, reset the return values before writing the name.
 	 */
 	prefix_length = name->length;
 	suffix_coff = 0;
+	here = isc_buffer_usedlength(target);
 	dns_compress_name(cctx, target, name, &prefix_length, &suffix_coff);
 	if (!compress) {
 		prefix_length = name->length;
 		suffix_coff = 0;
-	}
-
-	/*
-	 * Return this name's compression offset for use next time, provided
-	 * it isn't too short for compression to help (i.e. it's the root)
-	 */
-	here = isc_buffer_usedlength(target);
-	if (multi && here < 0x4000 && prefix_length > 1) {
-		cctx->coff = (uint16_t)here;
 	}
 
 	if (prefix_length > 0) {
@@ -1548,16 +1531,36 @@ dns_name_towire(const dns_name_t *name, dns_compress_t *cctx,
 	}
 
 	if (suffix_coff > 0) {
-		if (multi && prefix_length == 0) {
-			cctx->coff = suffix_coff;
-		}
 		if (isc_buffer_availablelength(target) < 2) {
 			return ISC_R_NOSPACE;
 		}
 		isc_buffer_putuint16(target, suffix_coff | 0xc000);
 	}
 
+	if (coffp != NULL && compress) {
+		if (prefix_length == 0 && suffix_coff > 0) {
+			*coffp = (uint16_t)suffix_coff;
+		} else if (here < 0x4000 && prefix_length > 1) {
+			*coffp = (uint16_t)here;
+		}
+	}
+
 	return ISC_R_SUCCESS;
+}
+
+isc_result_t
+dns_name_towire(const dns_name_t *name, dns_compress_t *cctx,
+		isc_buffer_t *target) {
+	return name_towire(name, cctx, target, NULL);
+}
+
+isc_result_t
+dns_name_towire_getcoff(const dns_name_t *name, dns_compress_t *cctx,
+			isc_buffer_t *target, uint16_t *coffp) {
+	REQUIRE(cctx != NULL);
+	REQUIRE(coffp != NULL);
+
+	return name_towire(name, cctx, target, coffp);
 }
 
 isc_result_t

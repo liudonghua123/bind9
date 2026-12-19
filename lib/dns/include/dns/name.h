@@ -282,6 +282,8 @@ extern const dns_name_t *dns_inaddrarpa;
  */
 #define DNS_NAME_MAXINDIRECTS 2
 
+#define DNS_COMPRESS_OFFSET_INVALID UINT16_MAX
+
 typedef uint8_t dns_offsets_t[DNS_NAME_MAXLABELS];
 
 /*
@@ -936,6 +938,20 @@ dns_name_towire(const dns_name_t *name, dns_compress_t *cctx,
  * Returns:
  * \li	Success
  * \li	Resource Limit: Not enough space in buffer
+ */
+
+isc_result_t
+dns_name_towire_getcoff(const dns_name_t *name, dns_compress_t *cctx,
+			isc_buffer_t *target, uint16_t *coffp);
+/*%<
+ * Convert 'name' to wire format as dns_name_towire() does, and return an
+ * offset that can be used to refer to the complete name with a compression
+ * pointer. If the name cannot be referred to by a compression pointer, set
+ * '*coffp' to DNS_COMPRESS_OFFSET_INVALID.
+ *
+ * Requires:
+ * \li	'cctx' is an initialized compression context.
+ * \li	'coffp' is not NULL.
  */
 
 isc_result_t

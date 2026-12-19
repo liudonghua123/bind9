@@ -26,6 +26,7 @@
 #include <isc/lib.h>
 #include <isc/util.h>
 
+#include <dns/compress.h>
 #include <dns/fixedname.h>
 #include <dns/lib.h>
 #include <dns/name.h>
@@ -258,9 +259,66 @@ ISC_RUN_TEST_IMPL(noqname) {
 	check_noqname(NULL, 0, dns_rdatatype_nsec, ISC_R_NOTFOUND);
 }
 
+ISC_RUN_TEST_IMPL(towire_reuses_owner) {
+	static unsigned char ns1_wire[] = { 3,	 'n', 's', '1', 7,   'e', 'x',
+					    'a', 'm', 'p', 'l', 'e', 0 };
+	static unsigned char ns2_wire[] = { 3,	 'n', 's', '2', 7,   'e', 'x',
+					    'a', 'm', 'p', 'l', 'e', 0 };
+	unsigned char wire[512] = { 0 };
+	dns_compress_t cctx;
+	dns_fixedname_t fixed;
+	dns_name_t *owner = dns_fixedname_initname(&fixed);
+	dns_rdata_t rdata1 = DNS_RDATA_INIT;
+	dns_rdata_t rdata2 = DNS_RDATA_INIT;
+	dns_rdatalist_t rdatalist;
+	dns_rdataset_t rdataset;
+	isc_buffer_t target;
+	isc_region_t region1 = { .base = ns1_wire, .length = sizeof(ns1_wire) };
+	isc_region_t region2 = { .base = ns2_wire, .length = sizeof(ns2_wire) };
+	unsigned int count = 0;
+	unsigned int second_owner;
+
+	assert_int_equal(
+		dns_name_fromstring(owner, "owner.example.", NULL, 0, NULL),
+		ISC_R_SUCCESS);
+	dns_rdata_fromregion(&rdata1, dns_rdataclass_in, dns_rdatatype_ns,
+			     &region1);
+	dns_rdata_fromregion(&rdata2, dns_rdataclass_in, dns_rdatatype_ns,
+			     &region2);
+
+	dns_rdatalist_init(&rdatalist);
+	rdatalist.rdclass = dns_rdataclass_in;
+	rdatalist.type = dns_rdatatype_ns;
+	rdatalist.ttl = 300;
+	ISC_LIST_APPEND(rdatalist.rdata, &rdata1, link);
+	ISC_LIST_APPEND(rdatalist.rdata, &rdata2, link);
+	dns_rdataset_init(&rdataset);
+	dns_rdatalist_tordataset(&rdatalist, &rdataset);
+
+	dns_compress_init(&cctx, isc_g_mctx, 0);
+	/* Prevent the first owner name from being added to the hash table. */
+	cctx.count = cctx.mask * 3 / 4 + 1;
+	isc_buffer_init(&target, wire, sizeof(wire));
+	isc_buffer_add(&target, DNS_MESSAGE_HEADERLEN);
+
+	assert_int_equal(dns_rdataset_towire(&rdataset, owner, 0, &cctx,
+					     &target, false, 0, &count),
+			 ISC_R_SUCCESS);
+	assert_int_equal(count, 2);
+
+	second_owner = DNS_MESSAGE_HEADERLEN + owner->length + 10 +
+		       sizeof(ns1_wire);
+	assert_int_equal(wire[second_owner], 0xc0);
+	assert_int_equal(wire[second_owner + 1], DNS_MESSAGE_HEADERLEN);
+
+	dns_rdataset_disassociate(&rdataset);
+	dns_compress_invalidate(&cctx);
+}
+
 ISC_TEST_LIST_START
 ISC_TEST_ENTRY(trimttl)
 ISC_TEST_ENTRY(noqname)
+ISC_TEST_ENTRY(towire_reuses_owner)
 ISC_TEST_LIST_END
 
 ISC_TEST_MAIN
