@@ -1,0 +1,17 @@
+// Copyright (C) Internet Systems Consortium, Inc. ("ISC")
+// SPDX-License-Identifier: MPL-2.0
+syntax = "proto2";
+package base64;
+
+message Request {
+  required bytes text = 1;
+  required uint32 capacity = 2;
+  required sint32 length = 3;
+}
+
+message Response {
+  required string lexer_result = 1;
+  required bytes lexer_output = 2;
+  required string string_result = 3;
+  required bytes string_output = 4;
+}
