@@ -56,4 +56,5 @@ def test_mirror_bad_zonemd(zonemd_mode, templates, ns3):
                 nochain_re,
             ]
         )
-    assert len(ns3.log.grep("zone zonemd-.*mirror zone is now")) == 0
+    # zonemd-badhash is accepted in ignore; none of the others should be
+    assert len(ns3.log.grep(Re("zone zonemd-(?!badhash).*mirror zone is now"))) == 0
