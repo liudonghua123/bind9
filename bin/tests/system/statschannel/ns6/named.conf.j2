@@ -1,0 +1,16 @@
+{% set statschannel = statschannel | default(True) %}
+
+options {
+	{% include_indented "_common/options.conf.j2" %}
+	recursion no;
+	dnssec-validation no;
+};
+
+{% if statschannel %}
+statistics-channels {
+	inet @ns.ip@ port @EXTRAPORT1@ allow { localhost; };
+};
+{% endif %}
+
+{% include "_common/controls.conf.j2" %}
+{% include "_common/zones.conf.j2" %}
