@@ -182,8 +182,7 @@ def bootstrap():
     )
     msig.configure()
     msig.sign("-Z sha512")
-    z = zone.from_file("ns2/zones/missing-sig.tld.db.signed",
-                       origin="missing-sig.tld")
+    z = zone.from_file("ns2/zones/missing-sig.tld.db.signed", origin="missing-sig.tld")
     w = z.writer()
     w.delete("@", "rrsig", "zonemd")
     w.commit()

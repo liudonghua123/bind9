@@ -342,7 +342,7 @@ def test_zonemd_inline_delete(ns1):
     for _ in range(5):
         msg = isctest.query.create(zone, "TXT")
         res = isctest.query.udp(msg, ns1.ip)
-        if any([r for r in res.answer if "one" in r]):
+        if any(r for r in res.answer if "one" in r):
             break
         time.sleep(0.5)
 
@@ -361,7 +361,7 @@ def test_zonemd_inline_delete(ns1):
     for _ in range(5):
         msg = isctest.query.create(zone, "TXT")
         res = isctest.query.udp(msg, ns1.ip)
-        if any([r for r in res.answer if "two" in r]):
+        if any(r for r in res.answer if "two" in r):
             break
         time.sleep(0.5)
 
