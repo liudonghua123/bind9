@@ -101,9 +101,21 @@ def bootstrap():
     )
     uzmno.configure()
 
+    # signed zone, ZONEMD scheme simple, but only unsupported hash algorithms
+    unsup = Zone(
+        "unsup",
+        NS1,
+        signed=True,
+        options=[
+            'key-directory "keys"',
+            "allow-update { any; }",
+        ],
+    )
+    unsup.configure()
+
     return {
         "trust_anchors": root.trust_anchors(),
-        "zones": zones([root, tld, mirror, nozm, unozm, uzm, uzmdef, uzmno]),
+        "zones": zones([root, tld, mirror, nozm, unozm, uzm, uzmdef, uzmno, unsup]),
     }
 
 
@@ -354,5 +366,17 @@ def test_zonemd_inline_delete(ns1):
         time.sleep(0.5)
 
     msg = isctest.query.create(zone, "ZONEMD")
+    res = isctest.query.udp(msg, ns1.ip)
+    isctest.check.empty_answer(res)
+
+
+@pytest.mark.requires_zones_loaded("ns1")
+def test_zonemd_update_unsupported(ns1):
+    up = update.UpdateMessage("unsup.")
+    up.add("unsup.", 300, "TXT", "test")
+    res = isctest.query.tcp(up, ns1.ip)
+    isctest.check.noerror(res)
+
+    msg = isctest.query.create("unsup", "ZONEMD")
     res = isctest.query.udp(msg, ns1.ip)
     isctest.check.empty_answer(res)
