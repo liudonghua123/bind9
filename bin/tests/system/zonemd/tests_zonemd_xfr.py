@@ -152,7 +152,7 @@ def bootstrap():
         ],
     )
     nsec3.configure()
-    nsec3.sign("-Z sha512")
+    nsec3.sign("-3- -Z sha512")
 
     tld = Zone(
         "tld",
@@ -409,11 +409,11 @@ def test_zonemd_toggle_secondary(ns2, ns3):
 
 def test_zonemd_warn_mirror(ns3):
     """
-    a mirror zone configured with "check-zonemd warn" should
-    try full zone verification and fail if there's no trust anchor
+    a mirror zone configured with "check-zonemd warn" should be treated
+    the same as if it were "fail-dnssec"
     """
     with ns3.watch_log_from_start() as watcher:
-        watcher.wait_for_line("warn-mirror.tld/IN: zone verification failed")
+        watcher.wait_for_line(Re("warn-mirror.tld/IN.*Transfer status: bad zone"))
 
 
 def test_zonemd_unsigned_mirror(ns3):
