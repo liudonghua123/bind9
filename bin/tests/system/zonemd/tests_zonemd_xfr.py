@@ -13,7 +13,7 @@ from re import compile as Re
 
 import os
 
-from dns import update
+from dns import update, zone
 
 from isctest.run import EnvCmd
 from isctest.template import NS2, zones
@@ -154,6 +154,23 @@ def bootstrap():
     nsec3.configure()
     nsec3.sign("-3- -Z sha512")
 
+    # signed zone with ZONEMD added but then stripped, leaving the bit in NSEC
+    missing = Zone(
+        "missing.tld",
+        NS2,
+        signed=True,
+        options=[
+            "also-notify { 10.53.0.3 " + f'port {os.environ["PORT"]}' + "; }",
+        ],
+    )
+    missing.configure()
+    missing.sign("-Z sha512")
+    z = zone.from_file("ns2/zones/missing.tld.db.signed", origin="missing.tld")
+    w = z.writer()
+    w.delete("@", "zonemd")
+    w.commit()
+    z.to_file("ns2/zones/missing.tld.db.signed")
+
     tld = Zone(
         "tld",
         NS2,
@@ -175,6 +192,7 @@ def bootstrap():
         unsign_sec,
         dsdis,
         algdis,
+        missing,
         nsec3,
     ]
     tld.configure()
@@ -216,6 +234,7 @@ def bootstrap():
                 unsign_sec,
                 dsdis,
                 algdis,
+                missing,
                 nsec3,
                 alt,
                 fakemirror,
@@ -484,3 +503,15 @@ def test_zonemd_nsec3(ns3):
     result = verify("-o nsec3.tld nsec3.tld.db", cwd="ns3")
     assert "ZONEMD verification: success" in result.out
     assert result.rc == 0
+
+
+def test_zonemd_missing(ns3):
+    """
+    ensure that a zone with the ZONEMD stripped, but still present in
+    NSEC, is not accepted
+    """
+    with ns3.watch_log_from_start() as watcher:
+        watcher.wait_for_line(Re("missing.tld/IN.*Transfer status"))
+    msg = isctest.query.create("missing.tld", "SOA", rd=False)
+    res = isctest.query.udp(msg, ns3.ip)
+    isctest.check.servfail(res)

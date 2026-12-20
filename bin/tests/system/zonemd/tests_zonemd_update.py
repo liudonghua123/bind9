@@ -14,8 +14,7 @@ from re import compile as Re
 import os
 import time
 
-from dns import rdatatype
-from dns import update
+from dns import rdatatype, update
 
 import pytest
 

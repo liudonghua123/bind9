@@ -90,6 +90,13 @@ zone "nsec3.tld" {
 	file "nsec3.tld.db";
 };
 
+zone "missing.tld" {
+	type secondary;
+	primaries { 10.53.0.2 port @PORT@; };
+	masterfile-format text;
+	file "missing.tld.db";
+};
+
 zone "fakemirror.alt" {
 	type mirror;
 	primaries { 10.53.0.2 port @PORT@; };
