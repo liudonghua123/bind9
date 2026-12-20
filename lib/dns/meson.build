@@ -84,6 +84,7 @@ dns_srcset.add(
     files(
         'rdata/towire.c',
         'zone/viewname.c',
+        'zone/zonepending.c',
         'acl.c',
         'adb.c',
         'badcache.c',

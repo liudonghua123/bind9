@@ -107,6 +107,7 @@
 #include <dns/view.h>
 #include <dns/zone.h>
 #include <dns/zonemgr.h>
+#include <dns/zonepending.h>
 #include <dns/zoneproperties.h>
 #include <dns/zt.h>
 
@@ -465,7 +466,8 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 	       const cfg_obj_t *vconfig, dns_view_t *view,
 	       dns_viewlist_t *viewlist, dns_kasplist_t *kasplist,
 	       cfg_aclconfctx_t *aclconf, bool added, bool old_rpz_ok,
-	       bool is_catz_member, bool modify, const char **hintsfilename);
+	       bool is_catz_member, bool modify, const char **hintsfilename,
+	       dns_zone_t **zonep);
 
 static void
 configure_zone_setviewcommit(isc_result_t result, const cfg_obj_t *zconfig,
@@ -2344,7 +2346,7 @@ catz_addmodzone_cb(void *arg) {
 		cz->cbd->server->effectiveconfig, zoneobj,
 		view->newzone.vconfig, view, &cz->cbd->server->viewlist,
 		&cz->cbd->server->kasplist, cz->cbd->server->aclctx, true,
-		false, true, cz->mod, NULL);
+		false, true, cz->mod, NULL, NULL);
 	dns_view_freeze(view);
 	isc_loopmgr_resume();
 
@@ -2607,7 +2609,7 @@ catz_reconfigure(dns_catz_entry_t *entry, void *arg1, void *arg2) {
 	result = configure_zone(
 		data->config, zoneobj, view->newzone.vconfig, view,
 		&data->cbd->server->viewlist, &data->cbd->server->kasplist,
-		data->cbd->server->aclctx, true, false, true, true, NULL);
+		data->cbd->server->aclctx, true, false, true, true, NULL, NULL);
 	if (result != ISC_R_SUCCESS) {
 		isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_SERVER,
 			      ISC_LOG_ERROR,
@@ -3793,6 +3795,8 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 	const char *str = NULL;
 	const char *cachename = NULL;
 	dns_order_t *order = NULL;
+	dns_zonepending_t pending = { 0 };
+	bool batch_attempted = false;
 	unsigned int resopts = 0;
 	dns_zone_t *zone = NULL;
 	uint32_t clients_per_query, max_clients_per_query;
@@ -3876,17 +3880,25 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 	} else {
 		(void)cfg_map_get(config, CFG_CLAUSE_ZONE, &zonelist);
 	}
+	dns_zonepending_init(&pending, mctx, cfg_list_length(zonelist, false));
 
 	/*
 	 * Load zone configuration
 	 */
 	CFG_LIST_FOREACH(zonelist, element) {
 		const cfg_obj_t *zconfig = cfg_listelt_value(element);
+		dns_zone_t *newzone = NULL;
 		CHECK(configure_zone(config, zconfig, vconfig, view, viewlist,
 				     kasplist, aclctx, false, old_rpz_ok, false,
-				     false, &hintsfilename));
+				     false, &hintsfilename, &newzone));
 		zone_element_latest = element;
+		if (newzone != NULL) {
+			dns_zonepending_push_move(&pending, &newzone);
+		}
 	}
+
+	batch_attempted = true;
+	CHECK(dns_view_addzone_batch(view, &pending));
 
 	/*
 	 * Check that a primary or secondary zone was found for each
@@ -5422,6 +5434,14 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 	result = ISC_R_SUCCESS;
 
 cleanup:
+	if (batch_attempted && result == ISC_R_EXISTS) {
+		for (size_t zi = 0; zi < pending.length; zi++) {
+			dns_zone_log(pending.items[zi], ISC_LOG_ERROR,
+				     "zone already exists");
+		}
+	}
+	dns_zonepending_deinit(&pending);
+
 	/*
 	 * Revert to the old view if there was an error.
 	 */
@@ -5942,7 +5962,8 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 	       const cfg_obj_t *vconfig, dns_view_t *view,
 	       dns_viewlist_t *viewlist, dns_kasplist_t *kasplist,
 	       cfg_aclconfctx_t *aclctx, bool added, bool old_rpz_ok,
-	       bool is_catz_member, bool modify, const char **hintsfilename) {
+	       bool is_catz_member, bool modify, const char **hintsfilename,
+	       dns_zone_t **zonep) {
 	dns_view_t *pview = NULL; /* Production view */
 	dns_zone_t *zone = NULL;  /* New or reused zone */
 	dns_zone_t *raw = NULL;	  /* New or reused raw zone */
@@ -5968,6 +5989,8 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 	bool zone_maybe_inline = false;
 	bool inline_signing = false;
 	bool fullsign = false;
+
+	REQUIRE(zonep == NULL || *zonep == NULL);
 
 	options = NULL;
 	(void)cfg_map_get(config, CFG_CLAUSE_OPTIONS, &options);
@@ -6034,7 +6057,11 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 			CLEANUP(ISC_R_FAILURE);
 		}
 
-		CHECK(dns_view_addzone(view, zone));
+		if (zonep != NULL) {
+			dns_zone_attach(zone, zonep);
+		} else {
+			CHECK(dns_view_addzone(view, zone));
+		}
 		dns_zone_detach(&zone);
 
 		/*
@@ -6139,7 +6166,7 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 		goto cleanup;
 	}
 
-	if (!modify) {
+	if (!modify && zonep == NULL) {
 		/*
 		 * Check for duplicates in the new zone table.
 		 */
@@ -6202,6 +6229,16 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 	}
 	if (result != ISC_R_NOTFOUND && result != ISC_R_SUCCESS) {
 		goto cleanup;
+	}
+
+	/*
+	 * Explicit declarations must not reconfigure live catalog members.
+	 * A duplicate may only be detected later, during batch insertion.
+	 */
+	if (zone != NULL && !modify && !is_catz_member &&
+	    dns_zone_get_parentcatz(zone) != NULL)
+	{
+		dns_zone_detach(&zone);
 	}
 
 	if (zone != NULL &&
@@ -6330,7 +6367,11 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 	 * Add the zone to its view in the new view list.
 	 */
 	if (!modify) {
-		CHECK(dns_view_addzone(view, zone));
+		if (zonep != NULL) {
+			dns_zone_attach(zone, zonep);
+		} else {
+			CHECK(dns_view_addzone(view, zone));
+		}
 	}
 
 	if (zone_is_catz) {
@@ -6358,6 +6399,9 @@ configure_zone(const cfg_obj_t *config, const cfg_obj_t *zconfig,
 					aclctx);
 
 cleanup:
+	if (result != ISC_R_SUCCESS && zonep != NULL && *zonep != NULL) {
+		dns_zone_detach(zonep);
+	}
 	if (zone != NULL) {
 		dns_zone_detach(&zone);
 	}
@@ -7476,7 +7520,7 @@ configure_newzone(const cfg_obj_t *zconfig, cfg_obj_t *config,
 		  cfg_aclconfctx_t *aclctx, dns_kasplist_t *kasplist) {
 	return configure_zone(config, zconfig, vconfig, view,
 			      &named_g_server->viewlist, kasplist, aclctx, true,
-			      false, false, false, NULL);
+			      false, false, false, NULL, NULL);
 }
 
 /*%
@@ -12381,7 +12425,7 @@ do_addzone(named_server_t *server, dns_view_t *view, dns_name_t *name,
 	result = configure_zone(server->effectiveconfig, zoneobj,
 				view->newzone.vconfig, view, &server->viewlist,
 				&server->kasplist, server->aclctx, true, false,
-				false, false, NULL);
+				false, false, NULL, NULL);
 	dns_view_freeze(view);
 
 	isc_loopmgr_resume();
@@ -12529,7 +12573,7 @@ do_modzone(named_server_t *server, dns_view_t *view, dns_name_t *name,
 	result = configure_zone(server->effectiveconfig, zoneobj,
 				view->newzone.vconfig, view, &server->viewlist,
 				&server->kasplist, server->aclctx, false, false,
-				false, true, NULL);
+				false, true, NULL, NULL);
 	dns_view_freeze(view);
 
 	isc_loopmgr_resume();

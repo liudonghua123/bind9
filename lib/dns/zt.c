@@ -31,6 +31,7 @@
 #include <dns/rdataclass.h>
 #include <dns/view.h>
 #include <dns/zone.h>
+#include <dns/zonepending.h>
 #include <dns/zoneproperties.h>
 #include <dns/zt.h>
 
@@ -147,6 +148,37 @@ dns_zt_mount(dns_zt_t *zt, dns_zone_t *zone) {
 	dns_qpmulti_commit(zt->multi, &qp);
 
 	return result;
+}
+
+isc_result_t
+dns_zt_mount_batch(dns_zt_t *zt, dns_zonepending_t *pending) {
+	dns_qp_t *qp = NULL;
+	size_t length = 0;
+
+	REQUIRE(VALID_ZT(zt));
+	REQUIRE(pending != NULL && pending->mctx != NULL);
+
+	dns_qpmulti_write(zt->multi, &qp);
+	for (size_t i = 0; i < pending->length; i++) {
+		dns_zone_t *zone = MOVE_OWNERSHIP(pending->items[i]);
+
+		switch (dns_qp_insert(qp, zone, 0)) {
+		case ISC_R_SUCCESS:
+			dns_zone_detach(&zone);
+			break;
+		case ISC_R_EXISTS:
+			/* Retained entries cannot overwrite unread entries. */
+			pending->items[length++] = MOVE_OWNERSHIP(zone);
+			break;
+		default:
+			UNREACHABLE();
+		}
+	}
+	dns_qp_compact(qp, DNS_QPGC_ALL);
+	dns_qpmulti_commit(zt->multi, &qp);
+	dns_zonepending_resize(pending, length);
+
+	return pending->length == 0 ? ISC_R_SUCCESS : ISC_R_EXISTS;
 }
 
 isc_result_t
