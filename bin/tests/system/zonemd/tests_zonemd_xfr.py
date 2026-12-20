@@ -171,6 +171,24 @@ def bootstrap():
     w.commit()
     z.to_file("ns2/zones/missing.tld.db.signed")
 
+    # same but with RRSIG(ZONEMD) stripped
+    msig = Zone(
+        "missing-sig.tld",
+        NS2,
+        signed=True,
+        options=[
+            "also-notify { 10.53.0.3 " + f'port {os.environ["PORT"]}' + "; }",
+        ],
+    )
+    msig.configure()
+    msig.sign("-Z sha512")
+    z = zone.from_file("ns2/zones/missing-sig.tld.db.signed",
+                       origin="missing-sig.tld")
+    w = z.writer()
+    w.delete("@", "rrsig", "zonemd")
+    w.commit()
+    z.to_file("ns2/zones/missing-sig.tld.db.signed")
+
     tld = Zone(
         "tld",
         NS2,
@@ -193,6 +211,7 @@ def bootstrap():
         dsdis,
         algdis,
         missing,
+        msig,
         nsec3,
     ]
     tld.configure()
@@ -235,6 +254,7 @@ def bootstrap():
                 dsdis,
                 algdis,
                 missing,
+                msig,
                 nsec3,
                 alt,
                 fakemirror,
@@ -507,11 +527,20 @@ def test_zonemd_nsec3(ns3):
 
 def test_zonemd_missing(ns3):
     """
-    ensure that a zone with the ZONEMD stripped, but still present in
-    NSEC, is not accepted
+    ensure that:
+    - a zone with the ZONEMD stripped, but still present in NSEC,
+      is not accepted (fail-dnssec mode)
+    - a zone with the RRSIG(ZONEMD) stripped, but otherwise signed,
+      is not accepted (fail mode)
     """
     with ns3.watch_log_from_start() as watcher:
         watcher.wait_for_line(Re("missing.tld/IN.*Transfer status"))
     msg = isctest.query.create("missing.tld", "SOA", rd=False)
+    res = isctest.query.udp(msg, ns3.ip)
+    isctest.check.servfail(res)
+
+    with ns3.watch_log_from_start() as watcher:
+        watcher.wait_for_line(Re("missing-sig.tld/IN.*Transfer status"))
+    msg = isctest.query.create("missing-sig.tld", "SOA", rd=False)
     res = isctest.query.udp(msg, ns3.ip)
     isctest.check.servfail(res)
