@@ -65,7 +65,7 @@ def bootstrap():
         NS1,
         options=[
             "allow-update { any; }",
-            "dnssec-policy nsec",
+            "dnssec-policy nsec-inline",
         ],
     )
     unozm.configure()
@@ -75,7 +75,7 @@ def bootstrap():
         NS1,
         options=[
             "allow-update { any; }",
-            "dnssec-policy nsec",
+            "dnssec-policy nsec-inline",
         ],
     )
     uzm.configure()
@@ -113,9 +113,22 @@ def bootstrap():
     )
     unsup.configure()
 
+    changettl = Zone(
+        "update-ttl-change",
+        NS1,
+        options=[
+            'key-directory "keys"',
+            "allow-update { any; }",
+            "dnssec-policy default",
+        ],
+    )
+    changettl.configure()
+
     return {
         "trust_anchors": root.trust_anchors(),
-        "zones": zones([root, tld, mirror, nozm, unozm, uzm, uzmdef, uzmno, unsup]),
+        "zones": zones(
+            [root, tld, mirror, nozm, unozm, uzm, uzmdef, uzmno, unsup, changettl]
+        ),
     }
 
 
@@ -398,3 +411,54 @@ def test_zonemd_update_soa_unsigned(ns1):
 
     assert zonemd1 != zonemd2
     assert zonemd2.serial == 9999
+
+
+def test_zonemd_update_ttl_change(ns1):
+    """
+    Test that TTL changes to ZONEMD records are properly processed
+    by sync_secure_journal.  These require special handling as the
+    actual records from the unsigned zone are not passed through.
+    Add a ZONEMD with a TTL of 300 and verify that the signed
+    instance returns records with a TTL of 300.  Update the TTL by
+    adding a second ZONEMD using a second hash and a TTL of 600.
+    We should see a TTL change and an additional ZONEMD record.
+    """
+    with ns1.watch_log_from_here() as watcher:
+        up = update.UpdateMessage("update-ttl-change.")
+        up.add(
+            "update-ttl-change.",
+            300,
+            "ZONEMD",
+            "0 1 1 000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        )
+        res = isctest.query.tcp(up, ns1.ip)
+        isctest.check.noerror(res)
+        watcher.wait_for_line(
+            "zone_needdump: zone update-ttl-change/IN (signed): enter"
+        )
+
+    msg = isctest.query.create("update-ttl-change", "ZONEMD")
+    res = isctest.query.udp(msg, ns1.ip)
+    isctest.check.noerror(res)
+    isctest.check.rr_count_eq(res.answer, 2)
+    assert res.answer[0].ttl == 300
+
+    with ns1.watch_log_from_here() as watcher:
+        up = update.UpdateMessage("update-ttl-change.")
+        up.add(
+            "update-ttl-change.",
+            600,
+            "ZONEMD",
+            "0 1 2 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        )
+        res = isctest.query.tcp(up, ns1.ip)
+        isctest.check.noerror(res)
+        watcher.wait_for_line(
+            "zone_needdump: zone update-ttl-change/IN (signed): enter"
+        )
+
+    msg = isctest.query.create("update-ttl-change", "ZONEMD")
+    res = isctest.query.udp(msg, ns1.ip)
+    isctest.check.noerror(res)
+    isctest.check.rr_count_eq(res.answer, 3)
+    assert res.answer[0].ttl == 600
