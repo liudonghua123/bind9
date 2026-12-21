@@ -159,3 +159,12 @@ def test_nslookup_any(nslookup, named_port, ns1):
     assert result.out.grep(
         Re("(origin = ns1.example.net|nameserver = ns1.example.net)")
     )
+
+
+def test_nslookup_chaos_bigaddr(nslookup, ans2):
+    """
+    Check that a class-CH address lookup prints long addresses correctly.
+    """
+    result = nslookup(f"-class=CH example.com {ans2.ip}")
+    ch_addr = f"{'a'*60}\\.{'b'*60}\\.{'c'*60}\\.{'d'*60}\\. 12345"
+    assert result.out.grep(ch_addr)
