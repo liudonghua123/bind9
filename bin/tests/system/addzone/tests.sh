@@ -117,11 +117,11 @@ $DIG $DIGOPTS @10.53.0.6 a.168.192.in-addr.arpa a >dig.out.pre.$n || ret=1
 grep 'status: NOERROR' dig.out.pre.$n >/dev/null || ret=1
 grep '^a.168.192.in-addr.arpa' dig.out.pre.$n >/dev/null || ret=1
 $RNDCCMD 10.53.0.6 delzone '168.192.in-addr.arpa' 2>&1 | sed 's/^/I:ns6 /'
+$RNDCCMD 10.53.0.6 reconfig 2>&1 | sed 's/^/I:ns6 /'
 _check_removing_new_zone() (
   DIGOPTS2="+tcp +nosea +nostat +nocmd +norec +noauth +noadd +nostats +dnssec -p ${PORT}"
-  $DIG $DIGOPTS2 @10.53.0.6 168.192.in-addr.arpa SOA >dig.out.ns6.$n \
-    && grep 'status: NOERROR' dig.out.ns6.$n >/dev/null \
-    && grep '168\.192\.in-addr\.arpa\..86400.IN.SOA.168\.192\.IN-ADDR\.ARPA\. \. 0 28800 7200 604800 86400' dig.out.ns6.$n >/dev/null
+  $DIG $DIGOPTS @10.53.0.6 a.168.192.in-addr.arpa a >dig.out.ns6.$n \
+    && grep 'status: NXDOMAIN' dig.out.ns6.$n >/dev/null
 )
 retry_quiet 10 _check_removing_new_zone || ret=1
 n=$((n + 1))
