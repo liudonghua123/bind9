@@ -14980,9 +14980,11 @@ sync_secure_journal(dns_zone_t *zone, dns_zone_t *raw, dns_journal_t *journal,
 	dns_difftuple_t *tuple = NULL;
 	dns_difftuple_t *soatuple = NULL;
 	dns_diffop_t op = DNS_DIFFOP_ADD;
+	dns_rdataset_t rdataset = DNS_RDATASET_INIT;
 	int n_soa = 0;
 	bool add_zonemd[DNS_ZONEMD_DIGEST_MAX] = { 0 };
 	bool delete_zonemd[DNS_ZONEMD_DIGEST_MAX] = { 0 };
+	bool zonemd_ttl_set = false;
 	uint32_t zonemd_ttl = 0;
 	dns_dbnode_t *node = NULL;
 
@@ -15065,6 +15067,7 @@ sync_secure_journal(dns_zone_t *zone, dns_zone_t *raw, dns_journal_t *journal,
 						n_soa == 2;
 					if (n_soa == 2) {
 						zonemd_ttl = ttl;
+						zonemd_ttl_set = true;
 					}
 					break;
 				default:
@@ -15102,12 +15105,48 @@ sync_secure_journal(dns_zone_t *zone, dns_zone_t *raw, dns_journal_t *journal,
 		CHECK(result);
 	}
 
+	/*
+	 * If the ZONEMD TTL is changing update it othewise find the current TTL
+	 * if there isn't one the SOA's TTL.
+	 */
+	CHECK(dns_db_getoriginnode(db, &node));
+	result = dns_db_findrdataset(db, node, version, dns_rdatatype_zonemd, 0,
+				     0, &rdataset, NULL);
+	if (result == ISC_R_SUCCESS) {
+		if (zonemd_ttl_set && zonemd_ttl != rdataset.ttl) {
+			DNS_RDATASET_FOREACH(&rdataset) {
+				dns_rdata_t rdata = DNS_RDATA_INIT;
+				dns_rdataset_current(&rdataset, &rdata);
+				dns_difftuple_create(diff->mctx, DNS_DIFFOP_DEL,
+						     &zone->origin,
+						     rdataset.ttl, &rdata,
+						     &tuple);
+				dns_diff_append(&pending, &tuple);
+				dns_difftuple_create(diff->mctx, DNS_DIFFOP_DEL,
+						     &zone->origin, zonemd_ttl,
+						     &rdata, &tuple);
+				dns_diff_append(&pending, &tuple);
+			}
+		} else {
+			zonemd_ttl = rdataset.ttl;
+		}
+	} else {
+		dns_rdataset_cleanup(&rdataset);
+		result = dns_db_findrdataset(db, node, version,
+					     dns_rdatatype_soa, 0, 0, &rdataset,
+					     NULL);
+		if (result == ISC_R_SUCCESS) {
+			zonemd_ttl = rdataset.ttl;
+		}
+	}
+	dns_rdataset_cleanup(&rdataset);
+	dns_db_detachnode(&node);
+
 	for (size_t i = 0; i < ARRAY_SIZE(add_zonemd); i++) {
 		if (add_zonemd[i] && delete_zonemd[i]) {
 			/* ZONEMD for this digest type is unchanged */
 		} else if (delete_zonemd[i]) {
 			/* Delete matching current ZONEMD */
-			dns_rdataset_t rdataset = DNS_RDATASET_INIT;
 			CHECK(dns_db_getoriginnode(db, &node));
 			result = dns_db_findrdataset(db, node, version,
 						     dns_rdatatype_zonemd, 0, 0,
@@ -15129,9 +15168,8 @@ sync_secure_journal(dns_zone_t *zone, dns_zone_t *raw, dns_journal_t *journal,
 					continue;
 				}
 				dns_difftuple_create(diff->mctx, DNS_DIFFOP_DEL,
-						     &zone->origin,
-						     rdataset.ttl, &rdata,
-						     &tuple);
+						     &zone->origin, zonemd_ttl,
+						     &rdata, &tuple);
 				dns_diff_append(&pending, &tuple);
 			}
 			dns_rdataset_disassociate(&rdataset);
