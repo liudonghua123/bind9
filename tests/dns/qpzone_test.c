@@ -1004,6 +1004,38 @@ add_record(dns_db_t *db, const char *owner, dns_rdatatype_t rdtype,
 	}
 }
 
+ISC_RUN_TEST_IMPL(activeempty_namespace_boundary) {
+	dns_db_t *db = NULL;
+	dns_fixedname_t fqname;
+	qpz_search_t search;
+	qpznode_t *node = NULL;
+
+	isc_result_t result = dns__qpzone_create(
+		isc_g_mctx, &example_org_name, dns_dbtype_zone,
+		dns_rdataclass_in, 0, NULL, NULL, &db);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	add_record(db, "a.example.org.", dns_rdatatype_nsec,
+		   "example.org. NSEC");
+
+	qpzonedb_t *qpdb = (qpzonedb_t *)db;
+	qpz_search_init(&search, qpdb, qpdb->current_version, 0);
+	dns_qpmulti_query(qpdb->tree, &search.qpr);
+	dns_test_namefromstring("z.example.org.", &fqname);
+	dns_name_t *qname = dns_fixedname_name(&fqname);
+	result = dns_qp_lookup(&search.qpr, qname, DNS_DBNAMESPACE_NORMAL,
+			       &search.iter, NULL, NULL, NULL);
+	assert_int_equal(result, DNS_R_PARTIALMATCH);
+	assert_false(activeempty(&search, &search.iter, qname));
+
+	/* The successor walk must stop at the first NSEC index node. */
+	result = dns_qpiter_current(&search.iter, (void **)&node, NULL);
+	dns_qpread_destroy(qpdb->tree, &search.qpr);
+	assert_int_equal(result, ISC_R_SUCCESS);
+	assert_ptr_equal(node, qpdb->nsec_origin);
+
+	dns_db_detach(&db);
+}
+
 /*
  * Create 'name' in the database's tree the way findnodeintree() does,
  * except for its origin check, so the test can reproduce a database that
@@ -1491,6 +1523,7 @@ ISC_TEST_ENTRY(unscheduled_resign)
 ISC_TEST_ENTRY(diffop_add_sub)
 ISC_TEST_ENTRY(wildcard_foundname)
 ISC_TEST_ENTRY(wildcard_no_delegation)
+ISC_TEST_ENTRY(activeempty_namespace_boundary)
 ISC_TEST_ENTRY(nodes_outside_zone)
 ISC_TEST_ENTRY(diffop_addresign)
 ISC_TEST_ENTRY(superseded_in_version)

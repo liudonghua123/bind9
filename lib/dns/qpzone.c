@@ -2856,23 +2856,21 @@ qpzone_setup_delegation(qpz_search_t *search, dns_name_t *foundname,
 typedef enum { FORWARD, BACK } direction_t;
 
 /*
- * Step backwards or forwards through the database until we find a
- * node with data in it for the desired version. If 'nextname' is not NULL,
- * and we found a predecessor or successor, save the name we found in it.
- * Return true if we found a predecessor or successor.
+ * Walk the normal namespace in the given direction, starting at the
+ * current node. Return the first node with data in the desired version.
  */
 static bool
 step(qpz_search_t *search, dns_qpiter_t *it, direction_t direction,
      qpznode_t **node_p) {
 	REQUIRE(node_p != NULL && *node_p == NULL);
 
-	qpznode_t *node = NULL, *previous_node = NULL;
-	isc_result_t result = ISC_R_SUCCESS;
+	qpznode_t *node = NULL;
+	isc_result_t result;
 
 	result = dns_qpiter_current(it, (void **)&node, NULL);
-	while (result == ISC_R_SUCCESS) {
-		previous_node = node;
-
+	while (result == ISC_R_SUCCESS &&
+	       node->nspace == DNS_DBNAMESPACE_NORMAL)
+	{
 		isc_rwlock_t *nlock = qpzone_get_lock(node);
 		isc_rwlocktype_t nlocktype = isc_rwlocktype_none;
 		dns_vecheader_t *found = NULL;
@@ -2883,7 +2881,8 @@ step(qpz_search_t *search, dns_qpiter_t *it, direction_t direction,
 		}
 		NODE_UNLOCK(nlock, &nlocktype);
 		if (found != NULL) {
-			break;
+			*node_p = node;
+			return true;
 		}
 
 		if (direction == FORWARD) {
@@ -2891,13 +2890,6 @@ step(qpz_search_t *search, dns_qpiter_t *it, direction_t direction,
 		} else {
 			result = dns_qpiter_prev(it, (void **)&node, NULL);
 		}
-	};
-
-	if (result == ISC_R_SUCCESS) {
-		if (previous_node != NULL) {
-			*node_p = previous_node;
-		}
-		return true;
 	}
 
 	return false;
