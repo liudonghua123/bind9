@@ -65,7 +65,7 @@ def bootstrap():
         NS1,
         options=[
             "allow-update { any; }",
-            "dnssec-policy nsec",
+            "dnssec-policy nsec-inline",
         ],
     )
     unozm.configure()
@@ -75,7 +75,7 @@ def bootstrap():
         NS1,
         options=[
             "allow-update { any; }",
-            "dnssec-policy nsec",
+            "dnssec-policy nsec-inline",
         ],
     )
     uzm.configure()
@@ -113,9 +113,22 @@ def bootstrap():
     )
     unsup.configure()
 
+    changettl = Zone(
+        "update-ttl-change",
+        NS1,
+        options=[
+            'key-directory "keys"',
+            "allow-update { any; }",
+            "dnssec-policy default",
+        ],
+    )
+    changettl.configure()
+
     return {
         "trust_anchors": root.trust_anchors(),
-        "zones": zones([root, tld, mirror, nozm, unozm, uzm, uzmdef, uzmno, unsup]),
+        "zones": zones(
+            [root, tld, mirror, nozm, unozm, uzm, uzmdef, uzmno, unsup, changettl]
+        ),
     }
 
 
@@ -380,3 +393,37 @@ def test_zonemd_update_unsupported(ns1):
     msg = isctest.query.create("unsup", "ZONEMD")
     res = isctest.query.udp(msg, ns1.ip)
     isctest.check.empty_answer(res)
+
+
+def test_zonemd_update_ttl_change(ns1):
+    up = update.UpdateMessage("update-ttl-change.")
+    up.add(
+        "update-ttl-change.",
+        300,
+        "ZONEMD",
+        "0 1 1 000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    )
+    res = isctest.query.tcp(up, ns1.ip)
+    isctest.check.noerror(res)
+
+    msg = isctest.query.create("update-ttl-change", "ZONEMD")
+    res = isctest.query.udp(msg, ns1.ip)
+    isctest.check.noerror(res)
+    isctest.check.rr_count_eq(res.answer, 2)
+    assert res.answer[0].ttl == 300
+
+    up = update.UpdateMessage("update-ttl-change.")
+    up.add(
+        "update-ttl-change.",
+        600,
+        "ZONEMD",
+        "0 1 2 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    )
+    res = isctest.query.tcp(up, ns1.ip)
+    isctest.check.noerror(res)
+
+    msg = isctest.query.create("update-ttl-change", "ZONEMD")
+    res = isctest.query.udp(msg, ns1.ip)
+    isctest.check.noerror(res)
+    isctest.check.rr_count_eq(res.answer, 3)
+    assert res.answer[0].ttl == 600
