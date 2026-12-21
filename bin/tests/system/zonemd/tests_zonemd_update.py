@@ -396,6 +396,15 @@ def test_zonemd_update_unsupported(ns1):
 
 
 def test_zonemd_update_ttl_change(ns1):
+    """
+    Test that TTL changes to ZONEMD records are properly processed
+    by sync_secure_journal.  These require special handling as the
+    actual records from the unsigned zone are not passed through.
+    Add a ZONEMD with a TTL of 300 and verify that the signed
+    instance returns records with a TTL of 300.  Update the TTL by
+    adding a second ZONEMD using a second hash and a TTL of 600.
+    We should see a TTL change and an additional ZONEMD record.
+    """
     up = update.UpdateMessage("update-ttl-change.")
     up.add(
         "update-ttl-change.",
