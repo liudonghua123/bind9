@@ -406,15 +406,19 @@ def test_zonemd_update_ttl_change(ns1):
     adding a second ZONEMD using a second hash and a TTL of 600.
     We should see a TTL change and an additional ZONEMD record.
     """
-    up = update.UpdateMessage("update-ttl-change.")
-    up.add(
-        "update-ttl-change.",
-        300,
-        "ZONEMD",
-        "0 1 1 000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-    )
-    res = isctest.query.tcp(up, ns1.ip)
-    isctest.check.noerror(res)
+    with ns1.watch_log_from_here() as watcher:
+        up = update.UpdateMessage("update-ttl-change.")
+        up.add(
+            "update-ttl-change.",
+            300,
+            "ZONEMD",
+            "0 1 1 000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        )
+        res = isctest.query.tcp(up, ns1.ip)
+        isctest.check.noerror(res)
+        watcher.wait_for_line(
+            "zone_needdump: zone update-ttl-change/IN (signed): enter"
+        )
 
     msg = isctest.query.create("update-ttl-change", "ZONEMD")
     res = isctest.query.udp(msg, ns1.ip)
@@ -422,15 +426,19 @@ def test_zonemd_update_ttl_change(ns1):
     isctest.check.rr_count_eq(res.answer, 2)
     assert res.answer[0].ttl == 300
 
-    up = update.UpdateMessage("update-ttl-change.")
-    up.add(
-        "update-ttl-change.",
-        600,
-        "ZONEMD",
-        "0 1 2 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-    )
-    res = isctest.query.tcp(up, ns1.ip)
-    isctest.check.noerror(res)
+    with ns1.watch_log_from_here() as watcher:
+        up = update.UpdateMessage("update-ttl-change.")
+        up.add(
+            "update-ttl-change.",
+            600,
+            "ZONEMD",
+            "0 1 2 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        )
+        res = isctest.query.tcp(up, ns1.ip)
+        isctest.check.noerror(res)
+        watcher.wait_for_line(
+            "zone_needdump: zone update-ttl-change/IN (signed): enter"
+        )
 
     msg = isctest.query.create("update-ttl-change", "ZONEMD")
     res = isctest.query.udp(msg, ns1.ip)
