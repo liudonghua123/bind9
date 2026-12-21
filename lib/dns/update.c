@@ -2107,11 +2107,11 @@ next_state:
 
 		/* Record our changes for the journal. */
 		ISC_LIST_FOREACH(state->work.tuples, t, link) {
-			ISC_LIST_UNLINK(state->work.tuples, t, link);
+			dns_diff_unlink(&state->work, t);
 			dns_diff_appendminimal(diff, &t);
 		}
 		ISC_LIST_FOREACH(state->sig_diff.tuples, t, link) {
-			ISC_LIST_UNLINK(state->sig_diff.tuples, t, link);
+			dns_diff_unlink(&state->sig_diff, t);
 			dns_diff_appendminimal(diff, &t);
 		}
 		INSIST(ISC_LIST_EMPTY(state->sig_diff.tuples));
