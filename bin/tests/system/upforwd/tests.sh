@@ -372,6 +372,18 @@ if [ $ret != 0 ]; then
   echo_i "failed"
   status=$((status + ret))
 fi
+n=$((n + 1))
+
+# The zone was last refreshed from the second (Do53) primary; the update must
+# still be forwarded to the first primary using TLS, never in cleartext.
+echo_i "checking update forwarding used TLS for the TLS primary, first primary fails ($n)"
+ret=0
+grep "zone example3/IN: could not forward dynamic update to 10.53.0.1#${TLSPORT}: TLS peer certificate verification failed" ns3/named.run >/dev/null || ret=1
+if [ $ret != 0 ]; then
+  echo_i "failed"
+  status=$((status + ret))
+fi
+n=$((n + 1))
 
 if $FEATURETEST --enable-dnstap; then
   echo_i "checking DNSTAP logging of UPDATE forwarded update replies ($n)"
@@ -382,7 +394,6 @@ if $FEATURETEST --enable-dnstap; then
   status=$((status + ret))
   n=$((n + 1))
 fi
-n=$((n + 1))
 
 if test -f keyname; then
   echo_i "checking update forwarding with sig0 (Do53 -> Do53) ($n)"
