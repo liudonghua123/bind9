@@ -380,3 +380,21 @@ def test_zonemd_update_unsupported(ns1):
     msg = isctest.query.create("unsup", "ZONEMD")
     res = isctest.query.udp(msg, ns1.ip)
     isctest.check.empty_answer(res)
+
+
+def test_zonemd_update_soa_unsigned(ns1):
+    msg = isctest.query.create("unsigned-zm-default", "ZONEMD")
+    res = isctest.query.udp(msg, ns1.ip)
+    zonemd1 = res.answer[0][0]
+
+    ns1.rndc("signing -serial 9999 unsigned-zm-default")
+
+    for _ in range(5):
+        res = isctest.query.udp(msg, ns1.ip)
+        zonemd2 = res.answer[0][0]
+        if zonemd2.serial == 9999:
+            break
+        time.sleep(0.5)
+
+    assert zonemd1 != zonemd2
+    assert zonemd2.serial == 9999
