@@ -1,0 +1,26 @@
+options {
+	{% include_indented "_common/options.conf.j2" %}
+	recursion no;
+	dnssec-validation no;
+};
+
+{% include "_common/controls.conf.j2" %}
+
+key "partner" {
+	algorithm hmac-sha256;
+	secret "cGFydG5lciBtYXkgY2hhbmdlIENEUyBhdCB0aGUgYXBleC4=";
+};
+
+zone "example" {
+	type primary;
+	file "example.db";
+	dnssec-policy default;
+	update-policy {
+		grant partner name example. CDS CSYNC;
+	};
+};
+
+zone "victim" {
+	type primary;
+	file "victim.db";
+};

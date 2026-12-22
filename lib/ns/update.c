@@ -212,7 +212,6 @@ struct update {
  */
 
 typedef struct {
-	dns_zone_t *zone;
 	dns_db_t *db;
 	dns_dbversion_t *ver;
 	dns_diff_t *diff;
@@ -226,6 +225,56 @@ typedef struct {
 } add_rr_prepare_ctx_t;
 
 /**************************************************************************/
+
+/*%
+ * The keys that the zone being updated uses for signing.  Loading them
+ * means reading the key directories of the zone, so it is done at most
+ * once per update request, the first time dnskey_inuse() needs them.
+ */
+typedef struct {
+	dns_zone_t *zone;
+	dns_dnsseckeylist_t keys;
+	isc_result_t result; /* ISC_R_UNSET until the keys are loaded. */
+} zonekeys_t;
+
+static void
+zonekeys_init(dns_zone_t *zone, zonekeys_t *zonekeys) {
+	*zonekeys = (zonekeys_t){
+		.zone = zone,
+		.keys = ISC_LIST_INITIALIZER,
+		.result = ISC_R_UNSET,
+	};
+}
+
+static void
+zonekeys_clear(zonekeys_t *zonekeys) {
+	ISC_LIST_FOREACH(zonekeys->keys, key, link) {
+		ISC_LIST_UNLINK(zonekeys->keys, key, link);
+		dns_dnsseckey_destroy(dns_zone_getmctx(zonekeys->zone), &key);
+	}
+}
+
+/*%
+ * Check if the DNSKEY, CDNSKEY or CDS record 'rdata' belongs to a key
+ * that the zone uses for signing; see dns_zone_dnskey_inkeys().
+ */
+static isc_result_t
+dnskey_inuse(zonekeys_t *keys, dns_rdata_t *rdata, bool *inuse) {
+	*inuse = false;
+
+	if (keys->result == ISC_R_UNSET) {
+		keys->result = dns_zone_findmatchingkeys(keys->zone,
+							 &keys->keys, 0);
+	}
+	if (keys->result != ISC_R_SUCCESS) {
+		return keys->result;
+	}
+
+	return dns_zone_dnskey_inuse(keys->zone, &keys->keys, rdata, inuse);
+}
+
+/**************************************************************************/
+
 /*
  * Forward declarations.
  */
@@ -671,7 +720,7 @@ cleanup_node:
  * against an update RR 'update_rr'.
  */
 typedef bool
-rr_predicate(dns_zone_t *zone, dns_rdata_t *update_rr, dns_rdata_t *db_rr);
+rr_predicate(zonekeys_t *keys, dns_rdata_t *update_rr, dns_rdata_t *db_rr);
 
 static isc_result_t
 count_action(void *data, rr_t *rr ISC_ATTR_UNUSED) {
@@ -1155,7 +1204,7 @@ temp_check(isc_mem_t *mctx, dns_diff_t *temp, dns_db_t *db,
 
 typedef struct {
 	rr_predicate *predicate;
-	dns_zone_t *zone;
+	zonekeys_t *keys;
 	dns_db_t *db;
 	dns_dbversion_t *ver;
 	dns_diff_t *diff;
@@ -1172,7 +1221,7 @@ typedef struct {
  * an RRSIG nor an NSEC3PARAM nor a NSEC.
  */
 static bool
-type_not_soa_nor_ns_p(dns_zone_t *zone ISC_ATTR_UNUSED,
+type_not_soa_nor_ns_p(zonekeys_t *keys ISC_ATTR_UNUSED,
 		      dns_rdata_t *update_rr ISC_ATTR_UNUSED,
 		      dns_rdata_t *db_rr) {
 	return (db_rr->type != dns_rdatatype_soa &&
@@ -1188,7 +1237,7 @@ type_not_soa_nor_ns_p(dns_zone_t *zone ISC_ATTR_UNUSED,
  * Return true iff 'db_rr' is neither a RRSIG nor a NSEC.
  */
 static bool
-type_not_dnssec(dns_zone_t *zone ISC_ATTR_UNUSED,
+type_not_dnssec(zonekeys_t *keys ISC_ATTR_UNUSED,
 		dns_rdata_t *update_rr ISC_ATTR_UNUSED, dns_rdata_t *db_rr) {
 	return (db_rr->type != dns_rdatatype_rrsig &&
 		db_rr->type != dns_rdatatype_nsec)
@@ -1200,7 +1249,7 @@ type_not_dnssec(dns_zone_t *zone ISC_ATTR_UNUSED,
  * Return true always.
  */
 static bool
-true_p(dns_zone_t *zone ISC_ATTR_UNUSED, dns_rdata_t *update_rr ISC_ATTR_UNUSED,
+true_p(zonekeys_t *keys ISC_ATTR_UNUSED, dns_rdata_t *update_rr ISC_ATTR_UNUSED,
        dns_rdata_t *db_rr ISC_ATTR_UNUSED) {
 	return true;
 }
@@ -1210,10 +1259,10 @@ true_p(dns_zone_t *zone ISC_ATTR_UNUSED, dns_rdata_t *update_rr ISC_ATTR_UNUSED,
  * of a key that is being used for signing.
  */
 static bool
-rr_not_dnskey_inuse(dns_zone_t *zone, dns_rdata_t *update_rr ISC_ATTR_UNUSED,
+rr_not_dnskey_inuse(zonekeys_t *keys, dns_rdata_t *update_rr ISC_ATTR_UNUSED,
 		    dns_rdata_t *db_rr) {
 	isc_result_t result;
-	bool dnskey_inuse = false;
+	bool inuse = false;
 
 	if (dns_rdatatype_iskeymaterial(db_rr->type)) {
 		/*
@@ -1233,18 +1282,18 @@ rr_not_dnskey_inuse(dns_zone_t *zone, dns_rdata_t *update_rr ISC_ATTR_UNUSED,
 		 * Currently we treat a check failure as the key was not
 		 * in use.
 		 */
-		CHECK(dns_zone_dnskey_inuse(zone, db_rr, &dnskey_inuse));
+		CHECK(dnskey_inuse(keys, db_rr, &inuse));
 	}
 
 cleanup:
-	return !dnskey_inuse;
+	return !inuse;
 }
 
 /*%
  * Return true iff the two RRs have identical rdata.
  */
 static bool
-rr_equal_p(dns_zone_t *zone ISC_ATTR_UNUSED, dns_rdata_t *update_rr,
+rr_equal_p(zonekeys_t *keys ISC_ATTR_UNUSED, dns_rdata_t *update_rr,
 	   dns_rdata_t *db_rr) {
 	/*
 	 * XXXRTH  This is not a problem, but we should consider creating
@@ -1267,7 +1316,7 @@ rr_equal_p(dns_zone_t *zone ISC_ATTR_UNUSED, dns_rdata_t *update_rr,
  * rollover by only requiring that the new RRSIG be added.
  */
 static bool
-replaces_p(dns_zone_t *zone ISC_ATTR_UNUSED, dns_rdata_t *update_rr,
+replaces_p(zonekeys_t *keys ISC_ATTR_UNUSED, dns_rdata_t *update_rr,
 	   dns_rdata_t *db_rr) {
 	dns_rdata_rrsig_t updatesig, dbsig;
 	isc_result_t result;
@@ -1338,19 +1387,19 @@ replaces_p(dns_zone_t *zone ISC_ATTR_UNUSED, dns_rdata_t *update_rr,
 }
 
 static bool
-apex_special_processing_any(dns_zone_t *zone, dns_rdata_t *update_rr,
+apex_special_processing_any(zonekeys_t *keys, dns_rdata_t *update_rr,
 			    dns_rdata_t *db_rr) {
-	return rr_not_dnskey_inuse(zone, update_rr, db_rr) &&
-	       type_not_soa_nor_ns_p(zone, update_rr, db_rr);
+	return rr_not_dnskey_inuse(keys, update_rr, db_rr) &&
+	       type_not_soa_nor_ns_p(keys, update_rr, db_rr);
 }
 
 static bool
-apex_special_processing(dns_zone_t *zone, dns_rdata_t *update_rr,
+apex_special_processing(zonekeys_t *keys, dns_rdata_t *update_rr,
 			dns_rdata_t *db_rr) {
 	if (db_rr->type != update_rr->type) {
 		return false;
 	}
-	return apex_special_processing_any(zone, update_rr, db_rr);
+	return apex_special_processing_any(keys, update_rr, db_rr);
 }
 
 /*%
@@ -1359,7 +1408,7 @@ apex_special_processing(dns_zone_t *zone, dns_rdata_t *update_rr,
 static isc_result_t
 delete_if_action(void *data, rr_t *rr) {
 	conditional_delete_ctx_t *ctx = data;
-	if ((*ctx->predicate)(ctx->zone, ctx->update_rr, &rr->rdata)) {
+	if ((*ctx->predicate)(ctx->keys, ctx->update_rr, &rr->rdata)) {
 		isc_result_t result;
 		result = update_one_rr(ctx->db, ctx->ver, ctx->diff,
 				       DNS_DIFFOP_DEL, ctx->name, rr->ttl,
@@ -1378,12 +1427,12 @@ delete_if_action(void *data, rr_t *rr) {
  * deletions in 'diff'.
  */
 static isc_result_t
-delete_if(rr_predicate *predicate, dns_zone_t *zone, dns_db_t *db,
+delete_if(rr_predicate *predicate, zonekeys_t *keys, dns_db_t *db,
 	  dns_dbversion_t *ver, const dns_name_t *name, dns_rdatatype_t type,
 	  dns_rdatatype_t covers, dns_rdata_t *update_rr, dns_diff_t *diff) {
 	conditional_delete_ctx_t ctx;
 	ctx.predicate = predicate;
-	ctx.zone = zone;
+	ctx.keys = keys;
 	ctx.db = db;
 	ctx.ver = ver;
 	ctx.diff = diff;
@@ -1424,7 +1473,7 @@ add_rr_prepare_action(void *data, rr_t *rr) {
 	 * If this RR is "equal" to the update RR, it should
 	 * be deleted before the update RR is added.
 	 */
-	if (replaces_p(ctx->zone, ctx->update_rr, &rr->rdata)) {
+	if (replaces_p(NULL, ctx->update_rr, &rr->rdata)) {
 		dns_difftuple_create(ctx->del_diff.mctx, DNS_DIFFOP_DEL,
 				     ctx->oldname, rr->ttl, &rr->rdata, &tuple);
 		dns_diff_append(&ctx->del_diff, &tuple);
@@ -1975,8 +2024,7 @@ cleanup:
  */
 
 static isc_result_t
-remove_orphaned_ds(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *newver,
-		   dns_diff_t *diff) {
+remove_orphaned_ds(dns_db_t *db, dns_dbversion_t *newver, dns_diff_t *diff) {
 	isc_result_t result;
 	bool ns_exists;
 	dns_diff_t temp_diff;
@@ -1998,7 +2046,7 @@ remove_orphaned_ds(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *newver,
 		{
 			continue;
 		}
-		CHECK(delete_if(true_p, zone, db, newver, &tuple->name,
+		CHECK(delete_if(true_p, NULL, db, newver, &tuple->name,
 				dns_rdatatype_ds, dns_rdatatype_none, NULL,
 				&temp_diff));
 	}
@@ -2654,9 +2702,11 @@ update_action(void *arg) {
 	uint32_t maxrecords;
 	uint64_t records;
 	bool is_inline, is_maintain, is_signing;
+	zonekeys_t zonekeys;
 
 	dns_diff_init(mctx, &diff);
 	dns_diff_init(mctx, &temp);
+	zonekeys_init(zone, &zonekeys);
 
 	CHECK(dns_zone_getdb(zone, &db));
 	zonename = dns_db_origin(db);
@@ -2992,7 +3042,6 @@ update_action(void *arg) {
 			/* Prepare the affected RRset for the addition. */
 			{
 				add_rr_prepare_ctx_t ctx;
-				ctx.zone = zone;
 				ctx.db = db;
 				ctx.ver = ver;
 				ctx.diff = &diff;
@@ -3052,21 +3101,21 @@ update_action(void *arg) {
 				if (dns_name_equal(name, zonename)) {
 					CHECK(delete_if(
 						apex_special_processing_any,
-						zone, db, ver, name,
+						&zonekeys, db, ver, name,
 						dns_rdatatype_any,
 						dns_rdatatype_none, &rdata,
 						&diff));
 				} else {
-					CHECK(delete_if(type_not_dnssec, zone,
-							db, ver, name,
-							dns_rdatatype_any,
+					CHECK(delete_if(type_not_dnssec,
+							&zonekeys, db, ver,
+							name, dns_rdatatype_any,
 							dns_rdatatype_none,
 							&rdata, &diff));
 				}
 			} else if (dns_name_equal(name, zonename)) {
 				CHECK(delete_if(
-					apex_special_processing, zone, db, ver,
-					name, dns_rdatatype_any,
+					apex_special_processing, &zonekeys, db,
+					ver, name, dns_rdatatype_any,
 					dns_rdatatype_none, &rdata, &diff));
 			} else {
 				if (isc_log_wouldlog(LOGLEVEL_PROTOCOL)) {
@@ -3082,7 +3131,7 @@ update_action(void *arg) {
 						   "deleting rrset at '%s' %s",
 						   namestr, typestr);
 				}
-				CHECK(delete_if(true_p, zone, db, ver, name,
+				CHECK(delete_if(true_p, NULL, db, ver, name,
 						rdata.type, covers, &rdata,
 						&diff));
 			}
@@ -3121,8 +3170,8 @@ update_action(void *arg) {
 				 */
 				if (dns_rdatatype_iskeymaterial(rdata.type)) {
 					bool inuse = false;
-					CHECK(dns_zone_dnskey_inuse(
-						zone, &rdata, &inuse));
+					CHECK(dnskey_inuse(&zonekeys, &rdata,
+							   &inuse));
 					if (inuse) {
 						char typebuf
 							[DNS_RDATATYPE_FORMATSIZE];
@@ -3144,7 +3193,7 @@ update_action(void *arg) {
 					     sizeof(typestr));
 			update_log(client, zone, LOGLEVEL_PROTOCOL,
 				   "deleting an RR at %s %s", namestr, typestr);
-			CHECK(delete_if(rr_equal_p, zone, db, ver, name,
+			CHECK(delete_if(rr_equal_p, NULL, db, ver, name,
 					rdata.type, covers, &rdata, &diff));
 		}
 	}
@@ -3201,7 +3250,7 @@ update_action(void *arg) {
 
 		CHECK(check_mx(client, zone, db, ver, &diff));
 
-		CHECK(remove_orphaned_ds(zone, db, ver, &diff));
+		CHECK(remove_orphaned_ds(db, ver, &diff));
 
 		CHECK(rrset_exists(db, ver, zonename, dns_rdatatype_dnskey,
 				   dns_rdatatype_none, &has_dnskey));
@@ -3311,6 +3360,7 @@ cleanup:
 common:
 	dns_diff_clear(&temp);
 	dns_diff_clear(&diff);
+	zonekeys_clear(&zonekeys);
 
 	if (oldver != NULL) {
 		dns_db_closeversion(db, &oldver, false);
