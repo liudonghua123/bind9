@@ -396,7 +396,6 @@ struct fetchctx {
 	dns_adbfind_t *altfind;
 	dns_adbaddrinfolist_t forwaddrs;
 	dns_adbaddrinfolist_t altaddrs;
-	dns_forwarderlist_t forwarders;
 	dns_fwdpolicy_t fwdpolicy;
 	isc_sockaddrlist_t bad;
 	ISC_LIST(struct tried) edns;
@@ -2520,9 +2519,7 @@ resquery_send(resquery_t *query) {
 	 * Set RD if the client has requested that we do a recursive
 	 * query, or if we're sending to a forwarder.
 	 */
-	if ((query->options & DNS_FETCHOPT_RECURSIVE) != 0 ||
-	    ISFORWARDER(query->addrinfo))
-	{
+	if (ISFORWARDER(query->addrinfo)) {
 		fctx->qmessage->flags |= DNS_MESSAGEFLAG_RD;
 	}
 
@@ -3534,57 +3531,57 @@ fctx_getaddresses_allowed(fetchctx_t *fctx) {
 
 static isc_result_t
 fctx_getaddresses_forwarders(fetchctx_t *fctx) {
+	isc_result_t result;
 	dns_resolver_t *res = fctx->res;
-	/*
-	 * If this fctx has forwarders, use them; otherwise use any
-	 * selective forwarders specified in the view; otherwise use the
-	 * resolver's forwarders (if any).
-	 */
-	dns_forwarder_t *fwd = ISC_LIST_HEAD(fctx->forwarders);
-	if (fwd == NULL) {
-		dns_forwarders_t *forwarders = NULL;
-		dns_name_t *name = fctx->name;
-		dns_name_t suffix;
-		isc_result_t result;
+	dns_forwarder_t *fwd = NULL;
+	dns_forwarders_t *forwarders = NULL;
+	dns_name_t suffix = DNS_NAME_INITEMPTY;
+	dns_name_t *name = fctx->name;
 
+	if ((fctx->options & DNS_FETCHOPT_PRIMING) != 0 &&
+	    fctx->fwdpolicy != dns_fwdpolicy_only)
+	{
 		/*
-		 * DS records are found in the parent server.
-		 * Strip label to get the correct forwarder (if any).
+		 * For priming queries, we prefer to avoid forwarders,
+		 * because they might return minimal answers, and then we
+		 * wouldn't get the addresses from the ADDITIONAL section.
+		 * We use one only if the policy requires it.
 		 */
-		if (dns_rdatatype_atparent(fctx->type) &&
-		    dns_name_belowroot(name))
-		{
-			unsigned int labels;
-			dns_name_init(&suffix);
-			labels = dns_name_countlabels(name);
-			dns_name_getlabelsequence(name, 1, labels - 1, &suffix);
-			name = &suffix;
-		}
+		return DNS_R_CONTINUE;
+	}
 
-		result = dns_fwdtable_find(res->view->fwdtable, name,
-					   &forwarders);
-		if (result == ISC_R_SUCCESS || result == DNS_R_PARTIALMATCH) {
-			fwd = ISC_LIST_HEAD(forwarders->fwdrs);
-			fctx->fwdpolicy = forwarders->fwdpolicy;
-			dns_name_copy(&forwarders->name, fctx->fwdname);
-			if (fctx->fwdpolicy == dns_fwdpolicy_only &&
-			    isstrictsubdomain(&forwarders->name, fctx->domain))
-			{
-				fcount_decr(fctx);
-				dns_name_copy(&forwarders->name, fctx->domain);
-				result = fcount_incr(fctx, true);
-				if (result != ISC_R_SUCCESS) {
-					dns_forwarders_detach(&forwarders);
-					return result;
-				}
+	/*
+	 * DS records are found in the parent server.
+	 * Strip label to get the correct forwarder (if any).
+	 */
+	if (dns_rdatatype_atparent(fctx->type) && dns_name_belowroot(name)) {
+		unsigned int labels;
+		labels = dns_name_countlabels(name);
+		dns_name_getlabelsequence(name, 1, labels - 1, &suffix);
+		name = &suffix;
+	}
+
+	result = dns_fwdtable_find(res->view->fwdtable, name, &forwarders);
+	if (result == ISC_R_SUCCESS || result == DNS_R_PARTIALMATCH) {
+		fwd = ISC_LIST_HEAD(forwarders->fwdrs);
+		fctx->fwdpolicy = forwarders->fwdpolicy;
+		dns_name_copy(&forwarders->name, fctx->fwdname);
+		if (fctx->fwdpolicy == dns_fwdpolicy_only &&
+		    isstrictsubdomain(&forwarders->name, fctx->domain))
+		{
+			fcount_decr(fctx);
+			dns_name_copy(&forwarders->name, fctx->domain);
+			result = fcount_incr(fctx, true);
+			if (result != ISC_R_SUCCESS) {
+				dns_forwarders_detach(&forwarders);
+				return result;
 			}
-			dns_forwarders_detach(&forwarders);
 		}
+		dns_forwarders_detach(&forwarders);
 	}
 
 	while (fwd != NULL) {
-		isc_result_t result;
-		dns_adbaddrinfo_t *ai;
+		dns_adbaddrinfo_t *ai = NULL;
 		if ((isc_sockaddr_pf(&fwd->addr) == AF_INET &&
 		     res->dispatches4 == NULL) ||
 
@@ -3621,6 +3618,14 @@ fctx_getaddresses_forwarders(fetchctx_t *fctx) {
 		}
 	next:
 		fwd = ISC_LIST_NEXT(fwd, link);
+	}
+
+	if (fctx->fwdpolicy == dns_fwdpolicy_only) {
+		/*
+		 * COMPLETE means we're only forwarding and won't
+		 * need any regular name servers.
+		 */
+		return ISC_R_COMPLETE;
 	}
 
 	return DNS_R_CONTINUE;
@@ -3873,28 +3878,15 @@ fctx_getaddresses(fetchctx_t *fctx) {
 	INSIST(ISC_LIST_EMPTY(fctx->forwaddrs));
 	INSIST(ISC_LIST_EMPTY(fctx->altaddrs));
 
-	/*
-	 * Skip forwarders only if DNS_FETCHOPT_NOFORWARD is not set or if the
-	 * forwarding policy doesn't allow us to not forward.
-	 *
-	 * This is currently used to make sure that priming query gets root
-	 * servers' IP addresses in ADDITIONAL section.
-	 */
-	if ((fctx->options & DNS_FETCHOPT_NOFORWARD) == 0 ||
-	    (fctx->fwdpolicy == dns_fwdpolicy_only))
-	{
-		result = fctx_getaddresses_forwarders(fctx);
-		if (result != DNS_R_CONTINUE) {
-			return result;
-		}
-
-		/*
-		 * If the forwarding policy is "only", we don't need the
-		 * addresses of the nameservers.
-		 */
-		if (fctx->fwdpolicy == dns_fwdpolicy_only) {
-			goto out;
-		}
+	/* Forwarding? */
+	result = fctx_getaddresses_forwarders(fctx);
+	switch (result) {
+	case ISC_R_COMPLETE:
+		goto out;
+	case DNS_R_CONTINUE:
+		break;
+	default:
+		return result;
 	}
 
 	/*
@@ -4952,7 +4944,6 @@ fctx__create(dns_resolver_t *res, isc_loop_t *loop, const dns_name_t *name,
 			      .altfinds = ISC_LIST_INITIALIZER,
 			      .forwaddrs = ISC_LIST_INITIALIZER,
 			      .altaddrs = ISC_LIST_INITIALIZER,
-			      .forwarders = ISC_LIST_INITIALIZER,
 			      .bad = ISC_LIST_INITIALIZER,
 			      .edns = ISC_LIST_INITIALIZER,
 			      .validators = ISC_LIST_INITIALIZER,
@@ -10313,9 +10304,9 @@ dns_resolver_prime(dns_resolver_t *res) {
 		LOCK(&res->primelock);
 		result = dns_resolver_createfetch(
 			res, dns_rootname, dns_rdatatype_ns, NULL, NULL, NULL,
-			NULL, 0, DNS_FETCHOPT_NOFORWARD | DNS_FETCHOPT_PRIMING,
-			0, NULL, NULL, NULL, isc_loop(), prime_done, res, NULL,
-			rdataset, NULL, &res->primefetch);
+			NULL, 0, DNS_FETCHOPT_PRIMING, 0, NULL, NULL, NULL,
+			isc_loop(), prime_done, res, NULL, rdataset, NULL,
+			&res->primefetch);
 		UNLOCK(&res->primelock);
 
 		if (result != ISC_R_SUCCESS) {
