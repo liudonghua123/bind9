@@ -39,12 +39,12 @@ dns_zonefetch_run(void *arg) {
 	view = dns_zone_getview(zone);
 	loop = dns_zone_getloop(zone);
 
-	INSIST(view != NULL);
-	INSIST(loop != NULL);
-
 	if (dns__zone_exiting(zone)) {
 		CLEANUP(ISC_R_SHUTTINGDOWN);
 	}
+
+	INSIST(view != NULL);
+	INSIST(loop != NULL);
 
 	CHECK(fetch->fetchmethods.start_fetch(fetch));
 	if (isc_log_wouldlog(ISC_LOG_DEBUG(3))) {
