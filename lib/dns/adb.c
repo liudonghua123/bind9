@@ -2304,7 +2304,7 @@ dump_adb(dns_adb_t *adb, FILE *f, bool debug, isc_stdtime_t now) {
 	fprintf(f, "; [edns success/timeout]\n");
 	fprintf(f, "; [plain success/timeout]\n;\n");
 	if (debug) {
-		fprintf(f, "; addr %p, references %" PRIuFAST32 "\n", adb,
+		fprintf(f, "; addr %p, references %" PRIref "\n", adb,
 			isc_refcount_current(&adb->references));
 	}
 
@@ -2384,7 +2384,7 @@ dump_entry(FILE *f, dns_adb_t *adb, dns_adbentry_t *entry, bool debug,
 	isc_netaddr_format(&netaddr, addrbuf, sizeof(addrbuf));
 
 	if (debug) {
-		fprintf(f, ";\t%p: refcnt %" PRIuFAST32 "\n", entry,
+		fprintf(f, ";\t%p: refcnt %" PRIref "\n", entry,
 			isc_refcount_current(&entry->references));
 	}
 

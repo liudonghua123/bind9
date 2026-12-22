@@ -614,7 +614,7 @@ make_empty_lookup(void) {
 
 	looknew->magic = DIG_LOOKUP_MAGIC;
 
-	debug("make_empty_lookup() = %p->references = %" PRIuFAST32, looknew,
+	debug("make_empty_lookup() = %p->references = %" PRIref, looknew,
 	      isc_refcount_current(&looknew->references));
 
 	return looknew;
@@ -1585,7 +1585,7 @@ _lookup_attach(dig_lookup_t *lookup, dig_lookup_t **lookupp, const char *file,
 	REQUIRE(DIG_VALID_LOOKUP(lookup));
 	REQUIRE(lookupp != NULL && *lookupp == NULL);
 
-	debug("%s:%u:lookup_attach(%p) = %" PRIuFAST32, file, line, lookup,
+	debug("%s:%u:lookup_attach(%p) = %" PRIref, file, line, lookup,
 	      isc_refcount_current(&lookup->references) + 1);
 
 	(void)isc_refcount_increment(&lookup->references);
@@ -1601,7 +1601,7 @@ _lookup_detach(dig_lookup_t **lookupp, const char *file, unsigned int line) {
 	dig_lookup_t *lookup = *lookupp;
 	*lookupp = NULL;
 
-	debug("%s:%u:lookup_detach(%p) = %" PRIuFAST32, file, line, lookup,
+	debug("%s:%u:lookup_detach(%p) = %" PRIref, file, line, lookup,
 	      isc_refcount_current(&lookup->references) - 1);
 
 	if (isc_refcount_decrement(&lookup->references) == 1) {
@@ -1627,7 +1627,7 @@ destroy_lookup(dig_lookup_t *lookup) {
  */
 static void
 destroy_query(dig_query_t *query, const char *file, unsigned int line) {
-	debug("%s:%u:destroy_query(%p) = %" PRIuFAST32, file, line, query,
+	debug("%s:%u:destroy_query(%p) = %" PRIref, file, line, query,
 	      isc_refcount_current(&query->references));
 
 	isc_refcount_destroy(&query->references);
@@ -1651,7 +1651,7 @@ _query_attach(dig_query_t *source, dig_query_t **targetp, const char *file,
 	REQUIRE(DIG_VALID_QUERY(source));
 	REQUIRE(targetp != NULL && *targetp == NULL);
 
-	debug("%s:%u:query_attach(%p) = %" PRIuFAST32, file, line, source,
+	debug("%s:%u:query_attach(%p) = %" PRIref, file, line, source,
 	      isc_refcount_current(&source->references) + 1);
 
 	(void)isc_refcount_increment(&source->references);
@@ -1677,7 +1677,7 @@ _query_detach(dig_query_t **queryp, const char *file, unsigned int line) {
 		query_detach(&lookup->current_query);
 	}
 
-	debug("%s:%u:query_detach(%p) = %" PRIuFAST32, file, line, query,
+	debug("%s:%u:query_detach(%p) = %" PRIref, file, line, query,
 	      isc_refcount_current(&query->references) - 1);
 
 	if (isc_refcount_decrement(&query->references) == 1) {
@@ -2078,7 +2078,7 @@ _new_query(dig_lookup_t *lookup, char *servname, char *userarg,
 
 	isc_refcount_init(&query->references, 1);
 
-	debug("%s:%u:new_query(%p) = %" PRIuFAST32, file, line, query,
+	debug("%s:%u:new_query(%p) = %" PRIref, file, line, query,
 	      isc_refcount_current(&query->references));
 
 	if (query->recvspace == NULL) {
@@ -2668,7 +2668,7 @@ send_done(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 	debug("send_done(%p, %s, %p)", handle, isc_result_totext(eresult), arg);
 
 	isc_refcount_decrement0(&sendcount);
-	debug("sendcount=%" PRIuFAST32, isc_refcount_current(&sendcount));
+	debug("sendcount=%" PRIref, isc_refcount_current(&sendcount));
 
 	INSIST(!free_now);
 
@@ -3065,7 +3065,7 @@ send_udp(dig_query_t *query) {
 
 	isc_nm_send(query->handle, &r, send_done, sendquery);
 	isc_refcount_increment0(&sendcount);
-	debug("sendcount=%" PRIuFAST32, isc_refcount_current(&sendcount));
+	debug("sendcount=%" PRIref, isc_refcount_current(&sendcount));
 
 	/* XXX qrflag, print_query, etc... */
 	if (query->lookup->qr) {
@@ -3182,7 +3182,7 @@ udp_ready(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 	query->handle = handle;
 	isc_nmhandle_attach(handle, &query->readhandle);
 	isc_refcount_increment0(&recvcount);
-	debug("recvcount=%" PRIuFAST32, isc_refcount_current(&recvcount));
+	debug("recvcount=%" PRIref, isc_refcount_current(&recvcount));
 
 	if (local_timeout == 0) {
 		local_timeout = UDP_TIMEOUT * 1000;
@@ -3360,8 +3360,7 @@ force_next(dig_query_t *query) {
 
 	if (query->readhandle != NULL) {
 		isc_refcount_decrement0(&recvcount);
-		debug("recvcount=%" PRIuFAST32,
-		      isc_refcount_current(&recvcount));
+		debug("recvcount=%" PRIref, isc_refcount_current(&recvcount));
 	}
 
 	if (l->ns_search_only) {
@@ -3416,7 +3415,7 @@ launch_next_query(dig_query_t *query) {
 
 	isc_nmhandle_attach(query->handle, &query->readhandle);
 	isc_refcount_increment0(&recvcount);
-	debug("recvcount=%" PRIuFAST32, isc_refcount_current(&recvcount));
+	debug("recvcount=%" PRIref, isc_refcount_current(&recvcount));
 
 	if (local_timeout == 0) {
 		local_timeout = TCP_TIMEOUT * 1000;
@@ -3467,8 +3466,7 @@ launch_next_query(dig_query_t *query) {
 		isc_nmhandle_attach(query->handle, &query->sendhandle);
 		isc_nm_send(query->handle, &r, send_done, sendquery);
 		isc_refcount_increment0(&sendcount);
-		debug("sendcount=%" PRIuFAST32,
-		      isc_refcount_current(&sendcount));
+		debug("sendcount=%" PRIref, isc_refcount_current(&sendcount));
 
 		/* XXX qrflag, print_query, etc... */
 		if (l->qr) {
@@ -3886,7 +3884,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 	      region, arg);
 
 	isc_refcount_decrement0(&recvcount);
-	debug("recvcount=%" PRIuFAST32, isc_refcount_current(&recvcount));
+	debug("recvcount=%" PRIref, isc_refcount_current(&recvcount));
 
 	lookup_attach(query->lookup, &l);
 
@@ -4107,8 +4105,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 		 * also attached
 		 */
 		isc_refcount_increment0(&recvcount);
-		debug("recvcount=%" PRIuFAST32,
-		      isc_refcount_current(&recvcount));
+		debug("recvcount=%" PRIref, isc_refcount_current(&recvcount));
 		isc_nm_read(handle, recv_done, query);
 		goto keep_query;
 	}
@@ -4169,8 +4166,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 				expect, got);
 
 		isc_refcount_increment0(&recvcount);
-		debug("recvcount=%" PRIuFAST32,
-		      isc_refcount_current(&recvcount));
+		debug("recvcount=%" PRIref, isc_refcount_current(&recvcount));
 		isc_nm_read(handle, recv_done, query);
 		goto keep_query;
 	}
@@ -4222,7 +4218,7 @@ recv_done(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
 				 * query->readhandle is also attached
 				 */
 				isc_refcount_increment0(&recvcount);
-				debug("recvcount=%" PRIuFAST32,
+				debug("recvcount=%" PRIref,
 				      isc_refcount_current(&recvcount));
 				isc_nm_read(handle, recv_done, query);
 				goto keep_query;

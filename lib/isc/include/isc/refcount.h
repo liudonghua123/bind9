@@ -29,7 +29,12 @@
  * counting.  The isc_refcount_t type must not be accessed directly.
  */
 
-typedef atomic_uint_fast32_t isc_refcount_t;
+typedef _Atomic(uint32_t) isc_refcount_t;
+
+/** \def PRIref
+ *  \brief printf() conversion specifier for a reference counter value.
+ */
+#define PRIref PRIu32
 
 #define ISC_REFCOUNT_INITIALIZER(a) (a)
 
@@ -66,7 +71,7 @@ typedef atomic_uint_fast32_t isc_refcount_t;
  */
 #define isc_refcount_increment0(target)                    \
 	({                                                 \
-		uint_fast32_t __v;                         \
+		uint32_t __v;                              \
 		__v = atomic_fetch_add_release(target, 1); \
 		INSIST(__v < UINT32_MAX);                  \
 		__v;                                       \
@@ -79,7 +84,7 @@ typedef atomic_uint_fast32_t isc_refcount_t;
  */
 #define isc_refcount_increment(target)                     \
 	({                                                 \
-		uint_fast32_t __v;                         \
+		uint32_t __v;                              \
 		__v = atomic_fetch_add_release(target, 1); \
 		INSIST(__v > 0 && __v < UINT32_MAX);       \
 		__v;                                       \
@@ -92,28 +97,28 @@ typedef atomic_uint_fast32_t isc_refcount_t;
  */
 #define isc_refcount_decrement(target)                     \
 	({                                                 \
-		uint_fast32_t __v;                         \
+		uint32_t __v;                              \
 		__v = atomic_fetch_sub_acq_rel(target, 1); \
 		INSIST(__v > 0);                           \
 		__v;                                       \
 	})
 
-#define isc_refcount_decrementz(target)                               \
-	do {                                                          \
-		uint_fast32_t _refs = isc_refcount_decrement(target); \
-		ISC_INSIST(_refs == 1);                               \
+#define isc_refcount_decrementz(target)                          \
+	do {                                                     \
+		uint32_t _refs = isc_refcount_decrement(target); \
+		ISC_INSIST(_refs == 1);                          \
 	} while (0)
 
-#define isc_refcount_decrement1(target)                               \
-	do {                                                          \
-		uint_fast32_t _refs = isc_refcount_decrement(target); \
-		ISC_INSIST(_refs > 1);                                \
+#define isc_refcount_decrement1(target)                          \
+	do {                                                     \
+		uint32_t _refs = isc_refcount_decrement(target); \
+		ISC_INSIST(_refs > 1);                           \
 	} while (0)
 
-#define isc_refcount_decrement0(target)                               \
-	do {                                                          \
-		uint_fast32_t _refs = isc_refcount_decrement(target); \
-		ISC_INSIST(_refs > 0);                                \
+#define isc_refcount_decrement0(target)                          \
+	do {                                                     \
+		uint32_t _refs = isc_refcount_decrement(target); \
+		ISC_INSIST(_refs > 0);                           \
 	} while (0)
 
 #define ISC__REFCOUNT_TRACE_DECL(name, stat)                               \
@@ -133,61 +138,57 @@ typedef atomic_uint_fast32_t isc_refcount_t;
 #define ISC_REFCOUNT_STATIC_TRACE_DECL(name) \
 	ISC__REFCOUNT_TRACE_DECL(name, static inline)
 
-#define ISC__REFCOUNT_TRACE_IMPL(name, destroy, stat)                      \
-	stat name##_t *name##__ref(name##_t *ptr, const char *func,        \
-				   const char *file, unsigned int line) {  \
-		REQUIRE(ptr != NULL);                                      \
-		uint_fast32_t refs =                                       \
-			isc_refcount_increment(&ptr->references) + 1;      \
-		fprintf(stderr,                                            \
-			"%s:%s:%s:%u:t%" PRItid                            \
-			":%p->references = %" PRIuFAST32 "\n",             \
-			__func__, func, file, line, isc_tid(), ptr, refs); \
-		return (ptr);                                              \
-	}                                                                  \
-                                                                           \
-	stat void name##__unref(name##_t *ptr, const char *func,           \
-				const char *file, unsigned int line) {     \
-		REQUIRE(ptr != NULL);                                      \
-		uint_fast32_t refs =                                       \
-			isc_refcount_decrement(&ptr->references) - 1;      \
-		if (refs == 0) {                                           \
-			isc_refcount_destroy(&ptr->references);            \
-			destroy(ptr);                                      \
-		}                                                          \
-		fprintf(stderr,                                            \
-			"%s:%s:%s:%u:t%" PRItid                            \
-			":%p->references = %" PRIuFAST32 "\n",             \
-			__func__, func, file, line, isc_tid(), ptr, refs); \
-	}                                                                  \
-	stat void name##__attach(name##_t *ptr, name##_t **ptrp,           \
-				 const char *func, const char *file,       \
-				 unsigned int line) {                      \
-		REQUIRE(ptrp != NULL && *ptrp == NULL);                    \
-		uint_fast32_t refs =                                       \
-			isc_refcount_increment(&ptr->references) + 1;      \
-		fprintf(stderr,                                            \
-			"%s:%s:%s:%u:t%" PRItid                            \
-			":%p->references = %" PRIuFAST32 "\n",             \
-			__func__, func, file, line, isc_tid(), ptr, refs); \
-		*ptrp = ptr;                                               \
-	}                                                                  \
-                                                                           \
-	stat void name##__detach(name##_t **ptrp, const char *func,        \
-				 const char *file, unsigned int line) {    \
-		REQUIRE(ptrp != NULL && *ptrp != NULL);                    \
-		name##_t *ptr = *ptrp;                                     \
-		*ptrp = NULL;                                              \
-		uint_fast32_t refs =                                       \
-			isc_refcount_decrement(&ptr->references) - 1;      \
-		if (refs == 0) {                                           \
-			isc_refcount_destroy(&ptr->references);            \
-			destroy(ptr);                                      \
-		}                                                          \
-		fprintf(stderr,                                            \
-			"%s:%s:%s:%u:t%" PRItid                            \
-			":%p->references = %" PRIuFAST32 "\n",             \
-			__func__, func, file, line, isc_tid(), ptr, refs); \
+#define ISC__REFCOUNT_TRACE_IMPL(name, destroy, stat)                         \
+	stat name##_t *name##__ref(name##_t *ptr, const char *func,           \
+				   const char *file, unsigned int line) {     \
+		REQUIRE(ptr != NULL);                                         \
+		uint32_t refs = isc_refcount_increment(&ptr->references) + 1; \
+		fprintf(stderr,                                               \
+			"%s:%s:%s:%u:t%" PRItid ":%p->references = %" PRIref  \
+			"\n",                                                 \
+			__func__, func, file, line, isc_tid(), ptr, refs);    \
+		return (ptr);                                                 \
+	}                                                                     \
+                                                                              \
+	stat void name##__unref(name##_t *ptr, const char *func,              \
+				const char *file, unsigned int line) {        \
+		REQUIRE(ptr != NULL);                                         \
+		uint32_t refs = isc_refcount_decrement(&ptr->references) - 1; \
+		if (refs == 0) {                                              \
+			isc_refcount_destroy(&ptr->references);               \
+			destroy(ptr);                                         \
+		}                                                             \
+		fprintf(stderr,                                               \
+			"%s:%s:%s:%u:t%" PRItid ":%p->references = %" PRIref  \
+			"\n",                                                 \
+			__func__, func, file, line, isc_tid(), ptr, refs);    \
+	}                                                                     \
+	stat void name##__attach(name##_t *ptr, name##_t **ptrp,              \
+				 const char *func, const char *file,          \
+				 unsigned int line) {                         \
+		REQUIRE(ptrp != NULL && *ptrp == NULL);                       \
+		uint32_t refs = isc_refcount_increment(&ptr->references) + 1; \
+		fprintf(stderr,                                               \
+			"%s:%s:%s:%u:t%" PRItid ":%p->references = %" PRIref  \
+			"\n",                                                 \
+			__func__, func, file, line, isc_tid(), ptr, refs);    \
+		*ptrp = ptr;                                                  \
+	}                                                                     \
+                                                                              \
+	stat void name##__detach(name##_t **ptrp, const char *func,           \
+				 const char *file, unsigned int line) {       \
+		REQUIRE(ptrp != NULL && *ptrp != NULL);                       \
+		name##_t *ptr = *ptrp;                                        \
+		*ptrp = NULL;                                                 \
+		uint32_t refs = isc_refcount_decrement(&ptr->references) - 1; \
+		if (refs == 0) {                                              \
+			isc_refcount_destroy(&ptr->references);               \
+			destroy(ptr);                                         \
+		}                                                             \
+		fprintf(stderr,                                               \
+			"%s:%s:%s:%u:t%" PRItid ":%p->references = %" PRIref  \
+			"\n",                                                 \
+			__func__, func, file, line, isc_tid(), ptr, refs);    \
 	}
 
 #define ISC_REFCOUNT_TRACE_IMPL(name, destroy) \
