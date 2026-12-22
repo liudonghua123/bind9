@@ -817,10 +817,6 @@ proxyudp_get_send_req(isc_mem_t *mctx, isc_nmsocket_t *sock,
 static void
 proxyudp_put_send_req(isc_mem_t *mctx, proxyudp_send_req_t *send_req,
 		      const bool force_destroy) {
-	if (send_req->outbuf != NULL) {
-		/* clear the buffer to reuse it further */
-		isc_buffer_clear(send_req->outbuf);
-	}
 	/*
 	 * Attempt to put the object for reuse later if we are not
 	 * wrapping up.
@@ -829,20 +825,22 @@ proxyudp_put_send_req(isc_mem_t *mctx, proxyudp_send_req_t *send_req,
 		isc_nmsocket_t *sock = send_req->proxyhandle->sock;
 		sock->proxy.nsending--;
 		isc_nmhandle_detach(&send_req->proxyhandle);
+		/*
+		 * Recycled the object, or otherwise destroy it.
+		 */
 		if (sock->proxy.send_req == NULL) {
+			if (send_req->outbuf != NULL) {
+				/* clear the buffer to reuse it further */
+				isc_buffer_clear(send_req->outbuf);
+			}
 			sock->proxy.send_req = send_req;
-			/*
-			 * An object has been recycled,
-			 * if not - we are going to destroy it.
-			 */
 			return;
-		}
-	} else {
-		if (send_req->outbuf != NULL) {
-			isc_buffer_free(&send_req->outbuf);
 		}
 	}
 
+	if (send_req->outbuf != NULL) {
+		isc_buffer_free(&send_req->outbuf);
+	}
 	isc_mem_put(mctx, send_req, sizeof(*send_req));
 }
 
