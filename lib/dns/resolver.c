@@ -10129,12 +10129,10 @@ spillattimer_countdown(void *arg) {
 	REQUIRE(VALID_RESOLVER(res));
 
 	if (atomic_load(&res->exiting)) {
-		isc_timer_destroy(&res->spillattimer);
 		return;
 	}
 
 	LOCK(&res->lock);
-	INSIST(!atomic_load_acquire(&res->exiting));
 	if (res->spillat > res->spillatmin) {
 		spillat = --res->spillat;
 	}
