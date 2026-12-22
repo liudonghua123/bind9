@@ -10134,7 +10134,6 @@ spillattimer_countdown(void *arg) {
 	}
 
 	LOCK(&res->lock);
-	INSIST(!atomic_load_acquire(&res->exiting));
 	if (res->spillat > res->spillatmin) {
 		spillat = --res->spillat;
 	}
