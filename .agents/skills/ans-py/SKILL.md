@@ -1,6 +1,6 @@
 ---
 name: ans-py
-description: House rules for the custom mock DNS servers of the BIND 9 system tests (`ansN/ans.py` on `isctest.asyncserver`), each with the commit that applied it, and how to verify a server rewrite with ans_diff. Use whenever you create, edit, review or port an `ans.py`, a shared `<test>_ans.py`, or code under `bin/tests/system/isctest/asyncserver/`.
+description: House rules for the custom mock DNS servers of the BIND 9 system tests (`ansN/ans.py` on `isctest.asyncserver`), each with the commit that applied it, and how to verify a server rewrite with ans_diff. Use whenever you create, edit, review or port an `ans.py`, a shared `<test>_ans.py`, or code under `bin/tests/system/isctest/asyncserver/`, including when reviewing a merge request or a system test that contains one.
 ---
 
 # Custom servers (`ans.py`) in the BIND 9 system tests
@@ -19,6 +19,8 @@ How the framework works is documented elsewhere and not repeated here:
   the features combine; the README says how to grep for them.
 
 A non-trivial change to an `ans.py` is best reviewed by someone from QA.
+When reviewing a server, go through every section of this guide, as when
+writing one.
 
 Servers are referred to as `<test>/ansN`: `filters/ans6` is
 `bin/tests/system/filters/ans6/ans.py`.
