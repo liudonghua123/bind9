@@ -11,8 +11,8 @@
 # See the COPYRIGHT file distributed with this work for additional
 # information regarding copyright ownership.
 
-# Fail the job if the kernel OOM killer ran during the tests.  Silent
-# otherwise.
+# Fail the job if the kernel OOM killer ran during the tests.  Report the
+# peak memory use either way.
 #
 # A SIGKILLed process logs nothing, and start.pl detaches the servers it
 # starts, so their exit status is lost too.  All that is left is a
@@ -33,6 +33,23 @@ read_file() {
   cat "$1" 2>/dev/null || true
 }
 
+# The Docker executor runs after_script by restarting the job's
+# container, which starts the cgroup counters from zero.  So the check
+# reads copies of them instead, which "oom-check.sh monitor" keeps while
+# the tests run; stopping it with SIGTERM makes it take a last copy.
+saved="${TMPDIR:-/tmp}/oom-check"
+if [ "${1:-}" = "monitor" ]; then
+  save() {
+    cp "$cgroup/memory.events" "$saved.events" 2>/dev/null \
+      && cp "$cgroup/memory.peak" "$saved.peak" 2>/dev/null
+  }
+  trap 'save; exit 0' TERM
+  while save; do
+    sleep 1
+  done
+  exit 0
+fi
+
 oom_kill_count() {
   awk '$1 == "oom_kill" { print $2 }'
 }
@@ -49,7 +66,7 @@ oom_messages() {
 # the kernel's messages.  The machine is fresh, so no baseline is needed.
 where="on this machine"
 if [ -r "$cgroup/memory.events" ]; then
-  kills=$(read_file "$cgroup/memory.events" | oom_kill_count)
+  kills=$(read_file "$saved.events" | oom_kill_count)
   where="in this container"
 elif [ -r /proc/vmstat ]; then
   kills=$(read_file /proc/vmstat | oom_kill_count)
@@ -59,12 +76,14 @@ fi
 
 # Only a cgroup keeps a high water mark, so jobs outside a container get
 # the kill check alone.
-peak=$(read_file "$cgroup/memory.peak")
+peak=$(read_file "$saved.peak")
 max=$(read_file "$cgroup/memory.max")
 
 percent=
 if [ -n "$peak" ] && [ "$max" -gt 0 ] 2>/dev/null; then
   percent=$((100 * peak / max))
+  echo "I:OOM check: peak memory use was ${percent}% of the container limit" \
+    "($((peak / 1048576)) of $((max / 1048576)) MiB)"
 fi
 
 if [ "${kills:-0}" -gt 0 ]; then

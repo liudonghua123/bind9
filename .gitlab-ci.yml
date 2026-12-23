@@ -554,8 +554,12 @@ stages:
     - ( if [ "${CI_DISPOSABLE_ENVIRONMENT}" = "true" ]; then sleep 3000; "$PYTHON" "${CI_PROJECT_DIR}/bind9-qa/ci/get_running_system_tests.py"; fi ) &
     - cd bin/tests/system
     - RET=0
+    - sh "$CI_PROJECT_DIR"/util/oom-check.sh monitor >/dev/null 2>&1 &
+    - OOM_MONITOR_PID=$!
     - >
       ("$PYTEST" --junit-xml="$CI_PROJECT_DIR"/junit_pytest.xml -n "$TEST_PARALLEL_JOBS" | tee pytest.out.txt) || RET=1
+    - kill "$OOM_MONITOR_PID" 2>/dev/null || true
+    - wait "$OOM_MONITOR_PID" || true
     - sh "$CI_PROJECT_DIR"/util/oom-check.sh || RET=1
     - >
       "$PYTHON" "$CI_PROJECT_DIR"/bind9-qa/ci/postprocess_junit_files.py "$CI_PROJECT_DIR"/junit_pytest.xml --output "$CI_PROJECT_DIR"/junit.xml
@@ -1673,11 +1677,25 @@ gcc:asan:
   <<: *fedora_45_amd64_image
   <<: *build_job
 
+# Out of the box, ASan holds up to 256 MiB of freed memory per process in
+# quarantine and gives every thread a fake stack of up to 11 MiB, and a
+# system test runs many named instances at once.  Merge request pipelines
+# shrink both, which leaves room for four tests at a time; other pipelines
+# keep ASan's defaults and run three.  ASAN_OPTIONS is merged with the
+# options built into the binaries.
+.asan-mr-variables: &asan_mr_variables
+  TEST_PARALLEL_JOBS: 4
+  ASAN_OPTIONS: "quarantine_size_mb=64:max_uar_stack_size_log=16"
+
 system:gcc:asan:
   variables:
     TEST_PARALLEL_JOBS: 3
   <<: *fedora_45_amd64_image
   <<: *system_test_job
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $REBASE_ONLY != "1"'
+      variables: *asan_mr_variables
+    - *default_triggering_rules_list
   needs:
     - job: gcc:asan
       artifacts: true
@@ -1700,7 +1718,15 @@ system:clang:asan:
     TEST_PARALLEL_JOBS: 3
   <<: *base_image
   <<: *system_test_job
-  <<: *extra_system_tests_triggering_rules
+  rules:
+    - *rule_tag
+    - *rule_source_other_than_mr
+    # A copy of *rule_mr_system_tests that also sets the variables; keep
+    # the two in sync.
+    - if: '$CI_MERGE_REQUEST_DIFF_BASE_SHA != null'
+      changes:
+        - 'bin/tests/system/**/*'
+      variables: *asan_mr_variables
   needs:
     - job: clang:asan
       artifacts: true
