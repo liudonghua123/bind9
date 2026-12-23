@@ -46,6 +46,25 @@
 
 #define MAX_DNS_MESSAGE_SIZE (UINT16_MAX)
 
+#define VALID_LISTENER(l) ISC_MAGIC_VALID(l, listener_magic)
+
+constexpr uint32_t listener_magic = ISC_MAGIC('T', 'L', 'S', 'l');
+
+struct isc_nm_tlslistener {
+	uint32_t magic;
+	isc_refcount_t references;
+	isc_mem_t *mctx;
+	isc_tlsctx_t *tlsctx;
+	isc_nm_accept_cb_t accept_cb;
+	void *accept_cbarg;
+	union {
+		isc_nm_proxystreamlistener_t *proxylistener;
+		isc_nm_tcplistener_t *tcplistener;
+	};
+	bool proxy;
+	bool closing;
+};
+
 #ifdef ISC_NETMGR_TRACE
 ISC_ATTR_UNUSED static const char *
 tls_status2str(int tls_status) {
@@ -118,15 +137,6 @@ tls_readcb(isc_nmhandle_t *handle, isc_result_t result, isc_region_t *region,
 
 static void
 async_tls_do_bio(isc_nmsocket_t *sock);
-
-static void
-tls_init_listener_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *ctx);
-
-static void
-tls_cleanup_listener_tlsctx(isc_nmsocket_t *listener);
-
-static isc_tlsctx_t *
-tls_get_listener_tlsctx(isc_nmsocket_t *listener, const isc_tid_t tid);
 
 static void
 tls_keep_client_tls_session(isc_nmsocket_t *sock);
@@ -894,151 +904,161 @@ tls_try_to_enable_tcp_nodelay(isc_nmsocket_t *tlssock) {
 
 static isc_result_t
 tlslisten_acceptcb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
-	isc_nmsocket_t *tlslistensock = (isc_nmsocket_t *)cbarg;
-	isc_nmsocket_t *tlssock = NULL;
-	isc_tlsctx_t *tlsctx = NULL;
+	isc_nm_tlslistener_t *listener = cbarg;
+	isc__networker_t *worker;
+	isc_nmsocket_t *sock;
 	isc_sockaddr_t local;
 
-	/* If accept() was unsuccessful we can't do anything */
 	if (result != ISC_R_SUCCESS) {
 		return result;
 	}
 
+	REQUIRE(VALID_LISTENER(listener));
 	REQUIRE(VALID_NMHANDLE(handle));
-	REQUIRE(VALID_NMSOCK(handle->sock));
-	REQUIRE(VALID_NMSOCK(tlslistensock));
-	REQUIRE(tlslistensock->type == isc_nm_tlslistener);
 
-	if (isc__nm_closing(handle->sock->worker)) {
+	worker = handle->sock->worker;
+	if (isc__nm_closing(worker)) {
 		return ISC_R_SHUTTINGDOWN;
 	} else if (isc__nmsocket_closing(handle->sock)) {
 		return ISC_R_CANCELED;
 	}
 
 	local = isc_nmhandle_localaddr(handle);
-	/*
-	 * We need to create a 'wrapper' tlssocket for this connection.
-	 */
-	tlssock = isc_mempool_get(handle->sock->worker->nmsocket_pool);
-	isc__nmsocket_init(tlssock, handle->sock->worker, isc_nm_tlssocket,
-			   &local, NULL);
-	isc__nmsocket_attach(tlslistensock, &tlssock->server);
+	sock = isc_mempool_get(worker->nmsocket_pool);
+	isc__nmsocket_init(sock, handle->sock->worker, isc_nm_tlssocket,
+			   &local);
 
-	/* We need to initialize SSL now to reference SSL_CTX properly */
-	tlsctx = tls_get_listener_tlsctx(tlslistensock, isc_tid());
-	RUNTIME_CHECK(tlsctx != NULL);
-	isc_tlsctx_attach(tlsctx, &tlssock->tlsstream.ctx);
-	tlssock->tlsstream.tls = isc_tls_create(tlssock->tlsstream.ctx);
-	if (tlssock->tlsstream.tls == NULL) {
-		tlssock->closed = true;
-		isc_tlsctx_free(&tlssock->tlsstream.ctx);
-		isc__nmsocket_detach(&tlssock->server);
-		isc__nmsocket_detach(&tlssock);
-		return ISC_R_TLSERROR;
+	isc_tlsctx_attach(listener->tlsctx, &sock->tlsstream.ctx);
+	sock->tlsstream.tls = isc_tls_create(sock->tlsstream.ctx);
+	if (sock->tlsstream.tls == NULL) {
+		CLEANUP(ISC_R_TLSERROR);
 	}
 
-	tlssock->accept_cb = tlslistensock->accept_cb;
-	tlssock->accept_cbarg = tlslistensock->accept_cbarg;
-	isc__nmsocket_attach(handle->sock, &tlssock->listener);
-	isc_nmhandle_attach(handle, &tlssock->outerhandle);
-	tlssock->peer = isc_nmhandle_peeraddr(handle);
-	tlssock->read_timeout = atomic_load_relaxed(&isc__netmgr->init);
+	sock->accept_cb = listener->accept_cb;
+	sock->accept_cbarg = listener->accept_cbarg;
+	isc__nmsocket_attach(handle->sock, &sock->listener);
+	isc_nmhandle_attach(handle, &sock->outerhandle);
+	sock->peer = isc_nmhandle_peeraddr(handle);
+	sock->read_timeout = atomic_load_relaxed(&isc__netmgr->init);
 
 	/*
 	 * Hold a reference to tlssock in the TCP socket: it will
 	 * detached in isc__nm_tls_cleanup_data().
 	 */
-	handle->sock->tlsstream.tlssocket = tlssock;
+	handle->sock->tlsstream.tlssocket = sock;
 
-	result = initialize_tls(tlssock, true);
+	result = initialize_tls(sock, true);
 	if (result != ISC_R_SUCCESS) {
-		isc__nmsocket_log(tlssock, ISC_LOG_ERROR,
+		isc__nmsocket_log(sock, ISC_LOG_ERROR,
 				  "TLS initialization failed: %s",
 				  isc_result_totext(result));
 		handle->sock->tlsstream.tlssocket = NULL;
-		isc_nmhandle_detach(&tlssock->outerhandle);
-		tlssock->closed = true;
-		isc_tlsctx_free(&tlssock->tlsstream.ctx);
-		isc__nmsocket_detach(&tlssock->listener);
-		isc__nmsocket_detach(&tlssock->server);
-		isc__nmsocket_detach(&tlssock);
-		return result;
+		isc_nmhandle_detach(&sock->outerhandle);
+		isc__nmsocket_detach(&sock->listener);
+		CLEANUP(result);
 	}
 
-	tls_try_to_enable_tcp_nodelay(tlssock);
+	tls_try_to_enable_tcp_nodelay(sock);
 
-	isc__nmhandle_set_manual_timer(tlssock->outerhandle, true);
-	tls_do_bio(tlssock, NULL, NULL, false);
+	isc__nmhandle_set_manual_timer(sock->outerhandle, true);
+	tls_do_bio(sock, NULL, NULL, false);
+	return result;
+
+cleanup:
+	sock->closed = true;
+	isc_tlsctx_free(&sock->tlsstream.ctx);
+	isc__nmsocket_detach(&sock->server);
+	isc__nmsocket_detach(&sock);
 	return result;
 }
+
+static void
+listener_destroy(isc_nm_tlslistener_t *listener) {
+	REQUIRE(listener->closing);
+	isc_refcount_destroy(&listener->references);
+	listener->magic = 0;
+	isc_mem_putanddetach(&listener->mctx, listener, sizeof(*listener));
+}
+
+ISC_REFCOUNT_IMPL(isc_nm_tlslistener, listener_destroy);
 
 isc_result_t
 isc_nm_listentls(uint32_t workers, isc_sockaddr_t *iface,
 		 isc_nm_accept_cb_t accept_cb, void *accept_cbarg, int backlog,
-		 isc_quota_t *quota, SSL_CTX *sslctx, bool proxy,
-		 isc_nmsocket_t **sockp) {
+		 isc_quota_t *quota, isc_tlsctx_t *tlsctx, bool proxy,
+		 isc_nm_tlslistener_t **listenerp) {
+	isc_nm_tlslistener_t *listener;
+	isc__networker_t *worker;
 	isc_result_t result;
-	isc_nmsocket_t *tlssock = NULL;
-	isc_nmsocket_t *tsock = NULL;
-	isc__networker_t *worker = isc__networker_current();
 
 	REQUIRE(isc_tid() == 0);
+	REQUIRE(listenerp != NULL && *listenerp == NULL);
 
+	worker = isc__networker_current();
 	if (isc__nm_closing(worker)) {
 		return ISC_R_SHUTTINGDOWN;
 	}
 
-	if (workers == 0) {
-		workers = isc__netmgr->nloops;
-	}
-	REQUIRE(workers <= isc__netmgr->nloops);
+	listener = isc_mem_get(worker->mctx, sizeof(*listener));
+	*listener = (isc_nm_tlslistener_t){
+		.magic = listener_magic,
+		.references = ISC_REFCOUNT_INITIALIZER(1),
+		.mctx = isc_mem_ref(worker->mctx),
+		.accept_cb = accept_cb,
+		.accept_cbarg = accept_cbarg,
+		.proxy = proxy,
+	};
 
-	tlssock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(tlssock, worker, isc_nm_tlslistener, iface, NULL);
-	tlssock->accept_cb = accept_cb;
-	tlssock->accept_cbarg = accept_cbarg;
-	tls_init_listener_tlsctx(tlssock, sslctx);
-	tlssock->tlsstream.tls = NULL;
+	isc_tlsctx_attach(tlsctx, &listener->tlsctx);
 
 	/*
-	 * tlssock will be a TLS 'wrapper' around an unencrypted stream.
+	 * tlssock will be a TLS wrapper around an unencrypted stream.
 	 * We set tlssock->outer to a socket listening for a TCP connection.
 	 */
 	if (proxy) {
-		result = isc_nm_listenproxystream(
-			workers, iface, tlslisten_acceptcb, tlssock, backlog,
-			quota, NULL, &tlssock->outer);
+		CHECK(isc_nm_listenproxystream(
+			workers, iface, tlslisten_acceptcb, listener, backlog,
+			quota, NULL, &listener->proxylistener));
 	} else {
-		result = isc_nm_listentcp(workers, iface, tlslisten_acceptcb,
-					  tlssock, backlog, quota,
-					  &tlssock->outer);
-	}
-	if (result != ISC_R_SUCCESS) {
-		tlssock->closed = true;
-		isc__nmsocket_detach(&tlssock);
-		return result;
+		CHECK(isc_nm_listentcp(workers, iface, tlslisten_acceptcb,
+				       listener, backlog, quota,
+				       &listener->tcplistener));
 	}
 
-	/* copy the actual port we're listening on into sock->iface */
-	if (isc_sockaddr_getport(iface) == 0) {
-		tlssock->iface = tlssock->outer->iface;
-	}
+	*listenerp = listener;
 
-	/* wait for listen result */
-	isc__nmsocket_attach(tlssock->outer, &tsock);
-	tlssock->result = result;
-	tlssock->active = true;
-	INSIST(tlssock->outer->tlsstream.tlslistener == NULL);
-	isc__nmsocket_attach(tlssock, &tlssock->outer->tlsstream.tlslistener);
-	isc__nmsocket_detach(&tsock);
-	INSIST(result != ISC_R_UNSET);
-	tlssock->nchildren = tlssock->outer->nchildren;
+	return ISC_R_SUCCESS;
 
-	if (result == ISC_R_SUCCESS) {
-		*sockp = tlssock;
-	}
-
+cleanup:
+	isc_tlsctx_free(&listener->tlsctx);
+	isc_mem_putanddetach(&listener->mctx, listener, sizeof(*listener));
 	return result;
+}
+
+void
+isc_nm_tlslistener_stop(isc_nm_tlslistener_t *listener) {
+	REQUIRE(VALID_LISTENER(listener));
+	REQUIRE(isc_tid() == 0);
+	REQUIRE(!listener->closing);
+
+	listener->closing = true;
+	if (listener->proxy) {
+		isc_nm_proxystreamlistener_stop(listener->proxylistener);
+		isc_nm_proxystreamlistener_detach(&listener->proxylistener);
+	} else {
+		isc_nm_tcplistener_stop(listener->tcplistener);
+		isc_nm_tcplistener_detach(&listener->tcplistener);
+	}
+}
+
+void
+isc_nm_tlslistener_replace_context(isc_nm_tlslistener_t *listener,
+				   isc_tlsctx_t *ctx) {
+	REQUIRE(VALID_LISTENER(listener));
+	REQUIRE(ctx != NULL);
+
+	isc_tlsctx_free(&listener->tlsctx);
+	isc_tlsctx_attach(ctx, &listener->tlsctx);
 }
 
 static void
@@ -1204,16 +1224,6 @@ isc__nm_tls_close(isc_nmsocket_t *sock) {
 	sock->tlsstream.state = TLS_CLOSED;
 }
 
-void
-isc__nm_tls_stoplistening(isc_nmsocket_t *sock) {
-	REQUIRE(VALID_NMSOCK(sock));
-	REQUIRE(sock->type == isc_nm_tlslistener);
-	REQUIRE(sock->tlsstream.tls == NULL);
-	REQUIRE(sock->tlsstream.ctx == NULL);
-
-	isc__nmsocket_stop(sock);
-}
-
 static void
 tcp_connected(isc_nmhandle_t *handle, isc_result_t result, void *cbarg);
 
@@ -1233,7 +1243,7 @@ isc_nm_tlsconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
 	}
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_tlssocket, local, NULL);
+	isc__nmsocket_init(sock, worker, isc_nm_tlssocket, local);
 	sock->connect_cb = connect_cb;
 	sock->connect_cbarg = connect_cbarg;
 	sock->connect_timeout = timeout;
@@ -1330,14 +1340,7 @@ error:
 
 void
 isc__nm_tls_cleanup_data(isc_nmsocket_t *sock) {
-	if ((sock->type == isc_nm_tcplistener ||
-	     sock->type == isc_nm_proxystreamlistener) &&
-	    sock->tlsstream.tlslistener != NULL)
-	{
-		isc__nmsocket_detach(&sock->tlsstream.tlslistener);
-	} else if (sock->type == isc_nm_tlslistener) {
-		tls_cleanup_listener_tlsctx(sock);
-	} else if (sock->type == isc_nm_tlssocket) {
+	if (sock->type == isc_nm_tlssocket) {
 		if (sock->tlsstream.tls != NULL) {
 			/*
 			 * Let's shut down the TLS session properly so that
@@ -1509,64 +1512,6 @@ isc__nm_tls_verify_tls_peer_result_string(const isc_nmhandle_t *handle) {
 	}
 
 	return isc_tls_verify_peer_result_string(sock->tlsstream.tls);
-}
-
-static void
-tls_init_listener_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *ctx) {
-	size_t nworkers;
-
-	REQUIRE(VALID_NMSOCK(listener));
-	REQUIRE(ctx != NULL);
-
-	nworkers = (size_t)isc_loopmgr_nloops();
-	INSIST(nworkers > 0);
-
-	listener->tlsstream.listener_tls_ctx = isc_mem_cget(
-		listener->worker->mctx, nworkers, sizeof(isc_tlsctx_t *));
-	listener->tlsstream.n_listener_tls_ctx = nworkers;
-	for (size_t i = 0; i < nworkers; i++) {
-		listener->tlsstream.listener_tls_ctx[i] = NULL;
-		isc_tlsctx_attach(ctx,
-				  &listener->tlsstream.listener_tls_ctx[i]);
-	}
-}
-
-static void
-tls_cleanup_listener_tlsctx(isc_nmsocket_t *listener) {
-	REQUIRE(VALID_NMSOCK(listener));
-
-	if (listener->tlsstream.listener_tls_ctx == NULL) {
-		return;
-	}
-
-	for (size_t i = 0; i < listener->tlsstream.n_listener_tls_ctx; i++) {
-		isc_tlsctx_free(&listener->tlsstream.listener_tls_ctx[i]);
-	}
-	isc_mem_cput(
-		listener->worker->mctx, listener->tlsstream.listener_tls_ctx,
-		listener->tlsstream.n_listener_tls_ctx, sizeof(isc_tlsctx_t *));
-	listener->tlsstream.n_listener_tls_ctx = 0;
-}
-
-static isc_tlsctx_t *
-tls_get_listener_tlsctx(isc_nmsocket_t *listener, const isc_tid_t tid) {
-	REQUIRE(VALID_NMSOCK(listener));
-	REQUIRE(tid >= 0);
-
-	if (listener->tlsstream.listener_tls_ctx == NULL) {
-		return NULL;
-	}
-
-	return listener->tlsstream.listener_tls_ctx[tid];
-}
-
-void
-isc__nm_async_tls_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx,
-			     const isc_tid_t tid) {
-	REQUIRE(tid >= 0);
-
-	isc_tlsctx_free(&listener->tlsstream.listener_tls_ctx[tid]);
-	isc_tlsctx_attach(tlsctx, &listener->tlsstream.listener_tls_ctx[tid]);
 }
 
 static void

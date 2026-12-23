@@ -240,7 +240,6 @@ ISC_LOOP_TEST_IMPL(udp_listener_child_ref) {
 	child = udp_listen_sock->children[0];
 	assert_non_null(child);
 	assert_int_equal(child->type, isc_nm_udpsocket);
-	assert_null(child->parent);
 
 	listener_refs = isc_refcount_current(&udp_listen_sock->references);
 	child_refs = isc_refcount_current(&child->references);

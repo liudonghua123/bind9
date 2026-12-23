@@ -90,7 +90,7 @@ struct controllistener {
 	named_controls_t *controls;
 	isc_mem_t *mctx;
 	isc_sockaddr_t address;
-	isc_nmsocket_t *sock;
+	isc_nm_tcplistener_t *tcplistener;
 	dns_acl_t *acl;
 	bool shuttingdown;
 	isc_refcount_t references;
@@ -179,7 +179,7 @@ static void
 free_listener(controllistener_t *listener) {
 	REQUIRE(listener->shuttingdown);
 	REQUIRE(ISC_LIST_EMPTY(listener->connections));
-	REQUIRE(listener->sock == NULL);
+	REQUIRE(listener->tcplistener == NULL);
 
 	free_controlkeylist(&listener->keys, listener->mctx);
 
@@ -220,8 +220,8 @@ shutdown_listener(void *arg) {
 		      ISC_LOG_NOTICE, "stopping command channel on %s",
 		      socktext);
 
-	isc_nm_stoplistening(listener->sock);
-	isc_nmsocket_close(&listener->sock);
+	isc_nm_tcplistener_stop(listener->tcplistener);
+	isc_nm_tcplistener_detach(&listener->tcplistener);
 	controllistener_detach(&listener);
 }
 
@@ -1099,7 +1099,7 @@ add_listener(named_controls_t *cp, controllistener_t **listenerp,
 
 	CHECK(isc_nm_listentcp(ISC_NM_LISTEN_ONE, &listener->address,
 			       control_newconn, listener, 5, NULL,
-			       &listener->sock));
+			       &listener->tcplistener));
 
 	isc_log_write(NAMED_LOGCATEGORY_GENERAL, NAMED_LOGMODULE_CONTROL,
 		      ISC_LOG_NOTICE, "command channel listening on %s",

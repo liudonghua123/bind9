@@ -41,8 +41,12 @@ static isc_sockaddr_t sockaddr ISC_ATTR_UNUSED;
 static int workers;
 
 static isc_tlsctx_t *tls_ctx = NULL;
-static isc_nmsocket_t *sock = NULL;
 static isc_nm_udplistener_t *udp_listener = NULL;
+static isc_nm_streamdnslistener_t *streamdns_listener = NULL;
+
+#if HAVE_LIBNGHTTP2
+static isc_nm_httplistener_t *http_listener = NULL;
+#endif
 
 static void
 read_cb(isc_nmhandle_t *handle, isc_result_t eresult, isc_region_t *region,
@@ -241,14 +245,16 @@ run_cb(void *arg ISC_ATTR_UNUSED) {
 	case TCP:
 		result = isc_nm_listenstreamdns(
 			ISC_NM_LISTEN_ALL, &sockaddr, read_cb, NULL, accept_cb,
-			NULL, 0, NULL, NULL, ISC_NM_PROXY_NONE, &sock);
+			NULL, 0, NULL, NULL, ISC_NM_PROXY_NONE,
+			&streamdns_listener);
 		break;
 	case DOT: {
 		isc_tlsctx_createserver(NULL, NULL, &tls_ctx);
 
 		result = isc_nm_listenstreamdns(
 			ISC_NM_LISTEN_ALL, &sockaddr, read_cb, NULL, accept_cb,
-			NULL, 0, NULL, tls_ctx, ISC_NM_PROXY_NONE, &sock);
+			NULL, 0, NULL, tls_ctx, ISC_NM_PROXY_NONE,
+			&streamdns_listener);
 		break;
 	}
 #if HAVE_LIBNGHTTP2
@@ -264,9 +270,9 @@ run_cb(void *arg ISC_ATTR_UNUSED) {
 			eps, ISC_NM_HTTP_DEFAULT_PATH, read_cb, NULL);
 
 		if (result == ISC_R_SUCCESS) {
-			result = isc_nm_listenhttp(ISC_NM_LISTEN_ALL, &sockaddr,
-						   0, NULL, tls_ctx, eps, 0,
-						   ISC_NM_PROXY_NONE, &sock);
+			result = isc_nm_listenhttp(
+				ISC_NM_LISTEN_ALL, &sockaddr, 0, NULL, tls_ctx,
+				eps, 0, ISC_NM_PROXY_NONE, &http_listener);
 		}
 		isc_nm_http_endpoints_detach(&eps);
 	} break;
@@ -282,10 +288,19 @@ stop_cb(void *arg ISC_ATTR_UNUSED) {
 	if (udp_listener != NULL) {
 		isc_nm_udplistener_stop(udp_listener);
 		isc_nm_udplistener_detach(&udp_listener);
-	} else {
-		isc_nm_stoplistening(sock);
-		isc_nmsocket_close(&sock);
 	}
+
+	if (streamdns_listener != NULL) {
+		isc_nm_streamdnslistener_stop(streamdns_listener);
+		isc_nm_streamdnslistener_detach(&streamdns_listener);
+	}
+
+#ifdef HAVE_LIBNGHTTP2
+	if (http_listener != NULL) {
+		isc_nm_httplistener_stop(http_listener);
+		isc_nm_httplistener_detach(&http_listener);
+	}
+#endif /* HAVE_LIBNGHTTP2 */
 }
 
 static void

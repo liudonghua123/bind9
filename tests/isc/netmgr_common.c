@@ -99,6 +99,10 @@ isc_refcount_t active_sreads = 0;
 isc_nmsocket_t *listen_sock = NULL;
 isc_nm_udplistener_t *udp_listen_sock = NULL;
 isc_nm_proxyudplistener_t *proxyudp_listen_sock = NULL;
+isc_nm_proxystreamlistener_t *proxystream_listener = NULL;
+isc_nm_tcplistener_t *tcp_listener = NULL;
+isc_nm_tlslistener_t *tls_listener = NULL;
+isc_nm_streamdnslistener_t *streamdns_listener = NULL;
 
 isc_quota_t listener_quota;
 atomic_bool check_listener_quota = false;
@@ -233,13 +237,6 @@ teardown_netmgr_test(void **state ISC_ATTR_UNUSED) {
 	return 0;
 }
 
-void
-stop_listening(void *arg ISC_ATTR_UNUSED) {
-	isc_nm_stoplistening(listen_sock);
-	isc_nmsocket_close(&listen_sock);
-	assert_null(listen_sock);
-}
-
 static void
 stop_udp_listening(void *arg ISC_ATTR_UNUSED) {
 	isc_nm_udplistener_stop(udp_listen_sock);
@@ -252,6 +249,27 @@ stop_proxyudp_listening(void *arg ISC_ATTR_UNUSED) {
 	isc_nm_proxyudplistener_stop(proxyudp_listen_sock);
 	isc_nm_proxyudplistener_detach(&proxyudp_listen_sock);
 	assert_null(proxyudp_listen_sock);
+}
+
+static void
+stop_proxystream_listening(void *arg ISC_ATTR_UNUSED) {
+	isc_nm_proxystreamlistener_stop(proxystream_listener);
+	isc_nm_proxystreamlistener_detach(&proxystream_listener);
+	assert_null(proxystream_listener);
+}
+
+static void
+stop_tcp_listening(void *arg ISC_ATTR_UNUSED) {
+	isc_nm_tcplistener_stop(tcp_listener);
+	isc_nm_tcplistener_detach(&tcp_listener);
+	assert_null(tcp_listener);
+}
+
+static void
+stop_tls_listening(void *arg ISC_ATTR_UNUSED) {
+	isc_nm_tlslistener_stop(tls_listener);
+	isc_nm_tlslistener_detach(&tls_listener);
+	assert_null(tls_listener);
 }
 
 /* Callbacks */
@@ -661,30 +679,30 @@ get_stream_connect_function(void) {
 
 isc_result_t
 stream_listen(isc_nm_accept_cb_t accept_cb, void *accept_cbarg, int backlog,
-	      isc_quota_t *quota, isc_nmsocket_t **sockp) {
-	isc_result_t result = ISC_R_SUCCESS;
-
+	      isc_quota_t *quota) {
 	if (stream_use_TLS && !stream_PROXY_over_TLS) {
-		result = isc_nm_listentls(ISC_NM_LISTEN_ALL, &tcp_listen_addr,
-					  accept_cb, accept_cbarg, backlog,
-					  quota, tcp_listen_tlsctx,
-					  stream_use_PROXY, sockp);
-		return result;
+		RETERR(isc_nm_listentls(ISC_NM_LISTEN_ALL, &tcp_listen_addr,
+					accept_cb, accept_cbarg, backlog, quota,
+					tcp_listen_tlsctx, stream_use_PROXY,
+					&tls_listener));
+		isc_loop_teardown(isc_loop_main(), stop_tls_listening, NULL);
 	} else if (stream_use_PROXY) {
 		isc_tlsctx_t *tlsctx = stream_PROXY_over_TLS ? tcp_listen_tlsctx
 							     : NULL;
-		result = isc_nm_listenproxystream(
-			ISC_NM_LISTEN_ALL, &tcp_listen_addr, accept_cb,
-			accept_cbarg, backlog, quota, tlsctx, sockp);
-		return result;
+		RETERR(isc_nm_listenproxystream(ISC_NM_LISTEN_ALL,
+						&tcp_listen_addr, accept_cb,
+						accept_cbarg, backlog, quota,
+						tlsctx, &proxystream_listener));
+		isc_loop_teardown(isc_loop_main(), stop_proxystream_listening,
+				  NULL);
 	} else {
-		result = isc_nm_listentcp(ISC_NM_LISTEN_ALL, &tcp_listen_addr,
-					  accept_cb, accept_cbarg, backlog,
-					  quota, sockp);
-		return result;
+		RETERR(isc_nm_listentcp(ISC_NM_LISTEN_ALL, &tcp_listen_addr,
+					accept_cb, accept_cbarg, backlog, quota,
+					&tcp_listener));
+		isc_loop_teardown(isc_loop_main(), stop_tcp_listening, NULL);
 	}
 
-	UNREACHABLE();
+	return ISC_R_SUCCESS;
 }
 
 void
@@ -766,9 +784,8 @@ void
 stream_noop(void **state ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
 
-	result = stream_listen(noop_accept_cb, NULL, 128, NULL, &listen_sock);
+	result = stream_listen(noop_accept_cb, NULL, 128, NULL);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
 	connect_readcb = NULL;
 	stream_connect(connect_success_cb, NULL, T_CONNECT);
@@ -895,9 +912,8 @@ void
 stream_noresponse(void **state ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
 
-	result = stream_listen(noop_accept_cb, NULL, 128, NULL, &listen_sock);
+	result = stream_listen(noop_accept_cb, NULL, 128, NULL);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
 	stream_connect(noresponse_connectcb, NULL, T_CONNECT);
 }
@@ -1029,9 +1045,8 @@ stream_timeout_recovery(void **state ISC_ATTR_UNUSED) {
 	 * reads to time out.
 	 */
 	noanswer = true;
-	result = stream_listen(stream_accept_cb, NULL, 128, NULL, &listen_sock);
+	result = stream_listen(stream_accept_cb, NULL, 128, NULL);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
 	//	isc_nm_setinitialtimeout(T_SOFT);
 	connect_readcb = timeout_retry_cb;
@@ -1102,10 +1117,8 @@ stream_recv_one(void **state ISC_ATTR_UNUSED) {
 
 	atomic_store(&nsends, 1);
 
-	result = stream_listen(stream_accept_cb, NULL, 128, quotap,
-			       &listen_sock);
+	result = stream_listen(stream_accept_cb, NULL, 128, quotap);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
 	stream_connect(connect_connect_cb, NULL, T_CONNECT);
 }
@@ -1180,10 +1193,8 @@ stream_recv_two(void **state ISC_ATTR_UNUSED) {
 
 	atomic_store(&nsends, 2);
 
-	result = stream_listen(stream_accept_cb, NULL, 128, quotap,
-			       &listen_sock);
+	result = stream_listen(stream_accept_cb, NULL, 128, quotap);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
 	stream_connect(connect_connect_cb, NULL, T_CONNECT);
 
@@ -1244,10 +1255,8 @@ stream_recv_send(void **state ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
 	isc_quota_t *quotap = tcp_listener_init_quota(workers);
 
-	result = stream_listen(stream_accept_cb, NULL, 128, quotap,
-			       &listen_sock);
+	result = stream_listen(stream_accept_cb, NULL, 128, quotap);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
 
 	for (size_t i = 0; i < workers; i++) {
 		isc_async_run(isc_loop_get(i), stream_recv_send_connect,

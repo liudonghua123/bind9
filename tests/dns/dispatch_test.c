@@ -73,7 +73,7 @@ static const char *tls_name_str = "ephemeral";
 static dns_transport_t *tls_transport = NULL;
 static dns_transport_list_t *transport_list = NULL;
 
-static isc_nmsocket_t *sock = NULL;
+static isc_nm_streamdnslistener_t *streamdns_listener = NULL;
 static isc_nm_udplistener_t *udp_listener = NULL;
 
 const struct in6_addr in6addr_blackhole = { { { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -615,12 +615,10 @@ ISC_LOOP_TEST_IMPL(dispatch_timeout_tcp_connect) {
 }
 
 static void
-stop_listening(void *arg) {
-	UNUSED(arg);
-
-	isc_nm_stoplistening(sock);
-	isc_nmsocket_close(&sock);
-	assert_null(sock);
+stop_listening(void *arg ISC_ATTR_UNUSED) {
+	isc_nm_streamdnslistener_stop(streamdns_listener);
+	isc_nm_streamdnslistener_detach(&streamdns_listener);
+	assert_null(streamdns_listener);
 }
 
 static void
@@ -638,13 +636,14 @@ ISC_LOOP_TEST_IMPL(dispatch_timeout_tcp_response) {
 	*test = (test_dispatch_t){ 0 };
 
 	/* Server */
-	result = isc_nm_listenstreamdns(
-		ISC_NM_LISTEN_ONE, &tcp_server_addr, noop_nameserver, NULL,
-		accept_cb, NULL, 0, NULL, NULL, ISC_NM_PROXY_NONE, &sock);
+	result = isc_nm_listenstreamdns(ISC_NM_LISTEN_ONE, &tcp_server_addr,
+					noop_nameserver, NULL, accept_cb, NULL,
+					0, NULL, NULL, ISC_NM_PROXY_NONE,
+					&streamdns_listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	/* ensure we stop listening after the test is done */
-	isc_loop_teardown(isc_loop_main(), stop_listening, sock);
+	isc_loop_teardown(isc_loop_main(), stop_listening, NULL);
 
 	/* Client */
 	result = dns_dispatchmgr_create(isc_g_mctx, &test->dispatchmgr);
@@ -673,10 +672,11 @@ ISC_LOOP_TEST_IMPL(dispatch_tcp_response) {
 	/* Server */
 	result = isc_nm_listenstreamdns(ISC_NM_LISTEN_ONE, &tcp_server_addr,
 					nameserver, NULL, accept_cb, NULL, 0,
-					NULL, NULL, ISC_NM_PROXY_NONE, &sock);
+					NULL, NULL, ISC_NM_PROXY_NONE,
+					&streamdns_listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
-	isc_loop_teardown(isc_loop_main(), stop_listening, sock);
+	isc_loop_teardown(isc_loop_main(), stop_listening, NULL);
 
 	/* Client */
 	testdata.region.base = testdata.message;
@@ -712,10 +712,10 @@ ISC_LOOP_TEST_IMPL(dispatch_tls_response) {
 	result = isc_nm_listenstreamdns(ISC_NM_LISTEN_ONE, &tls_server_addr,
 					nameserver, NULL, accept_cb, NULL, 0,
 					NULL, tls_listen_tlsctx,
-					ISC_NM_PROXY_NONE, &sock);
+					ISC_NM_PROXY_NONE, &streamdns_listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
-	isc_loop_teardown(isc_loop_main(), stop_listening, sock);
+	isc_loop_teardown(isc_loop_main(), stop_listening, NULL);
 
 	/* Client */
 	testdata.region.base = testdata.message;
@@ -859,11 +859,12 @@ ISC_LOOP_TEST_IMPL(dispatch_sharedtcp) {
 	/* Server */
 	result = isc_nm_listenstreamdns(ISC_NM_LISTEN_ONE, &tcp_server_addr,
 					nameserver, NULL, accept_cb, NULL, 0,
-					NULL, NULL, ISC_NM_PROXY_NONE, &sock);
+					NULL, NULL, ISC_NM_PROXY_NONE,
+					&streamdns_listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	/* ensure we stop listening after the test is done */
-	isc_loop_teardown(isc_loop_main(), stop_listening, sock);
+	isc_loop_teardown(isc_loop_main(), stop_listening, NULL);
 
 	/* First client — creates the shared TCP dispatch. */
 	result = dns_dispatchmgr_create(isc_g_mctx, &test->dispatchmgr);
@@ -1008,12 +1009,13 @@ ISC_LOOP_TEST_IMPL(dispatch_tcp_reuse_after_close) {
 	*test = (test_dispatch_t){ 0 };
 
 	/* Server: answer one query per connection, then close it. */
-	result = isc_nm_listenstreamdns(
-		ISC_NM_LISTEN_ONE, &tcp_server_addr, nameserver_close, NULL,
-		accept_cb, NULL, 0, NULL, NULL, ISC_NM_PROXY_NONE, &sock);
+	result = isc_nm_listenstreamdns(ISC_NM_LISTEN_ONE, &tcp_server_addr,
+					nameserver_close, NULL, accept_cb, NULL,
+					0, NULL, NULL, ISC_NM_PROXY_NONE,
+					&streamdns_listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
-	isc_loop_teardown(isc_loop_main(), stop_listening, sock);
+	isc_loop_teardown(isc_loop_main(), stop_listening, NULL);
 
 	/* Client */
 	testdata.region.base = testdata.message;

@@ -15,7 +15,6 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <nghttp2/nghttp2.h>
-#include <signal.h>
 #include <string.h>
 
 #include <isc/async.h>
@@ -178,7 +177,7 @@ struct isc_nm_http_session {
 
 	isc_nmhandle_t *handle;
 	isc_nmhandle_t *client_httphandle;
-	isc_nmsocket_t *serversocket;
+	isc_nm_httplistener_t *listener;
 
 	isc_buffer_t *buf;
 
@@ -228,11 +227,31 @@ typedef struct isc_http_send_req {
 	uint64_t submitted;
 } isc_http_send_req_t;
 
+struct isc_nm_httplistener {
+	uint32_t magic;
+	isc_refcount_t references;
+	isc_mem_t *mctx;
+	isc_nm_http_endpoints_t *endpoints;
+	union {
+		isc_nm_tcplistener_t *tcplistener;
+		isc_nm_tlslistener_t *tlslistener;
+		isc_nm_proxystreamlistener_t *proxylistener;
+		void *listener;
+	};
+	atomic_uint_fast32_t max_concurrent_streams;
+	isc_nmsocket_type_t inner_type;
+	bool closing;
+};
+
 #define HTTP_ENDPOINTS_MAGIC	ISC_MAGIC('H', 'T', 'E', 'P')
 #define VALID_HTTP_ENDPOINTS(t) ISC_MAGIC_VALID(t, HTTP_ENDPOINTS_MAGIC)
 
 #define HTTP_HANDLER_MAGIC    ISC_MAGIC('H', 'T', 'H', 'L')
 #define VALID_HTTP_HANDLER(t) ISC_MAGIC_VALID(t, HTTP_HANDLER_MAGIC)
+
+#define VALID_LISTENER(l) ISC_MAGIC_VALID(l, listener_magic)
+
+constexpr uint32_t listener_magic = ISC_MAGIC('H', 'T', 'T', 'l');
 
 static void
 http_send_outgoing(isc_nm_http_session_t *session, isc_nmhandle_t *httphandle,
@@ -297,17 +316,37 @@ http_endpoints_find(const char *request_path,
 		    isc_nm_http_endpoints_t *restrict eps);
 
 static void
-http_init_listener_endpoints(isc_nmsocket_t *listener,
-			     isc_nm_http_endpoints_t *epset);
-
-static void
-http_cleanup_listener_endpoints(isc_nmsocket_t *listener);
-
-static isc_nm_http_endpoints_t *
-http_get_listener_endpoints(isc_nmsocket_t *listener, const isc_tid_t tid);
-
-static void
 http_initsocket(isc_nmsocket_t *sock);
+
+static void
+http_endpoints_destroy(isc_nm_http_endpoints_t *endpoints) {
+	ISC_LIST_FOREACH(endpoints->handlers, handler, link) {
+		ISC_LIST_DEQUEUE(endpoints->handlers, handler, link);
+		isc_mem_free(endpoints->mctx, handler->path);
+		handler->magic = 0;
+		isc_mem_put(endpoints->mctx, handler, sizeof(*handler));
+	}
+
+	endpoints->magic = 0;
+	isc_mem_putanddetach(&endpoints->mctx, endpoints, sizeof(*endpoints));
+}
+
+ISC_REFCOUNT_IMPL(isc_nm_http_endpoints, http_endpoints_destroy);
+
+static void
+listener_destroy(isc_nm_httplistener_t *listener) {
+	REQUIRE(listener->closing);
+
+	isc_nm_http_endpoints_detach(&listener->endpoints);
+	INSIST(listener->endpoints == NULL);
+
+	isc_refcount_destroy(&listener->references);
+
+	listener->magic = 0;
+	isc_mem_putanddetach(&listener->mctx, listener, sizeof(*listener));
+}
+
+ISC_REFCOUNT_IMPL(isc_nm_httplistener, listener_destroy);
 
 static void *
 http_malloc(size_t sz, isc_mem_t *mctx) {
@@ -601,8 +640,8 @@ finish_http_session(isc_nm_http_session_t *session) {
 	INSIST(ISC_LIST_EMPTY(session->cstreams));
 
 	/* detach from server socket */
-	if (session->serversocket != NULL) {
-		isc__nmsocket_detach(&session->serversocket);
+	if (session->listener != NULL) {
+		isc_nm_httplistener_detach(&session->listener);
 	}
 	session->closed = true;
 }
@@ -1914,7 +1953,7 @@ isc_nm_httpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer, const char *uri,
 	}
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_httpsocket, local, NULL);
+	isc__nmsocket_init(sock, worker, isc_nm_httpsocket, local);
 	http_initsocket(sock);
 
 	sock->connect_timeout = timeout;
@@ -2134,7 +2173,7 @@ server_on_begin_headers_callback(nghttp2_session *ngsession,
 	worker = session->handle->sock->worker;
 	socket = isc_mempool_get(worker->nmsocket_pool);
 	local = isc_nmhandle_localaddr(session->handle);
-	isc__nmsocket_init(socket, worker, isc_nm_httpsocket, &local, NULL);
+	isc__nmsocket_init(socket, worker, isc_nm_httpsocket, &local);
 	http_initsocket(socket);
 	socket->peer = isc_nmhandle_peeraddr(session->handle);
 	*socket->h2 = (isc_nmsocket_h2_t){
@@ -2144,12 +2183,11 @@ server_on_begin_headers_callback(nghttp2_session *ngsession,
 		.request_type = ISC_HTTP_REQ_UNSUPPORTED,
 		.request_scheme = ISC_HTTP_SCHEME_UNSUPPORTED,
 		.link = ISC_LINK_INITIALIZER,
+		.peer_endpoints =
+			isc_nm_http_endpoints_ref(session->listener->endpoints),
 	};
 	isc_buffer_initnull(&socket->h2->rbuf);
 	isc_buffer_initnull(&socket->h2->wbuf);
-	isc_nm_http_endpoints_attach(
-		http_get_listener_endpoints(session->serversocket, socket->tid),
-		&socket->h2->peer_endpoints);
 	session->nsstreams++;
 	isc__nm_httpsession_attach(session, &socket->h2->session);
 	ISC_LIST_APPEND(session->sstreams, socket->h2, link);
@@ -2909,11 +2947,12 @@ http_transpost_tcp_nodelay(isc_nmhandle_t *transphandle) {
 
 static isc_result_t
 httplisten_acceptcb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
-	isc_nmsocket_t *httpserver = (isc_nmsocket_t *)cbarg;
+	isc_nm_httplistener_t *listener = cbarg;
 	isc_nm_http_session_t *session = NULL;
 
-	REQUIRE(VALID_NMHANDLE(handle));
 	REQUIRE(VALID_NMSOCK(handle->sock));
+	REQUIRE(VALID_LISTENER(listener));
+	REQUIRE(VALID_NMHANDLE(handle));
 
 	if (isc__nm_closing(handle->sock->worker)) {
 		return ISC_R_SHUTTINGDOWN;
@@ -2921,21 +2960,27 @@ httplisten_acceptcb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 		return result;
 	}
 
-	REQUIRE(VALID_NMSOCK(httpserver));
-	REQUIRE(httpserver->type == isc_nm_httplistener);
-
 	http_initsocket(handle->sock);
 
 	http_transpost_tcp_nodelay(handle);
 
-	new_session(handle->sock->worker->mctx, NULL, &session);
-	session->max_concurrent_streams =
-		atomic_load_relaxed(&httpserver->h2->max_concurrent_streams);
+	session = isc_mem_get(handle->sock->worker->mctx, sizeof(*session));
+	*session = (isc_nm_http_session_t){
+		.magic = HTTP2_SESSION_MAGIC,
+		.references = ISC_REFCOUNT_INITIALIZER(1),
+		.mctx = isc_mem_ref(handle->sock->worker->mctx),
+		.cstreams = ISC_LIST_INITIALIZER,
+		.sstreams = ISC_LIST_INITIALIZER,
+		.pending_write_callbacks = ISC_LIST_INITIALIZER,
+		.listener = isc_nm_httplistener_ref(listener),
+		.max_concurrent_streams =
+			atomic_load_relaxed(&listener->max_concurrent_streams),
+	};
+
 	initialize_nghttp2_server_session(session);
 	handle->sock->h2->session = session;
 
 	isc_nmhandle_attach(handle, &session->handle);
-	isc__nmsocket_attach(httpserver, &session->serversocket);
 	server_send_connection_header(session);
 
 	isc__nmhandle_set_manual_timer(session->handle, true);
@@ -2947,72 +2992,144 @@ httplisten_acceptcb(isc_nmhandle_t *handle, isc_result_t result, void *cbarg) {
 
 isc_result_t
 isc_nm_listenhttp(uint32_t workers, isc_sockaddr_t *iface, int backlog,
-		  isc_quota_t *quota, isc_tlsctx_t *ctx,
+		  isc_quota_t *quota, isc_tlsctx_t *tlsctx,
 		  isc_nm_http_endpoints_t *eps, uint32_t max_concurrent_streams,
-		  isc_nm_proxy_type_t proxy_type, isc_nmsocket_t **sockp) {
-	isc_nmsocket_t *sock = NULL;
-	isc_result_t result = ISC_R_FAILURE;
-	isc__networker_t *worker = isc__networker_current();
+		  isc_nm_proxy_type_t proxy_type,
+		  isc_nm_httplistener_t **listenerp) {
+	isc_nm_httplistener_t *listener;
+	isc__networker_t *worker;
+	isc_result_t result;
 
-	REQUIRE(!ISC_LIST_EMPTY(eps->handlers));
+	REQUIRE(listenerp != NULL && *listenerp == NULL);
 	REQUIRE(atomic_load(&eps->in_use) == false);
+	REQUIRE(!ISC_LIST_EMPTY(eps->handlers));
 	REQUIRE(isc_tid() == 0);
 
-	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_httplistener, iface, NULL);
-	http_initsocket(sock);
-	atomic_init(&sock->h2->max_concurrent_streams,
-		    NGHTTP2_INITIAL_MAX_CONCURRENT_STREAMS);
+	worker = isc__networker_current();
+	if (isc__nm_closing(worker)) {
+		return ISC_R_SHUTTINGDOWN;
+	}
 
-	isc_nmsocket_set_max_streams(sock, max_concurrent_streams);
+	if (max_concurrent_streams == 0 ||
+	    max_concurrent_streams > NGHTTP2_INITIAL_MAX_CONCURRENT_STREAMS)
+	{
+		max_concurrent_streams = NGHTTP2_INITIAL_MAX_CONCURRENT_STREAMS;
+	}
+
+	listener = isc_mem_get(worker->mctx, sizeof(*listener));
+	*listener = (isc_nm_httplistener_t){
+		.magic = listener_magic,
+		.references = ISC_REFCOUNT_INITIALIZER(1),
+		.mctx = isc_mem_ref(worker->mctx),
+		.max_concurrent_streams = max_concurrent_streams,
+	};
+	isc_nm_http_endpoints_attach(eps, &listener->endpoints);
 
 	atomic_store(&eps->in_use, true);
-	http_init_listener_endpoints(sock, eps);
 
 	switch (proxy_type) {
 	case ISC_NM_PROXY_NONE:
-		if (ctx != NULL) {
-			result = isc_nm_listentls(
-				workers, iface, httplisten_acceptcb, sock,
-				backlog, quota, ctx, false, &sock->outer);
+		if (tlsctx != NULL) {
+			CHECK(isc_nm_listentls(workers, iface,
+					       httplisten_acceptcb, listener,
+					       backlog, quota, tlsctx, false,
+					       &listener->tlslistener));
+			listener->inner_type = isc_nm_tlssocket;
 		} else {
-			result = isc_nm_listentcp(workers, iface,
-						  httplisten_acceptcb, sock,
-						  backlog, quota, &sock->outer);
+			CHECK(isc_nm_listentcp(
+				workers, iface, httplisten_acceptcb, listener,
+				backlog, quota, &listener->tcplistener));
+			listener->inner_type = isc_nm_tcpsocket;
 		}
 		break;
 	case ISC_NM_PROXY_PLAIN:
-		if (ctx != NULL) {
-			result = isc_nm_listentls(
-				workers, iface, httplisten_acceptcb, sock,
-				backlog, quota, ctx, true, &sock->outer);
+		if (tlsctx != NULL) {
+			CHECK(isc_nm_listentls(workers, iface,
+					       httplisten_acceptcb, listener,
+					       backlog, quota, tlsctx, true,
+					       &listener->tlslistener));
+			listener->inner_type = isc_nm_tlssocket;
 		} else {
-			result = isc_nm_listenproxystream(
-				workers, iface, httplisten_acceptcb, sock,
-				backlog, quota, NULL, &sock->outer);
+			CHECK(isc_nm_listenproxystream(
+				workers, iface, httplisten_acceptcb, listener,
+				backlog, quota, NULL,
+				&listener->proxylistener));
+			listener->inner_type = isc_nm_proxystreamsocket;
 		}
 		break;
 	case ISC_NM_PROXY_ENCRYPTED:
-		INSIST(ctx != NULL);
-		result = isc_nm_listenproxystream(
-			workers, iface, httplisten_acceptcb, sock, backlog,
-			quota, ctx, &sock->outer);
+		INSIST(tlsctx != NULL);
+		CHECK(isc_nm_listenproxystream(
+			workers, iface, httplisten_acceptcb, listener, backlog,
+			quota, tlsctx, &listener->proxylistener));
+		listener->inner_type = isc_nm_proxystreamsocket;
 		break;
 	default:
 		UNREACHABLE();
 	}
 
-	if (result != ISC_R_SUCCESS) {
-		sock->closed = true;
-		isc__nmsocket_detach(&sock);
-		return result;
+	*listenerp = listener;
+
+	return ISC_R_SUCCESS;
+
+cleanup:
+	isc_nm_http_endpoints_detach(&listener->endpoints);
+	isc_mem_putanddetach(&listener->mctx, listener, sizeof(*listener));
+	return result;
+}
+
+void
+isc_nm_httplistener_stop(isc_nm_httplistener_t *listener) {
+	REQUIRE(VALID_LISTENER(listener));
+	REQUIRE(!listener->closing);
+	REQUIRE(isc_tid() == 0);
+
+	listener->closing = true;
+
+	// isc_nm_http_endpoints_detach(&listener->endpoints);
+
+	switch (listener->inner_type) {
+	case isc_nm_tcpsocket:
+		isc_nm_tcplistener_stop(listener->tcplistener);
+		isc_nm_tcplistener_detach(&listener->tcplistener);
+		break;
+	case isc_nm_tlssocket:
+		isc_nm_tlslistener_stop(listener->tlslistener);
+		isc_nm_tlslistener_detach(&listener->tlslistener);
+		break;
+	case isc_nm_proxystreamsocket:
+		isc_nm_proxystreamlistener_stop(listener->proxylistener);
+		isc_nm_proxystreamlistener_detach(&listener->proxylistener);
+		break;
+	default:
+		UNREACHABLE();
+	}
+}
+
+void
+isc_nm_httplistener_replace_tls_context(isc_nm_httplistener_t *listener,
+					isc_tlsctx_t *ctx) {
+	REQUIRE(VALID_LISTENER(listener));
+	REQUIRE(listener->inner_type == isc_nm_tlssocket);
+	REQUIRE(isc_tid() == 0);
+
+	isc_nm_tlslistener_replace_context(listener->tlslistener, ctx);
+}
+
+void
+isc_nm_httplistener_set_max_streams(isc_nm_httplistener_t *listener,
+				    const uint32_t max_concurrent_streams) {
+	uint32_t max_streams = NGHTTP2_INITIAL_MAX_CONCURRENT_STREAMS;
+
+	REQUIRE(VALID_LISTENER(listener));
+
+	if (max_concurrent_streams > 0 &&
+	    max_concurrent_streams < NGHTTP2_INITIAL_MAX_CONCURRENT_STREAMS)
+	{
+		max_streams = max_concurrent_streams;
 	}
 
-	sock->nchildren = sock->outer->nchildren;
-	sock->fd = (uv_os_sock_t)-1;
-
-	*sockp = sock;
-	return ISC_R_SUCCESS;
+	atomic_store_relaxed(&listener->max_concurrent_streams, max_streams);
 }
 
 isc_nm_http_endpoints_t *
@@ -3030,47 +3147,6 @@ isc_nm_http_endpoints_new(isc_mem_t *mctx) {
 	eps->magic = HTTP_ENDPOINTS_MAGIC;
 
 	return eps;
-}
-
-void
-isc_nm_http_endpoints_detach(isc_nm_http_endpoints_t **restrict epsp) {
-	isc_nm_http_endpoints_t *restrict eps;
-	isc_mem_t *mctx;
-
-	REQUIRE(epsp != NULL);
-	eps = *epsp;
-	REQUIRE(VALID_HTTP_ENDPOINTS(eps));
-
-	if (isc_refcount_decrement(&eps->references) > 1) {
-		*epsp = NULL;
-		return;
-	}
-
-	mctx = eps->mctx;
-
-	/* Delete all handlers */
-	ISC_LIST_FOREACH(eps->handlers, handler, link) {
-		ISC_LIST_DEQUEUE(eps->handlers, handler, link);
-		isc_mem_free(mctx, handler->path);
-		handler->magic = 0;
-		isc_mem_put(mctx, handler, sizeof(*handler));
-	}
-
-	eps->magic = 0;
-
-	isc_mem_putanddetach(&mctx, eps, sizeof(*eps));
-	*epsp = NULL;
-}
-
-void
-isc_nm_http_endpoints_attach(isc_nm_http_endpoints_t *source,
-			     isc_nm_http_endpoints_t **targetp) {
-	REQUIRE(VALID_HTTP_ENDPOINTS(source));
-	REQUIRE(targetp != NULL && *targetp == NULL);
-
-	isc_refcount_increment(&source->references);
-
-	*targetp = source;
 }
 
 static isc_nm_httphandler_t *
@@ -3121,15 +3197,6 @@ isc_nm_http_endpoints_add(isc_nm_http_endpoints_t *restrict eps,
 	}
 
 	return ISC_R_SUCCESS;
-}
-
-void
-isc__nm_http_stoplistening(isc_nmsocket_t *sock) {
-	REQUIRE(VALID_NMSOCK(sock));
-	REQUIRE(sock->type == isc_nm_httplistener);
-	REQUIRE(isc_tid() == sock->tid);
-
-	isc__nmsocket_stop(sock);
 }
 
 static void
@@ -3352,127 +3419,21 @@ isc__nm_http_verify_tls_peer_result_string(const isc_nmhandle_t *handle) {
 	return isc_nm_verify_tls_peer_result_string(session->handle);
 }
 
-void
-isc__nm_http_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx) {
-	REQUIRE(VALID_NMSOCK(listener));
-	REQUIRE(listener->type == isc_nm_httplistener);
-
-	isc_nmsocket_set_tlsctx(listener->outer, tlsctx);
-}
-
-void
-isc__nm_http_set_max_streams(isc_nmsocket_t *listener,
-			     const uint32_t max_concurrent_streams) {
-	uint32_t max_streams = NGHTTP2_INITIAL_MAX_CONCURRENT_STREAMS;
-
-	REQUIRE(VALID_NMSOCK(listener));
-	REQUIRE(listener->type == isc_nm_httplistener);
-
-	if (max_concurrent_streams > 0 &&
-	    max_concurrent_streams < NGHTTP2_INITIAL_MAX_CONCURRENT_STREAMS)
-	{
-		max_streams = max_concurrent_streams;
-	}
-
-	atomic_store_relaxed(&listener->h2->max_concurrent_streams,
-			     max_streams);
-}
-
 typedef struct http_endpoints_data {
 	isc_nmsocket_t *listener;
 	isc_nm_http_endpoints_t *endpoints;
 } http_endpoints_data_t;
 
-static void
-http_set_endpoints_cb(void *arg) {
-	http_endpoints_data_t *data = arg;
-	const isc_tid_t tid = isc_tid();
-	isc_nmsocket_t *listener = data->listener;
-	isc_nm_http_endpoints_t *endpoints = data->endpoints;
-	isc__networker_t *worker = isc__networker_current();
-
-	isc_mem_put(worker->loop->mctx, data, sizeof(*data));
-
-	isc_nm_http_endpoints_detach(&listener->h2->listener_endpoints[tid]);
-	isc_nm_http_endpoints_attach(endpoints,
-				     &listener->h2->listener_endpoints[tid]);
-
-	isc_nm_http_endpoints_detach(&endpoints);
-	isc__nmsocket_detach(&listener);
-}
-
 void
-isc_nm_http_set_endpoints(isc_nmsocket_t *listener,
-			  isc_nm_http_endpoints_t *eps) {
-	REQUIRE(VALID_NMSOCK(listener));
-	REQUIRE(listener->type == isc_nm_httplistener);
+isc_nm_httplistener_set_endpoints(isc_nm_httplistener_t *listener,
+				  isc_nm_http_endpoints_t *eps) {
 	REQUIRE(VALID_HTTP_ENDPOINTS(eps));
+	REQUIRE(VALID_LISTENER(listener));
 
 	atomic_store(&eps->in_use, true);
 
-	for (size_t i = 0; i < isc_loopmgr_nloops(); i++) {
-		isc__networker_t *worker = isc__networker_get(i);
-		http_endpoints_data_t *data = isc_mem_cget(worker->loop->mctx,
-							   1, sizeof(*data));
-
-		isc__nmsocket_attach(listener, &data->listener);
-		isc_nm_http_endpoints_attach(eps, &data->endpoints);
-
-		isc_async_run(worker->loop, http_set_endpoints_cb, data);
-	}
-}
-
-static void
-http_init_listener_endpoints(isc_nmsocket_t *listener,
-			     isc_nm_http_endpoints_t *epset) {
-	size_t nworkers;
-
-	REQUIRE(VALID_NMSOCK(listener));
-	REQUIRE(listener->worker != NULL);
-	REQUIRE(VALID_HTTP_ENDPOINTS(epset));
-
-	nworkers = (size_t)isc_loopmgr_nloops();
-	INSIST(nworkers > 0);
-
-	listener->h2->listener_endpoints =
-		isc_mem_cget(listener->worker->mctx, nworkers,
-			     sizeof(isc_nm_http_endpoints_t *));
-	listener->h2->n_listener_endpoints = nworkers;
-	for (size_t i = 0; i < nworkers; i++) {
-		listener->h2->listener_endpoints[i] = NULL;
-		isc_nm_http_endpoints_attach(
-			epset, &listener->h2->listener_endpoints[i]);
-	}
-}
-
-static void
-http_cleanup_listener_endpoints(isc_nmsocket_t *listener) {
-	REQUIRE(listener->worker != NULL);
-
-	if (listener->h2->listener_endpoints == NULL) {
-		return;
-	}
-
-	for (size_t i = 0; i < listener->h2->n_listener_endpoints; i++) {
-		isc_nm_http_endpoints_detach(
-			&listener->h2->listener_endpoints[i]);
-	}
-	isc_mem_cput(listener->worker->mctx, listener->h2->listener_endpoints,
-		     listener->h2->n_listener_endpoints,
-		     sizeof(isc_nm_http_endpoints_t *));
-	listener->h2->n_listener_endpoints = 0;
-}
-
-static isc_nm_http_endpoints_t *
-http_get_listener_endpoints(isc_nmsocket_t *listener, const isc_tid_t tid) {
-	isc_nm_http_endpoints_t *eps;
-	REQUIRE(VALID_NMSOCK(listener));
-	REQUIRE(tid >= 0);
-	REQUIRE((size_t)tid < listener->h2->n_listener_endpoints);
-
-	eps = listener->h2->listener_endpoints[tid];
-	INSIST(eps != NULL);
-	return eps;
+	isc_nm_http_endpoints_detach(&listener->endpoints);
+	isc_nm_http_endpoints_attach(eps, &listener->endpoints);
 }
 
 static const bool base64url_validation_table[256] = {
@@ -3619,11 +3580,9 @@ isc__nm_http_cleanup_data(isc_nmsocket_t *sock) {
 	switch (sock->type) {
 	case isc_nm_httplistener:
 	case isc_nm_httpsocket:
-		if (sock->type == isc_nm_httplistener &&
-		    sock->h2->listener_endpoints != NULL)
-		{
-			/* Delete all handlers */
-			http_cleanup_listener_endpoints(sock);
+		if (sock->h2->listener_endpoint != NULL) {
+			isc_nm_http_endpoints_detach(
+				&sock->h2->listener_endpoint);
 		}
 
 		if (sock->type == isc_nm_httpsocket &&

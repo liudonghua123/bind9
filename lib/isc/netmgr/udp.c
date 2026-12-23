@@ -180,8 +180,7 @@ start_udp_child_job(void *arg) {
 	REQUIRE(job->tid == isc_tid());
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_udpsocket, &listener->iface,
-			   NULL);
+	isc__nmsocket_init(sock, worker, isc_nm_udpsocket, &listener->iface);
 	listener->children[job->tid] = sock;
 	sock->recv_cb = listener->recv_cb;
 	sock->recv_cbarg = listener->recv_cbarg;
@@ -469,7 +468,7 @@ isc_nm_routeconnect(isc_nm_cb_t cb, void *cbarg) {
 	RETERR(route_socket(&fd));
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_udpsocket, NULL, NULL);
+	isc__nmsocket_init(sock, worker, isc_nm_udpsocket, NULL);
 
 	sock->connect_cb = cb;
 	sock->connect_cbarg = cbarg;
@@ -954,7 +953,7 @@ isc_nm_udpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer, isc_nm_cb_t cb,
 
 	/* Initialize the new socket */
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_udpsocket, local, NULL);
+	isc__nmsocket_init(sock, worker, isc_nm_udpsocket, local);
 
 	sock->connect_cb = cb;
 	sock->connect_cbarg = cbarg;

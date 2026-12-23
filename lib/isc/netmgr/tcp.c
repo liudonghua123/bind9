@@ -38,6 +38,41 @@
 #include "../loop_p.h"
 #include "netmgr-int.h"
 
+#define VALID_LISTENER(l) ISC_MAGIC_VALID(l, listener_magic)
+
+typedef struct start_child_job start_child_job_t;
+typedef struct stop_child_job stop_child_job_t;
+
+struct start_child_job {
+	isc_nm_tcplistener_t *listener;
+	isc_tid_t tid;
+	uv_os_sock_t fd;
+};
+
+struct stop_child_job {
+	isc_nm_tcplistener_t *listener;
+	isc_tid_t tid;
+};
+
+struct isc_nm_tcplistener {
+	uint32_t magic;
+	isc_refcount_t references;
+	isc_mem_t *mctx;
+	isc_sockaddr_t iface;
+	unsigned int uv_flags;
+	int backlog;
+	isc_quota_t *quota;
+	isc_nm_accept_cb_t accept_cb;
+	void *accept_cbarg;
+	isc_barrier_t listen_barrier;
+	isc_barrier_t stop_barrier;
+	bool closing;
+	uint32_t nchildren;
+	isc_nmsocket_t *children[] ISC_ATTR_COUNTED_BY(nchildren);
+};
+
+constexpr uint32_t listener_magic = ISC_MAGIC('T', 'C', 'P', 'l');
+
 static atomic_uint_fast32_t last_tcpquota_log = 0;
 
 static bool
@@ -59,8 +94,6 @@ static isc_result_t
 tcp_send_direct(isc_nmsocket_t *sock, isc__nm_uvreq_t *req);
 static void
 tcp_connect_cb(uv_connect_t *uvreq, int status);
-static void
-tcp_stop_cb(uv_handle_t *handle);
 
 static void
 tcp_connection_cb(uv_stream_t *server, int status);
@@ -73,6 +106,184 @@ accept_connection(isc_nmsocket_t *ssock);
 
 static void
 quota_accept_cb(void *arg);
+
+static uv_os_sock_t
+isc__nm_tcp_lb_socket(sa_family_t sa_family);
+
+static void
+tcp_stop_cb(uv_handle_t *handle);
+
+static void
+async_start_child(void *cbarg) {
+	start_child_job_t *job = cbarg;
+	isc_nm_tcplistener_t *listener = job->listener;
+	isc_tid_t tid = job->tid;
+	uv_os_fd_t fd = job->fd;
+	isc_nmsocket_t *sock = listener->children[tid];
+	isc__networker_t *worker = isc__networker_get(tid);
+	sa_family_t sa_family;
+	int r, flags = 0;
+	isc_result_t result = ISC_R_UNSET;
+	struct sockaddr_storage ss;
+
+	sock = isc_mempool_get(worker->nmsocket_pool);
+	isc__nmsocket_init(sock, worker, isc_nm_tcpsocket, &listener->iface);
+	isc_nm_tcplistener_attach(listener, &sock->tcplistener);
+	sock->accept_cb = listener->accept_cb;
+	sock->accept_cbarg = listener->accept_cbarg;
+	sock->backlog = listener->backlog;
+
+	/*
+	 * Quota isn't attached, just assigned.
+	 */
+	sock->pquota = listener->quota;
+
+	sa_family = listener->iface.type.sa.sa_family;
+
+	if (isc__netmgr->load_balance_sockets) {
+		UNUSED(fd);
+		sock->fd = isc__nm_tcp_lb_socket(
+			listener->iface.type.sa.sa_family);
+	} else {
+		REQUIRE(fd >= 0);
+		sock->fd = dup(fd);
+	}
+	REQUIRE(sock->fd >= 0);
+
+	(void)isc__nm_socket_min_mtu(sock->fd, sa_family);
+	(void)isc__nm_socket_tcp_maxseg(sock->fd, NM_MAXSEG);
+
+	r = uv_tcp_init(&worker->loop->loop, &sock->uv_handle.tcp);
+	UV_RUNTIME_CHECK(uv_tcp_init, r);
+	uv_handle_set_data(&sock->uv_handle.handle, sock);
+	/* This keeps the socket alive after everything else is gone */
+	isc__nmsocket_attach(sock, &(isc_nmsocket_t *){ NULL });
+
+	r = uv_timer_init(&worker->loop->loop, &sock->read_timer);
+	UV_RUNTIME_CHECK(uv_timer_init, r);
+	uv_handle_set_data((uv_handle_t *)&sock->read_timer, sock);
+
+	r = uv_tcp_open(&sock->uv_handle.tcp, sock->fd);
+	if (r < 0) {
+		isc__nm_closesocket(sock->fd);
+		isc__nm_incstats(sock, STATID_OPENFAIL);
+		goto done;
+	}
+	isc__nm_incstats(sock, STATID_OPEN);
+
+	if (sa_family == AF_INET6) {
+		flags = UV_TCP_IPV6ONLY;
+	}
+
+	if (isc__netmgr->load_balance_sockets) {
+		r = isc__nm_tcp_freebind(&sock->uv_handle.tcp,
+					 &sock->iface.type.sa, flags);
+		if (r < 0) {
+			isc__nm_incstats(sock, STATID_BINDFAIL);
+			goto done;
+		}
+	} else if (sock->tid == 0) {
+		r = isc__nm_tcp_freebind(&sock->uv_handle.tcp,
+					 &sock->iface.type.sa, flags);
+		if (r < 0) {
+			isc__nm_incstats(sock, STATID_BINDFAIL);
+			goto done;
+		}
+		listener->uv_flags = sock->uv_handle.tcp.flags;
+	} else {
+		/* The socket is already bound, just copy the flags */
+		sock->uv_handle.tcp.flags = listener->uv_flags;
+	}
+
+	isc__nm_set_network_buffers(&sock->uv_handle.handle);
+
+	/*
+	 * The callback will run in the same thread uv_listen() was called
+	 * from, so a race with tcp_connection_cb() isn't possible.
+	 */
+	r = uv_listen((uv_stream_t *)&sock->uv_handle.tcp, sock->backlog,
+		      tcp_connection_cb);
+	if (r != 0) {
+		isc__nmsocket_log(sock, ISC_LOG_ERROR, "uv_listen failed: %s",
+				  isc_result_totext(isc_uverr2result(r)));
+		isc__nm_incstats(sock, STATID_BINDFAIL);
+		goto done;
+	}
+
+	if (sock->tid == 0) {
+		r = uv_tcp_getsockname(&sock->uv_handle.tcp,
+				       (struct sockaddr *)&ss,
+				       &(int){ sizeof(ss) });
+		if (r != 0) {
+			goto done;
+		}
+
+		result = isc_sockaddr_fromsockaddr(&listener->iface,
+						   (struct sockaddr *)&ss);
+		if (result != ISC_R_SUCCESS) {
+			goto done_result;
+		}
+	}
+
+done:
+	result = isc_uverr2result(r);
+
+done_result:
+	if (result != ISC_R_SUCCESS) {
+		sock->pquota = NULL;
+	}
+
+	sock->result = result;
+
+	REQUIRE(!worker->loop->paused);
+
+	listener->children[tid] = sock;
+
+	if (sock->tid != 0) {
+		isc_barrier_wait(&listener->listen_barrier);
+	}
+
+	isc_mem_put(listener->mctx, job, sizeof(*job));
+	isc_nm_tcplistener_unref(listener);
+}
+
+static void
+async_stop_child(void *cbarg) {
+	stop_child_job_t *job = cbarg;
+	isc_nm_tcplistener_t *listener = job->listener;
+	isc_tid_t tid = job->tid;
+	isc_nmsocket_t *sock = listener->children[tid];
+
+	REQUIRE(VALID_NMSOCK(sock));
+
+	sock->active = false;
+	// sock->closing = true;
+
+	if (!sock->closing && !sock->closed) {
+		isc__nm_tcp_close(sock);
+	}
+
+	/*
+	 * The order of the close operation is important here, the uv_close()
+	 * gets scheduled in the reverse order, so we need to close the timer
+	 * last, so its gone by the time we destroy the socket
+	 */
+
+	/* 2. close the listening socket */
+	// isc__nmsocket_clearcb(sock);
+	// isc__nm_stop_reading(sock);
+	// uv_close(&sock->uv_handle.handle, tcp_stop_cb);
+	//
+	// /* 1. close the read timer */
+	// isc__nmsocket_timer_stop(sock);
+	// uv_close(&sock->read_timer, NULL);
+
+	REQUIRE(!sock->worker->loop->paused);
+	isc_barrier_wait(&listener->stop_barrier);
+
+	isc_mem_put(listener->mctx, job, sizeof(*job));
+	isc_nm_tcplistener_unref(listener);
+}
 
 static void
 tcp_dbg_log(const isc_nmsocket_t *sock, const isc_result_t result,
@@ -275,7 +486,7 @@ isc_nm_tcpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
 	}
 
 	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_tcpsocket, local, NULL);
+	isc__nmsocket_init(sock, worker, isc_nm_tcpsocket, local);
 
 	sock->connect_timeout = timeout;
 	sock->fd = fd;
@@ -339,218 +550,126 @@ isc__nm_tcp_lb_socket(sa_family_t sa_family) {
 }
 
 static void
-start_tcp_child_job(void *arg) {
-	isc_nmsocket_t *sock = arg;
+start_tcp_child(isc_nm_tcplistener_t *listener, uv_os_sock_t fd,
+		isc_tid_t tid) {
+	start_child_job_t *job = isc_mem_get(listener->mctx, sizeof(*job));
+	*job = (start_child_job_t){
+		.listener = isc_nm_tcplistener_ref(listener),
+		.tid = tid,
+		.fd = fd,
+	};
 
-	REQUIRE(VALID_NMSOCK(sock));
-	REQUIRE(VALID_NMSOCK(sock->parent));
-	REQUIRE(sock->type == isc_nm_tcpsocket);
-	REQUIRE(sock->tid == isc_tid());
-
-	sa_family_t sa_family = sock->iface.type.sa.sa_family;
-	int r, flags = 0;
-	isc_result_t result = ISC_R_UNSET;
-	isc_loop_t *loop = sock->worker->loop;
-	struct sockaddr_storage ss;
-
-	(void)isc__nm_socket_min_mtu(sock->fd, sa_family);
-	(void)isc__nm_socket_tcp_maxseg(sock->fd, NM_MAXSEG);
-
-	r = uv_tcp_init(&loop->loop, &sock->uv_handle.tcp);
-	UV_RUNTIME_CHECK(uv_tcp_init, r);
-	uv_handle_set_data(&sock->uv_handle.handle, sock);
-	/* This keeps the socket alive after everything else is gone */
-	isc__nmsocket_attach(sock, &(isc_nmsocket_t *){ NULL });
-
-	r = uv_timer_init(&loop->loop, &sock->read_timer);
-	UV_RUNTIME_CHECK(uv_timer_init, r);
-	uv_handle_set_data((uv_handle_t *)&sock->read_timer, sock);
-
-	r = uv_tcp_open(&sock->uv_handle.tcp, sock->fd);
-	if (r < 0) {
-		isc__nm_closesocket(sock->fd);
-		isc__nm_incstats(sock, STATID_OPENFAIL);
-		goto done;
-	}
-	isc__nm_incstats(sock, STATID_OPEN);
-
-	if (sa_family == AF_INET6) {
-		flags = UV_TCP_IPV6ONLY;
-	}
-
-	if (isc__netmgr->load_balance_sockets) {
-		r = isc__nm_tcp_freebind(&sock->uv_handle.tcp,
-					 &sock->iface.type.sa, flags);
-		if (r < 0) {
-			isc__nm_incstats(sock, STATID_BINDFAIL);
-			goto done;
-		}
-	} else if (sock->tid == 0) {
-		r = isc__nm_tcp_freebind(&sock->uv_handle.tcp,
-					 &sock->iface.type.sa, flags);
-		if (r < 0) {
-			isc__nm_incstats(sock, STATID_BINDFAIL);
-			goto done;
-		}
-		sock->parent->uv_handle.tcp.flags = sock->uv_handle.tcp.flags;
+	if (tid == 0) {
+		async_start_child(job);
 	} else {
-		/* The socket is already bound, just copy the flags */
-		sock->uv_handle.tcp.flags = sock->parent->uv_handle.tcp.flags;
-	}
-
-	isc__nm_set_network_buffers(&sock->uv_handle.handle);
-
-	/*
-	 * The callback will run in the same thread uv_listen() was called
-	 * from, so a race with tcp_connection_cb() isn't possible.
-	 */
-	r = uv_listen((uv_stream_t *)&sock->uv_handle.tcp, sock->backlog,
-		      tcp_connection_cb);
-	if (r != 0) {
-		isc__nmsocket_log(sock, ISC_LOG_ERROR, "uv_listen failed: %s",
-				  isc_result_totext(isc_uverr2result(r)));
-		isc__nm_incstats(sock, STATID_BINDFAIL);
-		goto done;
-	}
-
-	if (sock->tid == 0) {
-		r = uv_tcp_getsockname(&sock->uv_handle.tcp,
-				       (struct sockaddr *)&ss,
-				       &(int){ sizeof(ss) });
-		if (r != 0) {
-			goto done;
-		}
-
-		result = isc_sockaddr_fromsockaddr(&sock->parent->iface,
-						   (struct sockaddr *)&ss);
-		if (result != ISC_R_SUCCESS) {
-			goto done_result;
-		}
-	}
-
-done:
-	result = isc_uverr2result(r);
-
-done_result:
-	if (result != ISC_R_SUCCESS) {
-		sock->pquota = NULL;
-	}
-
-	sock->result = result;
-
-	REQUIRE(!loop->paused);
-
-	if (sock->tid != 0) {
-		isc_barrier_wait(&sock->parent->listen_barrier);
+		isc_async_run(isc__networker_get(tid)->loop, async_start_child,
+			      job);
 	}
 }
 
 static void
-start_tcp_child(isc_sockaddr_t *iface, isc_nmsocket_t *sock, uv_os_sock_t fd,
-		isc_tid_t tid) {
-	isc_nmsocket_t *csock = &sock->children[tid];
-	isc__networker_t *worker = isc__networker_get(tid);
-
-	isc__nmsocket_init(csock, worker, isc_nm_tcpsocket, iface, sock);
-	csock->accept_cb = sock->accept_cb;
-	csock->accept_cbarg = sock->accept_cbarg;
-	csock->backlog = sock->backlog;
-
-	/*
-	 * Quota isn't attached, just assigned.
-	 */
-	csock->pquota = sock->pquota;
-
-	if (isc__netmgr->load_balance_sockets) {
-		UNUSED(fd);
-		csock->fd = isc__nm_tcp_lb_socket(iface->type.sa.sa_family);
-	} else {
-		REQUIRE(fd >= 0);
-		csock->fd = dup(fd);
+tcp_listener_destroy(isc_nm_tcplistener_t *listener) {
+	REQUIRE(listener->closing);
+	for (size_t i = 0; i < listener->nchildren; i++) {
+		INSIST(listener->children[i] == NULL);
 	}
-	REQUIRE(csock->fd >= 0);
 
-	if (tid == 0) {
-		start_tcp_child_job(csock);
-	} else {
-		isc_async_run(worker->loop, start_tcp_child_job, csock);
-	}
+	isc_barrier_destroy(&listener->listen_barrier);
+	isc_barrier_destroy(&listener->stop_barrier);
+	isc_refcount_destroy(&listener->references);
+	listener->magic = 0;
+	isc_mem_putanddetach(
+		&listener->mctx, listener,
+		STRUCT_FLEX_SIZE(listener, children, listener->nchildren));
 }
+
+ISC_REFCOUNT_IMPL(isc_nm_tcplistener, tcp_listener_destroy);
 
 isc_result_t
 isc_nm_listentcp(uint32_t workers, isc_sockaddr_t *iface,
 		 isc_nm_accept_cb_t accept_cb, void *accept_cbarg, int backlog,
-		 isc_quota_t *quota, isc_nmsocket_t **sockp) {
-	isc_nmsocket_t *sock = NULL;
-	uv_os_sock_t fd = -1;
-	isc_result_t result = ISC_R_UNSET;
-	isc__networker_t *worker = isc__networker_get(0);
+		 isc_quota_t *quota, isc_nm_tcplistener_t **listenerp) {
+	isc_nm_tcplistener_t *listener;
+	isc__networker_t *worker;
+	isc_result_t result;
+	uv_os_sock_t fd;
+	uint32_t nchildren;
+	size_t i;
 
 	REQUIRE(isc_tid() == 0);
+	REQUIRE(listenerp != NULL && *listenerp == NULL);
 
-	if (workers == 0) {
-		workers = isc__netmgr->nloops;
+	worker = isc__networker_current();
+	if (isc__nm_closing(worker)) {
+		return ISC_R_SHUTTINGDOWN;
 	}
-	REQUIRE(workers <= isc__netmgr->nloops);
 
-	sock = isc_mempool_get(worker->nmsocket_pool);
-	isc__nmsocket_init(sock, worker, isc_nm_tcplistener, iface, NULL);
+	nchildren = (workers == ISC_NM_LISTEN_ALL)
+			    ? (uint32_t)isc__netmgr->nloops
+			    : workers;
 
-	sock->nchildren = (workers == ISC_NM_LISTEN_ALL)
-				  ? (uint32_t)isc__netmgr->nloops
-				  : workers;
-	sock->children = isc_mem_cget(worker->mctx, sock->nchildren,
-				      sizeof(sock->children[0]));
+	listener = isc_mem_get(worker->mctx,
+			       STRUCT_FLEX_SIZE(listener, children, nchildren));
+	*listener = (isc_nm_tcplistener_t){
+		.magic = listener_magic,
+		.references = ISC_REFCOUNT_INITIALIZER(1),
+		.mctx = isc_mem_ref(worker->mctx),
+		.iface = *iface,
+		.backlog = backlog,
+		.quota = quota,
+		.accept_cb = accept_cb,
+		.accept_cbarg = accept_cbarg,
+		.nchildren = nchildren,
+	};
+	REQUIRE(listener->nchildren > 0);
+	REQUIRE(listener->nchildren <= isc__netmgr->nloops);
+	isc_barrier_init(&listener->listen_barrier, listener->nchildren);
+	isc_barrier_init(&listener->stop_barrier, listener->nchildren);
 
-	isc__nmsocket_barrier_init(sock);
-
-	sock->accept_cb = accept_cb;
-	sock->accept_cbarg = accept_cbarg;
-	sock->backlog = backlog;
-	sock->pquota = quota;
-
+	fd = -1;
 	if (!isc__netmgr->load_balance_sockets) {
 		fd = isc__nm_tcp_lb_socket(iface->type.sa.sa_family);
 	}
 
-	start_tcp_child(iface, sock, fd, 0);
-	result = sock->children[0].result;
+	listener->children[0] = NULL;
+	start_tcp_child(listener, fd, 0);
+	result = listener->children[0]->result;
 	INSIST(result != ISC_R_UNSET);
 
-	for (size_t i = 1; i < sock->nchildren; i++) {
-		start_tcp_child(iface, sock, fd, i);
+	for (i = 1; i < listener->nchildren; i++) {
+		listener->children[i] = NULL;
+		start_tcp_child(listener, fd, i);
 	}
 
-	isc_barrier_wait(&sock->listen_barrier);
+	isc_barrier_wait(&listener->listen_barrier);
 
 	if (!isc__netmgr->load_balance_sockets) {
 		isc__nm_closesocket(fd);
 	}
 
-	/*
-	 * If any of the child sockets have failed then isc_nm_listentcp
-	 * fails.
-	 */
-	for (size_t i = 1; i < sock->nchildren; i++) {
+	for (i = 1; i < listener->nchildren; i++) {
 		if (result == ISC_R_SUCCESS &&
-		    sock->children[i].result != ISC_R_SUCCESS)
+		    listener->children[i]->result != ISC_R_SUCCESS)
 		{
-			result = sock->children[i].result;
+			result = listener->children[i]->result;
 		}
 	}
 
 	if (result != ISC_R_SUCCESS) {
-		sock->active = false;
-		isc__nm_tcp_stoplistening(sock);
-		isc_nmsocket_close(&sock);
-
+		isc_nm_tcplistener_stop(listener);
+		isc_nm_tcplistener_detach(&listener);
 		return result;
 	}
 
-	sock->active = true;
-
-	*sockp = sock;
+	*listenerp = listener;
 	return ISC_R_SUCCESS;
+}
+
+isc_sockaddr_t
+isc_nm_tcplistener_localaddr(isc_nm_tcplistener_t *listener) {
+	REQUIRE(VALID_LISTENER(listener));
+
+	return listener->iface;
 }
 
 static void
@@ -578,7 +697,7 @@ tcp_connection_cb(uv_stream_t *server, int status) {
 	/* Prepare the child socket */
 	isc_nmsocket_t *csock = isc_mempool_get(ssock->worker->nmsocket_pool);
 	isc__nmsocket_init(csock, ssock->worker, isc_nm_tcpsocket,
-			   &ssock->iface, NULL);
+			   &ssock->iface);
 	isc__nmsocket_attach(ssock, &csock->server);
 
 	tcp_dbg_log(csock, ISC_R_SUCCESS, "TCP peer connection attempt");
@@ -599,76 +718,7 @@ done:
 	isc__nm_accept_connection_log(ssock, result, can_log_tcp_quota());
 }
 
-static void
-stop_tcp_child_job(void *arg) {
-	isc_nmsocket_t *sock = arg;
-
-	REQUIRE(VALID_NMSOCK(sock));
-	REQUIRE(sock->tid == isc_tid());
-	REQUIRE(sock->parent != NULL);
-	REQUIRE(sock->type == isc_nm_tcpsocket);
-	REQUIRE(!sock->closing);
-
-	sock->active = false;
-	sock->closing = true;
-
-	/*
-	 * The order of the close operation is important here, the uv_close()
-	 * gets scheduled in the reverse order, so we need to close the timer
-	 * last, so its gone by the time we destroy the socket
-	 */
-
-	/* 2. close the listening socket */
-	isc__nmsocket_clearcb(sock);
-	isc__nm_stop_reading(sock);
-	uv_close(&sock->uv_handle.handle, tcp_stop_cb);
-
-	/* 1. close the read timer */
-	isc__nmsocket_timer_stop(sock);
-	uv_close(&sock->read_timer, NULL);
-
-	REQUIRE(!sock->worker->loop->paused);
-	isc_barrier_wait(&sock->parent->stop_barrier);
-}
-
-static void
-stop_tcp_child(isc_nmsocket_t *sock) {
-	REQUIRE(VALID_NMSOCK(sock));
-
-	if (sock->tid == 0) {
-		stop_tcp_child_job(sock);
-	} else {
-		isc_async_run(sock->worker->loop, stop_tcp_child_job, sock);
-	}
-}
-
-void
-isc__nm_tcp_stoplistening(isc_nmsocket_t *sock) {
-	REQUIRE(VALID_NMSOCK(sock));
-	REQUIRE(sock->type == isc_nm_tcplistener);
-	REQUIRE(sock->tid == isc_tid());
-	REQUIRE(sock->tid == 0);
-	REQUIRE(!sock->closing);
-
-	sock->closing = true;
-
-	/* Mark the parent socket inactive */
-	sock->active = false;
-
-	/* Stop all the other threads' children */
-	for (size_t i = 1; i < sock->nchildren; i++) {
-		stop_tcp_child(&sock->children[i]);
-	}
-
-	/* Stop the child for the main thread */
-	stop_tcp_child(&sock->children[0]);
-
-	/* Stop the parent */
-	sock->closed = true;
-
-	isc__nmsocket_prep_destroy(sock);
-}
-
+ISC_ATTR_UNUSED
 static void
 tcp_stop_cb(uv_handle_t *handle) {
 	isc_nmsocket_t *sock = uv_handle_get_data(handle);
@@ -1246,7 +1296,12 @@ tcp_close_sock(isc_nmsocket_t *sock) {
 
 	tcp_dbg_log(sock, ISC_R_SUCCESS, "TCP connection closed");
 
-	isc__nmsocket_prep_destroy(sock);
+	if (sock->tcplistener != NULL) {
+		isc_nm_tcplistener_detach(&sock->tcplistener);
+		isc__nmsocket_detach(&sock);
+	} else {
+		isc__nmsocket_prep_destroy(sock);
+	}
 }
 
 static void
@@ -1263,7 +1318,6 @@ isc__nm_tcp_close(isc_nmsocket_t *sock) {
 	REQUIRE(sock->type == isc_nm_tcpsocket);
 	REQUIRE(!isc__nmsocket_active(sock));
 	REQUIRE(sock->tid == isc_tid());
-	REQUIRE(sock->parent == NULL);
 	REQUIRE(!sock->closing);
 
 	sock->closing = true;
@@ -1309,6 +1363,42 @@ tcp_close_connect_cb(uv_handle_t *handle) {
 }
 
 void
+isc_nm_tcplistener_stop(isc_nm_tcplistener_t *listener) {
+	stop_child_job_t *job;
+	size_t i;
+
+	REQUIRE(VALID_LISTENER(listener));
+	REQUIRE(!listener->closing);
+	REQUIRE(isc_tid() == 0);
+
+	listener->closing = true;
+
+	/* Stop all the other threads' children */
+	for (i = 1; i < listener->nchildren; i++) {
+		job = isc_mem_get(listener->mctx, sizeof(*job));
+		*job = (stop_child_job_t){
+			.listener = isc_nm_tcplistener_ref(listener),
+			.tid = i,
+		};
+
+		isc_async_run(isc__networker_get(i)->loop, async_stop_child,
+			      job);
+	}
+
+	/* Stop the child for the main thread */
+	job = isc_mem_get(listener->mctx, sizeof(*job));
+	*job = (stop_child_job_t){
+		.listener = isc_nm_tcplistener_ref(listener),
+		.tid = 0,
+	};
+	async_stop_child(job);
+
+	for (i = 0; i < listener->nchildren; i++) {
+		isc__nmsocket_detach(&listener->children[i]);
+	}
+}
+
+void
 isc__nm_tcp_shutdown(isc_nmsocket_t *sock) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(sock->tid == isc_tid());
@@ -1339,14 +1429,9 @@ isc__nm_tcp_shutdown(isc_nmsocket_t *sock) {
 	}
 
 	/* Destroy the non-listening socket */
-	if (sock->parent == NULL) {
+	if (sock->tcplistener == NULL) {
 		isc__nmsocket_prep_destroy(sock);
 		return;
-	}
-
-	/* Destroy the listening socket if on the same loop */
-	if (sock->tid == sock->parent->tid) {
-		isc__nmsocket_prep_destroy(sock->parent);
 	}
 }
 

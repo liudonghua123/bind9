@@ -168,9 +168,9 @@ STATIC_ASSERT(ISC_NETMGR_TCP_RECVBUF_SIZE <= ISC_NETMGR_RECVBUF_SIZE,
 	isc___nm_uvreq_get(sock, __func__, __FILE__, __LINE__)
 #define isc__nm_uvreq_put(req) \
 	isc___nm_uvreq_put(req, __func__, __FILE__, __LINE__)
-#define isc__nmsocket_init(sock, mgr, type, iface, parent)            \
-	isc___nmsocket_init(sock, mgr, type, iface, parent, __func__, \
-			    __FILE__, __LINE__)
+#define isc__nmsocket_init(sock, mgr, type, iface)                      \
+	isc___nmsocket_init(sock, mgr, type, iface, __func__, __FILE__, \
+			    __LINE__)
 #define isc__nmsocket_put(sockp) \
 	isc___nmsocket_put(sockp, __func__, __FILE__, __LINE__)
 #define isc__nmsocket_attach(sock, target) \
@@ -192,8 +192,8 @@ STATIC_ASSERT(ISC_NETMGR_TCP_RECVBUF_SIZE <= ISC_NETMGR_RECVBUF_SIZE,
 #define FLARG_PASS
 #define isc__nm_uvreq_get(sock) isc___nm_uvreq_get(sock)
 #define isc__nm_uvreq_put(req)	isc___nm_uvreq_put(req)
-#define isc__nmsocket_init(sock, mgr, type, iface, parent) \
-	isc___nmsocket_init(sock, mgr, type, iface, parent)
+#define isc__nmsocket_init(sock, mgr, type, iface) \
+	isc___nmsocket_init(sock, mgr, type, iface)
 #define isc__nmsocket_put(sockp)	   isc___nmsocket_put(sockp)
 #define isc__nmsocket_attach(sock, target) isc___nmsocket_attach(sock, target)
 #define isc__nmsocket_detach(socketp)	   isc___nmsocket_detach(socketp)
@@ -464,16 +464,12 @@ typedef struct isc_nmsocket_h2 {
 	char *request_path;
 	char *query_data;
 	size_t query_data_len;
-	bool query_too_large;
 
 	isc_buffer_t rbuf;
 	isc_buffer_t wbuf;
 
-	int32_t stream_id;
 	isc_nm_http_session_t *session;
-
-	/* maximum concurrent streams (server-side) */
-	atomic_uint_fast32_t max_concurrent_streams;
+	int32_t stream_id;
 
 	uint32_t min_ttl; /* used to set "max-age" in responses */
 
@@ -485,20 +481,20 @@ typedef struct isc_nmsocket_h2 {
 
 	char cache_control_buf[128];
 
-	int headers_error_code;
-	size_t headers_data_processed;
-
 	isc_nm_recv_cb_t cb;
 	void *cbarg;
 	ISC_LINK(struct isc_nmsocket_h2) link;
 
-	isc_nm_http_endpoints_t **listener_endpoints;
-	size_t n_listener_endpoints;
-
+	isc_nm_http_endpoints_t *listener_endpoint;
 	isc_nm_http_endpoints_t *peer_endpoints;
 
+	size_t headers_data_processed;
+	int headers_error_code;
+
+	bool query_too_large;
 	bool request_received;
 	bool response_submitted;
+
 	struct {
 		char *uri;
 		bool post;
@@ -524,28 +520,15 @@ struct isc_nmsocket {
 	isc_nmsocket_type type;
 	isc__networker_t *worker;
 
-	isc_barrier_t listen_barrier;
-	isc_barrier_t stop_barrier;
-
-	/*% Parent socket for multithreaded listeners */
-	isc_nmsocket_t *parent;
-
 	/*% TLS stuff */
 	struct tlsstream {
-		bool server;
 		BIO *bio_in;
 		BIO *bio_out;
 		isc_tls_t *tls;
 		isc_tlsctx_t *ctx;
-		isc_tlsctx_t **listener_tls_ctx; /*%< A context reference per
-						    worker */
-		size_t n_listener_tls_ctx;
 		char *sni_hostname;
 		isc_tlsctx_client_session_cache_t *client_sess_cache;
-		bool client_session_saved;
-		isc_nmsocket_t *tlslistener;
 		isc_nmsocket_t *tlssocket;
-		atomic_bool result_updated;
 		enum {
 			TLS_INIT,
 			TLS_HANDSHAKE,
@@ -553,8 +536,10 @@ struct isc_nmsocket {
 			TLS_CLOSED
 		} state; /*%< The order of these is significant */
 		size_t nsending;
-		bool tcp_nodelay_value;
 		isc_nmsocket_tls_send_req_t *send_req; /*%< Send req to reuse */
+		bool tcp_nodelay_value;
+		bool client_session_saved;
+		bool server;
 		bool reading;
 	} tlsstream;
 
@@ -564,24 +549,23 @@ struct isc_nmsocket {
 
 	struct {
 		isc_dnsstream_assembler_t *input;
-		bool reading;
-		isc_nmsocket_t *listener;
 		isc_nmsocket_t *sock;
-		size_t nsending;
 		void *send_req;
-		bool dot_alpn_negotiated;
 		const char *tls_verify_error;
+		size_t nsending;
+		bool dot_alpn_negotiated;
+		bool reading;
 	} streamdns;
 
 	struct {
 		isc_nmsocket_t *sock;
-		bool reading;
-		size_t nsending;
 		void *send_req;
 		union {
 			isc_proxy2_handler_t *handler; /* server */
 			isc_buffer_t *outbuf;	       /* client */
 		} proxy2;
+		size_t nsending;
+		bool reading;
 		bool header_processed;
 		bool extra_processed; /* data arrived past header processed */
 	} proxy;
@@ -610,27 +594,17 @@ struct isc_nmsocket {
 	 */
 	uint64_t write_timeout;
 
-	/*
-	 * Reading was throttled over TCP as the peer does not read the
-	 * data we are sending back.
-	 */
-	bool reading_throttled;
-
-	/*% outer socket is for 'wrapped' sockets - e.g. tcpdns in tcp */
-	isc_nmsocket_t *outer;
-
 	/*% server socket for connections */
 	isc_nmsocket_t *server;
 
 	/*% client socket for connections */
 	isc_nmsocket_t *listener;
 
-	/*% Child sockets for multi-socket setups */
-	isc_nmsocket_t *children;
-	uint_fast32_t nchildren;
 	isc_sockaddr_t iface;
 	isc_nmhandle_t *statichandle;
 	isc_nmhandle_t *outerhandle;
+
+	isc_nm_tcplistener_t *tcplistener;
 
 	/*% TCP backlog */
 	int backlog;
@@ -667,12 +641,6 @@ struct isc_nmsocket {
 	bool timedout;
 
 	/*%
-	 * A timestamp of when the connection acceptance was delayed due
-	 * to quota.
-	 */
-	isc_nanosecs_t quota_accept_ts;
-
-	/*%
 	 * Established an outgoing connection, as client not server.
 	 */
 	bool client;
@@ -688,6 +656,20 @@ struct isc_nmsocket {
 	 * timeout instead of the default idle timeout.
 	 */
 	bool keepalive;
+
+	bool manual_read_timer;
+
+	/*
+	 * Reading was throttled over TCP as the peer does not read the
+	 * data we are sending back.
+	 */
+	bool reading_throttled;
+
+	/*%
+	 * A timestamp of when the connection acceptance was delayed due
+	 * to quota.
+	 */
+	isc_nanosecs_t quota_accept_ts;
 
 	/*%
 	 * 'spare' handles for that can be reused to avoid allocations, for UDP.
@@ -728,8 +710,6 @@ struct isc_nmsocket {
 	isc_nm_accept_cb_t accept_cb;
 	void *accept_cbarg;
 
-	bool barriers_initialised;
-	bool manual_read_timer;
 #if ISC_NETMGR_TRACE
 	void *backtrace[TRACE_SIZE];
 	int backtrace_size;
@@ -784,8 +764,7 @@ isc___nm_uvreq_put(isc__nm_uvreq_t **req FLARG);
 
 void
 isc___nmsocket_init(isc_nmsocket_t *sock, isc__networker_t *worker,
-		    isc_nmsocket_type type, isc_sockaddr_t *iface,
-		    isc_nmsocket_t *parent FLARG);
+		    isc_nmsocket_type type, isc_sockaddr_t *iface FLARG);
 /*%<
  * Initialize socket 'sock', attach it to 'mgr', and set it to type 'type'
  * and its interface to 'iface'.
@@ -933,12 +912,6 @@ isc__nm_tcp_shutdown(isc_nmsocket_t *sock);
  */
 
 void
-isc__nm_tcp_stoplistening(isc_nmsocket_t *sock);
-/*%<
- * Stop listening on 'sock'.
- */
-
-void
 isc__nm_tcp_settimeout(isc_nmhandle_t *handle, uint32_t timeout);
 /*%<
  * Set the read timeout for the TCP socket associated with 'handle'.
@@ -991,9 +964,6 @@ isc__nm_tls_read_stop(isc_nmhandle_t *handle);
 
 void
 isc__nm_tls_cleanup_data(isc_nmsocket_t *sock);
-
-void
-isc__nm_tls_stoplistening(isc_nmsocket_t *sock);
 
 void
 isc__nm_tls_settimeout(isc_nmhandle_t *handle, uint32_t timeout);
@@ -1050,9 +1020,6 @@ isc_result_t
 isc__nmhandle_tls_set_tcp_nodelay(isc_nmhandle_t *handle, const bool value);
 
 #if HAVE_LIBNGHTTP2
-
-void
-isc__nm_http_stoplistening(isc_nmsocket_t *sock);
 
 void
 isc__nm_http_settimeout(isc_nmhandle_t *handle, uint32_t timeout);
@@ -1131,9 +1098,6 @@ bool
 isc__nm_httpsession_active(isc_nm_http_session_t *session);
 
 void
-isc__nm_http_set_tlsctx(isc_nmsocket_t *sock, isc_tlsctx_t *tlsctx);
-
-void
 isc__nm_http_set_max_streams(isc_nmsocket_t *listener,
 			     const uint32_t max_concurrent_streams);
 
@@ -1149,9 +1113,6 @@ isc__nm_streamdns_send(isc_nmhandle_t *handle, const isc_region_t *region,
 
 void
 isc__nm_streamdns_close(isc_nmsocket_t *sock);
-
-void
-isc__nm_streamdns_stoplistening(isc_nmsocket_t *sock);
 
 void
 isc__nm_streamdns_cleanup_data(isc_nmsocket_t *sock);
@@ -1174,9 +1135,6 @@ isc__nm_streamdns_has_encryption(const isc_nmhandle_t *handle);
 
 const char *
 isc__nm_streamdns_verify_tls_peer_result_string(const isc_nmhandle_t *handle);
-
-void
-isc__nm_streamdns_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx);
 
 isc_result_t
 isc__nm_streamdns_xfr_checkperm(isc_nmsocket_t *sock);
@@ -1204,9 +1162,6 @@ isc__nm_valid_proxy_addresses(const isc_sockaddr_t *src,
 void
 isc__nm_proxystream_failed_read_cb(isc_nmsocket_t *sock, isc_result_t result,
 				   bool async);
-
-void
-isc__nm_proxystream_stoplistening(isc_nmsocket_t *sock);
 
 void
 isc__nm_proxystream_cleanup_data(isc_nmsocket_t *sock);
@@ -1261,9 +1216,6 @@ isc__nm_proxystream_send(isc_nmhandle_t *handle, isc_region_t *region,
 void
 isc__nm_proxystream_senddns(isc_nmhandle_t *handle, isc_region_t *region,
 			    isc_nm_cb_t cb, void *cbarg);
-
-void
-isc__nm_proxystream_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx);
 
 bool
 isc__nm_proxystream_has_encryption(const isc_nmhandle_t *handle);
@@ -1405,13 +1357,6 @@ void
 isc__nm_set_network_buffers(uv_handle_t *handle);
 /*%>
  * Sets the pre-configured network buffers size on the handle.
- */
-
-void
-isc__nmsocket_barrier_init(isc_nmsocket_t *listener);
-/*%>
- * Initialise the socket synchronisation barrier according to the
- * number of children.
  */
 
 void

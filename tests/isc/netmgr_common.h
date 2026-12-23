@@ -126,6 +126,10 @@ extern isc_refcount_t active_sreads;
 extern isc_nmsocket_t *listen_sock;
 extern isc_nm_udplistener_t *udp_listen_sock;
 extern isc_nm_proxyudplistener_t *proxyudp_listen_sock;
+extern isc_nm_proxystreamlistener_t *proxystream_listener;
+extern isc_nm_tcplistener_t *tcp_listener;
+extern isc_nm_tlslistener_t *tls_listener;
+extern isc_nm_streamdnslistener_t *streamdns_listener;
 
 extern isc_quota_t listener_quota;
 extern atomic_bool check_listener_quota;
@@ -288,7 +292,7 @@ get_stream_connect_function(void);
 
 isc_result_t
 stream_listen(isc_nm_accept_cb_t accept_cb, void *accept_cbarg, int backlog,
-	      isc_quota_t *quota, isc_nmsocket_t **sockp);
+	      isc_quota_t *quota);
 
 void
 stream_connect(isc_nm_cb_t cb, void *cbarg, unsigned int timeout);
@@ -442,9 +446,6 @@ int
 proxystreamtls_shutdownread_setup(void **state);
 int
 proxystreamtls_shutdownread_teardown(void **state);
-
-void
-stop_listening(void *arg ISC_ATTR_UNUSED);
 
 /* UDP */
 

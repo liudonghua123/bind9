@@ -580,7 +580,8 @@ ns_interface_listentcp(ns_interface_t *ifp, isc_nm_proxy_type_t proxy) {
 	result = isc_nm_listenstreamdns(
 		ISC_NM_LISTEN_ALL, &ifp->addr, ns_client_request, ifp,
 		ns__client_tcpconn, ifp, ifp->mgr->backlog,
-		&ifp->mgr->sctx->tcpquota, NULL, proxy, &ifp->tcplistensocket);
+		&ifp->mgr->sctx->tcpquota, NULL, proxy,
+		&ifp->streamdnslistener);
 	if (result != ISC_R_SUCCESS) {
 		isc_log_write(NS_LOGCATEGORY_NETWORK, NS_LOGMODULE_INTERFACEMGR,
 			      ISC_LOG_ERROR, "creating TCP socket: %s",
@@ -615,7 +616,7 @@ ns_interface_listentls(ns_interface_t *ifp, isc_nm_proxy_type_t proxy,
 		ISC_NM_LISTEN_ALL, &ifp->addr, ns_client_request, ifp,
 		ns__client_tcpconn, ifp, ifp->mgr->backlog,
 		&ifp->mgr->sctx->tcpquota, sslctx, proxy,
-		&ifp->tlslistensocket);
+		&ifp->streamdnslistener);
 
 	if (result != ISC_R_SUCCESS) {
 		isc_log_write(NS_LOGCATEGORY_NETWORK, NS_LOGMODULE_INTERFACEMGR,
@@ -662,8 +663,8 @@ ns_interface_listenhttp(ns_interface_t *ifp, isc_nm_proxy_type_t proxy,
 			isc_tlsctx_t *sslctx, char **eps, size_t neps,
 			uint32_t max_clients, uint32_t max_concurrent_streams) {
 #if HAVE_LIBNGHTTP2
+	isc_nm_httplistener_t *listener = NULL;
 	isc_result_t result = ISC_R_FAILURE;
-	isc_nmsocket_t *sock = NULL;
 	isc_nm_http_endpoints_t *epset = NULL;
 	isc_quota_t *quota = NULL;
 
@@ -674,9 +675,10 @@ ns_interface_listenhttp(ns_interface_t *ifp, isc_nm_proxy_type_t proxy,
 	if (result == ISC_R_SUCCESS) {
 		quota = isc_mem_get(ifp->mgr->mctx, sizeof(*quota));
 		isc_quota_init(quota, max_clients);
-		result = isc_nm_listenhttp(
-			ISC_NM_LISTEN_ALL, &ifp->addr, ifp->mgr->backlog, quota,
-			sslctx, epset, max_concurrent_streams, proxy, &sock);
+		result = isc_nm_listenhttp(ISC_NM_LISTEN_ALL, &ifp->addr,
+					   ifp->mgr->backlog, quota, sslctx,
+					   epset, max_concurrent_streams, proxy,
+					   &listener);
 	}
 
 	isc_nm_http_endpoints_detach(&epset);
@@ -700,9 +702,9 @@ ns_interface_listenhttp(ns_interface_t *ifp, isc_nm_proxy_type_t proxy,
 	}
 
 	if (sslctx) {
-		ifp->http_secure_listensocket = sock;
+		ifp->http_secure_listener = listener;
 	} else {
-		ifp->http_listensocket = sock;
+		ifp->http_listener = listener;
 	}
 
 	/*
@@ -821,22 +823,24 @@ ns_interface_shutdown(ns_interface_t *ifp) {
 		isc_nm_proxyudplistener_stop(ifp->proxyudplistener);
 		isc_nm_proxyudplistener_detach(&ifp->proxyudplistener);
 	}
-	if (ifp->tcplistensocket != NULL) {
-		isc_nm_stoplistening(ifp->tcplistensocket);
-		isc_nmsocket_close(&ifp->tcplistensocket);
+	if (ifp->streamdnslistener != NULL) {
+		isc_nm_streamdnslistener_stop(ifp->streamdnslistener);
+		isc_nm_streamdnslistener_detach(&ifp->streamdnslistener);
 	}
-	if (ifp->tlslistensocket != NULL) {
-		isc_nm_stoplistening(ifp->tlslistensocket);
-		isc_nmsocket_close(&ifp->tlslistensocket);
+	if (ifp->tlslistener != NULL) {
+		isc_nm_tlslistener_stop(ifp->tlslistener);
+		isc_nm_tlslistener_detach(&ifp->tlslistener);
 	}
-	if (ifp->http_listensocket != NULL) {
-		isc_nm_stoplistening(ifp->http_listensocket);
-		isc_nmsocket_close(&ifp->http_listensocket);
+#ifdef HAVE_LIBNGHTTP2
+	if (ifp->http_listener != NULL) {
+		isc_nm_httplistener_stop(ifp->http_listener);
+		isc_nm_httplistener_detach(&ifp->http_listener);
 	}
-	if (ifp->http_secure_listensocket != NULL) {
-		isc_nm_stoplistening(ifp->http_secure_listensocket);
-		isc_nmsocket_close(&ifp->http_secure_listensocket);
+	if (ifp->http_secure_listener != NULL) {
+		isc_nm_httplistener_stop(ifp->http_secure_listener);
+		isc_nm_httplistener_detach(&ifp->http_secure_listener);
 	}
+#endif /* HAVE_LIBNGHTTP2 */
 	ifp->http_quota = NULL;
 }
 
@@ -1010,33 +1014,37 @@ replace_listener_tlsctx(ns_interface_t *ifp, isc_tlsctx_t *newctx) {
 	isc_sockaddr_format(&ifp->addr, sabuf, sizeof(sabuf));
 	isc_log_write(NS_LOGCATEGORY_NETWORK, NS_LOGMODULE_INTERFACEMGR,
 		      ISC_LOG_INFO, "updating TLS context on %s", sabuf);
-	if (ifp->tlslistensocket != NULL) {
-		isc_nmsocket_set_tlsctx(ifp->tlslistensocket, newctx);
-	} else if (ifp->http_secure_listensocket != NULL) {
-		isc_nmsocket_set_tlsctx(ifp->http_secure_listensocket, newctx);
+	if (ifp->tlslistener != NULL) {
+		isc_nm_tlslistener_replace_context(ifp->tlslistener, newctx);
+	} else if (ifp->http_secure_listener != NULL) {
+#ifdef HAVE_LIBNGHTTP2
+		isc_nm_httplistener_replace_tls_context(
+			ifp->http_secure_listener, newctx);
+#endif /* HAVE_LIBNGHTTP2 */
 	}
 }
 
 #ifdef HAVE_LIBNGHTTP2
 static void
 update_http_settings(ns_interface_t *ifp, ns_listenelt_t *le) {
-	isc_result_t result;
-	isc_nmsocket_t *listener;
+	isc_nm_httplistener_t *listener;
 	isc_nm_http_endpoints_t *epset;
+	isc_result_t result;
 
 	REQUIRE(le->is_http);
 
 	INSIST(ifp->http_quota != NULL);
 	isc_quota_max(ifp->http_quota, le->http_max_clients);
 
-	if (ifp->http_secure_listensocket != NULL) {
-		listener = ifp->http_secure_listensocket;
+	if (ifp->http_secure_listener != NULL) {
+		listener = ifp->http_secure_listener;
 	} else {
-		INSIST(ifp->http_listensocket != NULL);
-		listener = ifp->http_listensocket;
+		INSIST(ifp->http_listener != NULL);
+		listener = ifp->http_listener;
 	}
 
-	isc_nmsocket_set_max_streams(listener, le->max_concurrent_streams);
+	isc_nm_httplistener_set_max_streams(listener,
+					    le->max_concurrent_streams);
 
 	epset = isc_nm_http_endpoints_new(ifp->mgr->mctx);
 
@@ -1044,7 +1052,7 @@ update_http_settings(ns_interface_t *ifp, ns_listenelt_t *le) {
 				     le->http_endpoints_number);
 
 	if (result == ISC_R_SUCCESS) {
-		isc_nm_http_set_endpoints(listener, epset);
+		isc_nm_httplistener_set_endpoints(listener, epset);
 	}
 
 	isc_nm_http_endpoints_detach(&epset);
@@ -1090,15 +1098,15 @@ same_listener_type(ns_interface_t *ifp, ns_listenelt_t *new_le) {
 	if (new_le->is_http) {
 		/* HTTP/DoH */
 		same_transport_type = (new_le->sslctx != NULL &&
-				       ifp->http_secure_listensocket != NULL) ||
+				       ifp->http_secure_listener != NULL) ||
 				      (new_le->sslctx == NULL &&
-				       ifp->http_listensocket != NULL);
-	} else if (new_le->sslctx != NULL && ifp->tlslistensocket != NULL) {
+				       ifp->http_listener != NULL);
+	} else if (new_le->sslctx != NULL && ifp->tlslistener != NULL) {
 		/* TLS/DoT */
 		same_transport_type = true;
 	} else if (new_le->sslctx == NULL &&
 		   (ifp->udplistener != NULL || ifp->proxyudplistener != NULL ||
-		    ifp->tcplistensocket != NULL))
+		    ifp->streamdnslistener != NULL))
 	{
 		/* "plain" DNS/Do53 */
 		same_transport_type = true;

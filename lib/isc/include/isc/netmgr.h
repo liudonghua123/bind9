@@ -135,18 +135,6 @@ isc_nmsocket_close(isc_nmsocket_t **sockp);
  */
 
 void
-isc_nmsocket_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx);
-/*%<
- * Asynchronously replace the TLS context within the listener socket object.
- * The function is intended to be used during reconfiguration.
- *
- * Requires:
- * \li	'listener' is a pointer to a valid network manager listener socket
- object with TLS support;
- * \li	'tlsctx' is a valid pointer to a TLS context object.
- */
-
-void
 isc_nmsocket_set_max_streams(isc_nmsocket_t *listener,
 			     const uint32_t  max_streams);
 /*%<
@@ -352,12 +340,6 @@ isc_nm_proxyudpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
  */
 
 void
-isc_nm_stoplistening(isc_nmsocket_t *sock);
-/*%<
- * Stop listening on socket 'sock'.
- */
-
-void
 isc_nm_read(isc_nmhandle_t *handle, isc_nm_recv_cb_t cb, void *cbarg);
 /*
  * Begin (or continue) reading on the socket associated with 'handle', and
@@ -405,10 +387,12 @@ isc_nm_send(isc_nmhandle_t *handle, isc_region_t *region, isc_nm_cb_t cb,
  * in 'cb'.
  */
 
+ISC_REFCOUNT_DECL(isc_nm_tcplistener);
+
 isc_result_t
 isc_nm_listentcp(uint32_t workers, isc_sockaddr_t *iface,
 		 isc_nm_accept_cb_t accept_cb, void *accept_cbarg, int backlog,
-		 isc_quota_t *quota, isc_nmsocket_t **sockp);
+		 isc_quota_t *quota, isc_nm_tcplistener_t **listenerp);
 /*%<
  * Start listening for raw messages over the TCP interface 'iface', using
  * net manager 'mgr'.
@@ -423,6 +407,12 @@ isc_nm_listentcp(uint32_t workers, isc_sockaddr_t *iface,
  * quota. This allows us to enforce TCP client quota limits.
  *
  */
+
+isc_sockaddr_t
+isc_nm_tcplistener_localaddr(isc_nm_tcplistener_t *listener);
+
+void
+isc_nm_tcplistener_stop(isc_nm_tcplistener_t *listener);
 
 void
 isc_nm_tcpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
@@ -441,12 +431,15 @@ isc_nm_tcpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
  * 'cb'.
  */
 
+ISC_REFCOUNT_DECL(isc_nm_streamdnslistener);
+
 isc_result_t
 isc_nm_listenstreamdns(uint32_t workers, isc_sockaddr_t *iface,
 		       isc_nm_recv_cb_t recv_cb, void *recv_cbarg,
 		       isc_nm_accept_cb_t accept_cb, void *accept_cbarg,
 		       int backlog, isc_quota_t *quota, isc_tlsctx_t *tlsctx,
-		       isc_nm_proxy_type_t proxy_type, isc_nmsocket_t **sockp);
+		       isc_nm_proxy_type_t	    proxy_type,
+		       isc_nm_streamdnslistener_t **listenerp);
 /*%<
  * Start listening for DNS messages over the TCP interface 'iface', using
  * net manager 'mgr'.
@@ -472,11 +465,16 @@ isc_nm_listenstreamdns(uint32_t workers, isc_sockaddr_t *iface,
  * 'quota' is passed to isc_nm_listentcp() when opening the raw TCP socket.
  */
 
+void
+isc_nm_streamdnslistener_stop(isc_nm_streamdnslistener_t *listener);
+
+ISC_REFCOUNT_DECL(isc_nm_proxystreamlistener);
+
 isc_result_t
 isc_nm_listenproxystream(uint32_t workers, isc_sockaddr_t *iface,
 			 isc_nm_accept_cb_t accept_cb, void *accept_cbarg,
 			 int backlog, isc_quota_t *quota, isc_tlsctx_t *tlsctx,
-			 isc_nmsocket_t **sockp);
+			 isc_nm_proxystreamlistener_t **listenerp);
 /*%<
  * Start listening for data preceded by a PROXYv2 header over the
  * TCP or TLS on interface 'iface', using net manager 'mgr'.
@@ -494,6 +492,9 @@ isc_nm_listenproxystream(uint32_t workers, isc_sockaddr_t *iface,
  * case PROXYv2 headers are expected to be sent encrypted right after
  * the TLS handshake.
  */
+
+void
+isc_nm_proxystreamlistener_stop(isc_nm_proxystreamlistener_t *listener);
 
 void
 isc_nm_proxystreamconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
@@ -732,11 +733,20 @@ isc_nmhandle_proxy_type(isc_nmhandle_t *handle);
  * Returns the PROXYv2 type associated with 'handle'.
  */
 
+ISC_REFCOUNT_DECL(isc_nm_tlslistener);
+
 isc_result_t
 isc_nm_listentls(uint32_t workers, isc_sockaddr_t *iface,
 		 isc_nm_accept_cb_t accept_cb, void *accept_cbarg, int backlog,
 		 isc_quota_t *quota, isc_tlsctx_t *sslctx, bool proxy,
-		 isc_nmsocket_t **sockp);
+		 isc_nm_tlslistener_t **listenerp);
+
+void
+isc_nm_tlslistener_stop(isc_nm_tlslistener_t *listener);
+
+void
+isc_nm_tlslistener_replace_context(isc_nm_tlslistener_t *listener,
+				   isc_tlsctx_t		*ctx);
 
 void
 isc_nm_tlsconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer,
@@ -758,11 +768,37 @@ isc_nm_httpconnect(isc_sockaddr_t *local, isc_sockaddr_t *peer, const char *uri,
 		   unsigned int timeout, isc_nm_proxy_type_t proxy_type,
 		   isc_nm_proxyheader_info_t *proxy_info);
 
+ISC_REFCOUNT_DECL(isc_nm_httplistener);
+
 isc_result_t
 isc_nm_listenhttp(uint32_t workers, isc_sockaddr_t *iface, int backlog,
-		  isc_quota_t *quota, isc_tlsctx_t *ctx,
+		  isc_quota_t *quota, isc_tlsctx_t *tlsctx,
 		  isc_nm_http_endpoints_t *eps, uint32_t max_concurrent_streams,
-		  isc_nm_proxy_type_t proxy_type, isc_nmsocket_t **sockp);
+		  isc_nm_proxy_type_t	  proxy_type,
+		  isc_nm_httplistener_t **listenerp);
+
+void
+isc_nm_httplistener_stop(isc_nm_httplistener_t *listener);
+/**<
+ * \brief
+ * Stop the HTTP listener and close the per-worker sockets.
+ *
+ * \warning
+ * This **must** be called before detaching the final listener reference.
+ *
+ * \par Requires
+ * \li `listener` points to a valid HTTP listener.
+ */
+
+void
+isc_nm_httplistener_replace_tls_context(isc_nm_httplistener_t *listener,
+					isc_tlsctx_t	      *ctx);
+
+void
+isc_nm_httplistener_set_max_streams(isc_nm_httplistener_t *listener,
+				    const uint32_t max_concurrent_streams);
+
+ISC_REFCOUNT_DECL(isc_nm_http_endpoints);
 
 isc_nm_http_endpoints_t *
 isc_nm_http_endpoints_new(isc_mem_t *mctx);
@@ -789,29 +825,6 @@ isc_nm_http_endpoints_add(isc_nm_http_endpoints_t *restrict eps,
  * \li 'cb' is a valid pointer to a read callback function.
  */
 
-void
-isc_nm_http_endpoints_attach(isc_nm_http_endpoints_t  *source,
-			     isc_nm_http_endpoints_t **targetp);
-/*%<
- * Attaches to an HTTP endpoints set object.
- *
- * Requires:
- * \li 'source' is a non-NULL pointer to a valid
- * isc_nm_http_endpoints_t object;
- * \li 'target' is a pointer to a pointer, containing NULL.
- */
-
-void
-isc_nm_http_endpoints_detach(isc_nm_http_endpoints_t **restrict epsp);
-/*%<
- * Detaches from an HTTP endpoints set object. When reference count
- * reaches 0, the object get deleted.
- *
- * Requires:
- * \li 'epsp' is a pointer to a pointer to a valid
- * isc_nm_http_endpoints_t object.
- */
-
 bool
 isc_nm_http_path_isvalid(const char *path);
 /*%<
@@ -835,16 +848,18 @@ isc_nm_http_makeuri(const bool https, const isc_sockaddr_t *sa,
  */
 
 void
-isc_nm_http_set_endpoints(isc_nmsocket_t	  *listener,
-			  isc_nm_http_endpoints_t *eps);
-/*%<
+isc_nm_httplistener_set_endpoints(isc_nm_httplistener_t	  *listener,
+				  isc_nm_http_endpoints_t *eps);
+/**<
+ * \brief
  * Asynchronously replace the set of HTTP endpoints (paths) within
- * the listener socket object.  The function is intended to be used
- * during reconfiguration.
+ * the listener.
  *
- * Requires:
- * \li	'listener' is a pointer to a valid network manager HTTP listener socket;
- * \li	'eps' is a valid pointer to an HTTP endpoints set.
+ * The function is intended to be used during reconfiguration.
+ *
+ * \par Requires
+ * \li `listener` points to a valid HTTP listener.
+ * \li `eps` points to a valid HTTP endpoints set.
  */
 
 #endif /* HAVE_LIBNGHTTP2 */

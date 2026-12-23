@@ -430,14 +430,7 @@ isc___nmsocket_attach(isc_nmsocket_t *sock, isc_nmsocket_t **target FLARG) {
 	REQUIRE(VALID_NMSOCK(sock));
 	REQUIRE(target != NULL && *target == NULL);
 
-	isc_nmsocket_t *rsock = NULL;
-
-	if (sock->parent != NULL) {
-		rsock = sock->parent;
-		INSIST(rsock->parent == NULL); /* sanity check */
-	} else {
-		rsock = sock;
-	}
+	isc_nmsocket_t *rsock = sock;
 
 	NETMGR_TRACE_LOG("isc__nmsocket_attach():%p->references = %" PRIuFAST32
 			 "\n",
@@ -467,32 +460,10 @@ nmsocket_cleanup(void *arg) {
 	REQUIRE(!sock->destroying);
 	sock->destroying = true;
 
-	if (sock->parent == NULL && sock->children != NULL) {
-		/*
-		 * We shouldn't be here unless there are no active handles,
-		 * so we can clean up and free the children.
-		 */
-		for (size_t i = 0; i < sock->nchildren; i++) {
-			isc_refcount_decrementz(&sock->children[i].references);
-			nmsocket_cleanup(&sock->children[i]);
-		}
-
-		/*
-		 * Now free them.
-		 */
-		isc_mem_cput(sock->worker->mctx, sock->children,
-			     sock->nchildren, sizeof(*sock));
-		sock->nchildren = 0;
-	}
-
 	sock->statichandle = NULL;
 
 	if (sock->outerhandle != NULL) {
 		isc_nmhandle_detach(&sock->outerhandle);
-	}
-
-	if (sock->outer != NULL) {
-		isc__nmsocket_detach(&sock->outer);
 	}
 
 	ISC_LIST_FOREACH(sock->inactive_handles, handle, inactive_link) {
@@ -511,21 +482,13 @@ nmsocket_cleanup(void *arg) {
 	isc__nm_proxystream_cleanup_data(sock);
 	isc__nm_proxyudp_cleanup_data(sock);
 
-	if (sock->barriers_initialised) {
-		isc_barrier_destroy(&sock->listen_barrier);
-		isc_barrier_destroy(&sock->stop_barrier);
-	}
-
 	sock->magic = 0;
 
-	/* Don't free child socket */
-	if (sock->parent == NULL) {
-		REQUIRE(sock->tid == isc_tid());
+	REQUIRE(sock->tid == isc_tid());
 
-		ISC_LIST_UNLINK(worker->active_sockets, sock, active_link);
+	ISC_LIST_UNLINK(worker->active_sockets, sock, active_link);
 
-		isc_mempool_put(worker->nmsocket_pool, sock);
-	}
+	isc_mempool_put(worker->nmsocket_pool, sock);
 
 	isc__networker_detach(&worker);
 }
@@ -536,15 +499,6 @@ nmsocket_has_active_handles(isc_nmsocket_t *sock) {
 		return true;
 	}
 
-	if (sock->children != NULL) {
-		for (size_t i = 0; i < sock->nchildren; i++) {
-			isc_nmsocket_t *csock = &sock->children[i];
-			if (!ISC_LIST_EMPTY(csock->active_handles)) {
-				return true;
-			}
-		}
-	}
-
 	return false;
 }
 
@@ -552,16 +506,6 @@ static void
 nmsocket_maybe_destroy(isc_nmsocket_t *sock FLARG) {
 	NETMGR_TRACE_LOG("%s():%p->references = %" PRIuFAST32 "\n", __func__,
 			 sock, isc_refcount_current(&sock->references));
-
-	if (sock->parent != NULL) {
-		/*
-		 * This is a child socket and cannot be destroyed except
-		 * as a side effect of destroying the parent, so let's go
-		 * see if the parent is ready to be destroyed.
-		 */
-		nmsocket_maybe_destroy(sock->parent FLARG_PASS);
-		return;
-	}
 
 	REQUIRE(!sock->destroying);
 	REQUIRE(!sock->active);
@@ -582,7 +526,7 @@ nmsocket_maybe_destroy(isc_nmsocket_t *sock FLARG) {
 			 sock->statichandle);
 
 	/*
-	 * This is a parent socket (or a standalone). See whether the
+	 * This is a standalone socket. See whether the
 	 * children have active handles before deciding whether to
 	 * accept destruction.
 	 */
@@ -599,8 +543,6 @@ nmsocket_maybe_destroy(isc_nmsocket_t *sock FLARG) {
 
 void
 isc___nmsocket_prep_destroy(isc_nmsocket_t *sock FLARG) {
-	REQUIRE(sock->parent == NULL);
-
 	NETMGR_TRACE_LOG("isc___nmsocket_prep_destroy():%p->references = "
 			 "%" PRIuFAST32 "\n",
 			 sock, isc_refcount_current(&sock->references));
@@ -668,12 +610,7 @@ isc___nmsocket_detach(isc_nmsocket_t **sockp FLARG) {
 	 * If the socket is a part of a set (a child socket) we are
 	 * counting references for the whole set at the parent.
 	 */
-	if (sock->parent != NULL) {
-		rsock = sock->parent;
-		INSIST(rsock->parent == NULL); /* Sanity check */
-	} else {
-		rsock = sock;
-	}
+	rsock = sock;
 
 	NETMGR_TRACE_LOG("isc__nmsocket_detach():%p->references = %" PRIuFAST32
 			 "\n",
@@ -699,8 +636,7 @@ isc_nmsocket_close(isc_nmsocket_t **sockp) {
 
 void
 isc___nmsocket_init(isc_nmsocket_t *sock, isc__networker_t *worker,
-		    isc_nmsocket_type type, isc_sockaddr_t *iface,
-		    isc_nmsocket_t *parent FLARG) {
+		    isc_nmsocket_type type, isc_sockaddr_t *iface FLARG) {
 	uint16_t family;
 
 	REQUIRE(sock != NULL);
@@ -725,11 +661,7 @@ isc___nmsocket_init(isc_nmsocket_t *sock, isc__networker_t *worker,
 		family = AF_UNSPEC;
 	}
 
-	if (parent) {
-		sock->parent = parent;
-	} else {
-		ISC_LIST_APPEND(worker->active_sockets, sock, active_link);
-	}
+	ISC_LIST_APPEND(worker->active_sockets, sock, active_link);
 
 #if ISC_NETMGR_TRACE
 	sock->backtrace_size = isc_backtrace(sock->backtrace, TRACE_SIZE);
@@ -1802,33 +1734,6 @@ isc_nmhandle_close(isc_nmhandle_t *handle) {
 }
 
 void
-isc_nm_stoplistening(isc_nmsocket_t *sock) {
-	REQUIRE(VALID_NMSOCK(sock));
-
-	switch (sock->type) {
-	case isc_nm_tcplistener:
-		isc__nm_tcp_stoplistening(sock);
-		break;
-	case isc_nm_streamdnslistener:
-		isc__nm_streamdns_stoplistening(sock);
-		break;
-	case isc_nm_tlslistener:
-		isc__nm_tls_stoplistening(sock);
-		break;
-#if HAVE_LIBNGHTTP2
-	case isc_nm_httplistener:
-		isc__nm_http_stoplistening(sock);
-		break;
-#endif
-	case isc_nm_proxystreamlistener:
-		isc__nm_proxystream_stoplistening(sock);
-		break;
-	default:
-		UNREACHABLE();
-	}
-}
-
-void
 isc__nmsocket_stop(isc_nmsocket_t *listener) {
 	REQUIRE(VALID_NMSOCK(listener));
 	REQUIRE(listener->tid == isc_tid());
@@ -1841,25 +1746,15 @@ isc__nmsocket_stop(isc_nmsocket_t *listener) {
 
 	listener->closing = true;
 
-	REQUIRE(listener->outer != NULL);
-	isc_nm_stoplistening(listener->outer);
+	// REQUIRE(listener->outer != NULL);
+	// isc_nm_stoplistening(listener->outer);
 
 	listener->accept_cb = NULL;
 	listener->accept_cbarg = NULL;
 	listener->recv_cb = NULL;
 	listener->recv_cbarg = NULL;
 
-	isc__nmsocket_detach(&listener->outer);
-
 	listener->closed = true;
-}
-
-void
-isc__nmsocket_barrier_init(isc_nmsocket_t *listener) {
-	REQUIRE(listener->nchildren > 0);
-	isc_barrier_init(&listener->listen_barrier, listener->nchildren);
-	isc_barrier_init(&listener->stop_barrier, listener->nchildren);
-	listener->barriers_initialised = true;
 }
 
 static void
@@ -1959,7 +1854,6 @@ isc__nmsocket_reset(isc_nmsocket_t *sock) {
 		/*
 		 * This can be called from the TCP write timeout.
 		 */
-		REQUIRE(sock->parent == NULL);
 		break;
 	case isc_nm_tlssocket:
 		isc__nmsocket_tls_reset(sock);
@@ -2032,11 +1926,9 @@ shutdown_walk_cb(uv_handle_t *handle, void *arg) {
 	case UV_TCP:
 		switch (sock->type) {
 		case isc_nm_tcpsocket:
-			if (sock->parent == NULL) {
-				/* Reset the TCP connections on shutdown */
-				isc__nmsocket_reset(sock);
-				return;
-			}
+			/* Reset the TCP connections on shutdown */
+			isc__nmsocket_reset(sock);
+			return;
 			FALLTHROUGH;
 		default:
 			isc__nmsocket_shutdown(sock);
@@ -2184,7 +2076,6 @@ isc_nm_bad_request(isc_nmhandle_t *handle) {
 	case isc_nm_streamdnssocket:
 	case isc_nm_tlssocket:
 	case isc_nm_proxystreamsocket:
-		REQUIRE(sock->parent == NULL);
 		isc__nmsocket_reset(sock);
 		return;
 #if HAVE_LIBNGHTTP2
@@ -2507,94 +2398,6 @@ isc_nm_verify_tls_peer_result_string(const isc_nmhandle_t *handle) {
 	}
 
 	return NULL;
-}
-
-typedef struct settlsctx_data {
-	isc_nmsocket_t *listener;
-	isc_tlsctx_t *tlsctx;
-} settlsctx_data_t;
-
-static void
-settlsctx_cb(void *arg) {
-	settlsctx_data_t *data = arg;
-	const isc_tid_t tid = isc_tid();
-	isc_nmsocket_t *listener = data->listener;
-	isc_tlsctx_t *tlsctx = data->tlsctx;
-	isc__networker_t *worker = isc__networker_current();
-
-	isc_mem_put(worker->loop->mctx, data, sizeof(*data));
-
-	REQUIRE(listener->type == isc_nm_tlslistener);
-
-	isc__nm_async_tls_set_tlsctx(listener, tlsctx, tid);
-
-	isc__nmsocket_detach(&listener);
-	isc_tlsctx_free(&tlsctx);
-}
-
-static void
-set_tlsctx_workers(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx) {
-	const size_t nworkers = (size_t)isc_loopmgr_nloops();
-	/* Update the TLS context reference for every worker thread. */
-	for (size_t i = 0; i < nworkers; i++) {
-		isc__networker_t *worker = isc__networker_get(i);
-		settlsctx_data_t *data = isc_mem_cget(worker->loop->mctx, 1,
-						      sizeof(*data));
-
-		isc__nmsocket_attach(listener, &data->listener);
-		isc_tlsctx_attach(tlsctx, &data->tlsctx);
-
-		isc_async_run(worker->loop, settlsctx_cb, data);
-	}
-}
-
-void
-isc_nmsocket_set_tlsctx(isc_nmsocket_t *listener, isc_tlsctx_t *tlsctx) {
-	REQUIRE(VALID_NMSOCK(listener));
-	REQUIRE(tlsctx != NULL);
-
-	switch (listener->type) {
-#if HAVE_LIBNGHTTP2
-	case isc_nm_httplistener:
-		/*
-		 * We handle HTTP listener sockets differently, as they rely
-		 * on underlying TLS sockets for networking. The TLS context
-		 * will get passed to these underlying sockets via the call to
-		 * isc__nm_http_set_tlsctx().
-		 */
-		isc__nm_http_set_tlsctx(listener, tlsctx);
-		break;
-#endif /* HAVE_LIBNGHTTP2 */
-	case isc_nm_tlslistener:
-		set_tlsctx_workers(listener, tlsctx);
-		break;
-	case isc_nm_streamdnslistener:
-		isc__nm_streamdns_set_tlsctx(listener, tlsctx);
-		break;
-	case isc_nm_proxystreamlistener:
-		isc__nm_proxystream_set_tlsctx(listener, tlsctx);
-		break;
-	default:
-		UNREACHABLE();
-		break;
-	};
-}
-
-void
-isc_nmsocket_set_max_streams(isc_nmsocket_t *listener,
-			     const uint32_t max_streams) {
-	REQUIRE(VALID_NMSOCK(listener));
-	switch (listener->type) {
-#if HAVE_LIBNGHTTP2
-	case isc_nm_httplistener:
-		isc__nm_http_set_max_streams(listener, max_streams);
-		break;
-#endif /* HAVE_LIBNGHTTP2 */
-	default:
-		UNUSED(max_streams);
-		break;
-	};
-	return;
 }
 
 void
@@ -2975,9 +2778,9 @@ nmsocket_dump(isc_nmsocket_t *sock) {
 		nmsocket_type_totext(sock->type),
 		isc_refcount_current(&sock->references));
 	fprintf(stderr,
-		"Parent %p, listener %p, server %p, statichandle = "
+		"Listener %p, server %p, statichandle = "
 		"%p\n",
-		sock->parent, sock->listener, sock->server, sock->statichandle);
+		sock->listener, sock->server, sock->statichandle);
 	fprintf(stderr, "Flags:%s%s%s%s%s\n", sock->active ? " active" : "",
 		sock->closing ? " closing" : "",
 		sock->destroying ? " destroying" : "",

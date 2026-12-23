@@ -51,14 +51,22 @@
 /* TCPDNS */
 
 static void
+stop_streamdns_listening(void *arg ISC_ATTR_UNUSED) {
+	isc_nm_streamdnslistener_stop(streamdns_listener);
+	isc_nm_streamdnslistener_detach(&streamdns_listener);
+	assert_null(proxyudp_listen_sock);
+}
+
+static void
 start_listening(uint32_t nworkers, isc_nm_accept_cb_t accept_cb,
 		isc_nm_recv_cb_t recv_cb) {
 	isc_result_t result = isc_nm_listenstreamdns(
 		nworkers, &tcp_listen_addr, recv_cb, NULL, accept_cb, NULL, 128,
-		NULL, NULL, get_proxy_type(), &listen_sock);
+		NULL, NULL, get_proxy_type(), &streamdns_listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
-	isc_loop_teardown(isc_loop_main(), stop_listening, listen_sock);
+	isc_loop_teardown(isc_loop_main(), stop_streamdns_listening,
+			  listen_sock);
 }
 
 static void

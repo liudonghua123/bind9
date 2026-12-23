@@ -48,11 +48,13 @@
 #include "uv_wrap.h"
 #define KEEP_BEFORE
 
-#include "netmgr/http.c"
 #include "netmgr/netmgr-int.h"
 #include "netmgr/socket.c"
+#include "netmgr/tcp.c"
 
 #include <tests/isc.h>
+
+#define DOH_TEST_PORT 9160
 
 static isc_sockaddr_t tcp_listen_addr;
 
@@ -201,79 +203,13 @@ connect_send_request(const char *uri, bool post, isc_region_t *region,
 			   get_proxy_type(), NULL);
 }
 
-static int
-setup_ephemeral_port(isc_sockaddr_t *addr, sa_family_t family) {
-	isc_result_t result;
-	socklen_t addrlen = sizeof(*addr);
-	int fd;
-	int r;
-
-	isc_sockaddr_fromin6(addr, &in6addr_loopback, 0);
-
-	fd = socket(AF_INET6, family, 0);
-	if (fd < 0) {
-		perror("setup_ephemeral_port: socket()");
-		return -1;
-	}
-
-	r = bind(fd, (const struct sockaddr *)&addr->type.sa,
-		 sizeof(addr->type.sin6));
-	if (r != 0) {
-		perror("setup_ephemeral_port: bind()");
-		isc__nm_closesocket(fd);
-		return r;
-	}
-
-	r = getsockname(fd, (struct sockaddr *)&addr->type.sa, &addrlen);
-	if (r != 0) {
-		perror("setup_ephemeral_port: getsockname()");
-		isc__nm_closesocket(fd);
-		return r;
-	}
-
-	result = isc__nm_socket_reuse(fd, 1);
-	if (result != ISC_R_SUCCESS && result != ISC_R_NOTIMPLEMENTED) {
-		fprintf(stderr,
-			"setup_ephemeral_port: isc__nm_socket_reuse(): %s",
-			isc_result_totext(result));
-		close(fd);
-		return -1;
-	}
-
-	result = isc__nm_socket_reuse_lb(fd);
-	if (result != ISC_R_SUCCESS && result != ISC_R_NOTIMPLEMENTED) {
-		fprintf(stderr,
-			"setup_ephemeral_port: isc__nm_socket_reuse_lb(): %s",
-			isc_result_totext(result));
-		close(fd);
-		return -1;
-	}
-
-#if IPV6_RECVERR
-#define setsockopt_on(socket, level, name) \
-	setsockopt(socket, level, name, &(int){ 1 }, sizeof(int))
-
-	r = setsockopt_on(fd, IPPROTO_IPV6, IPV6_RECVERR);
-	if (r != 0) {
-		perror("setup_ephemeral_port");
-		close(fd);
-		return r;
-	}
-#endif
-
-	return fd;
-}
-
 /* Generic */
 
 static void
-noop_read_cb(isc_nmhandle_t *handle, isc_result_t result, isc_region_t *region,
-	     void *cbarg) {
-	UNUSED(handle);
-	UNUSED(result);
-	UNUSED(region);
-	UNUSED(cbarg);
-}
+noop_read_cb(isc_nmhandle_t *handle ISC_ATTR_UNUSED,
+	     isc_result_t result ISC_ATTR_UNUSED,
+	     isc_region_t *region ISC_ATTR_UNUSED,
+	     void *cbarg ISC_ATTR_UNUSED) {}
 
 thread_local uint8_t tcp_buffer_storage[4096];
 thread_local size_t tcp_buffer_length = 0;
@@ -281,14 +217,9 @@ thread_local size_t tcp_buffer_length = 0;
 static int
 setup_test(void **state) {
 	char *env_workers = getenv("ISC_TASK_WORKERS");
-	uv_os_sock_t tcp_listen_sock = -1;
 
-	tcp_listen_addr = (isc_sockaddr_t){ .length = 0 };
-	tcp_listen_sock = setup_ephemeral_port(&tcp_listen_addr, SOCK_STREAM);
-	if (tcp_listen_sock < 0) {
-		return -1;
-	}
-	close(tcp_listen_sock);
+	isc_sockaddr_fromin6(&tcp_listen_addr, &in6addr_loopback,
+			     DOH_TEST_PORT);
 
 	if (env_workers != NULL) {
 		workers = atoi(env_workers);
@@ -468,8 +399,8 @@ doh_receive_request_cb(isc_nmhandle_t *handle, isc_result_t eresult,
 }
 
 ISC_LOOP_TEST_IMPL(mock_doh_uv_tcp_bind) {
+	isc_nm_httplistener_t *listener = NULL;
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
 
 	WILL_RETURN(uv_tcp_bind, UV_EADDRINUSE);
 
@@ -477,9 +408,9 @@ ISC_LOOP_TEST_IMPL(mock_doh_uv_tcp_bind) {
 					   noop_read_cb, NULL);
 	assert_int_equal(result, ISC_R_SUCCESS);
 	result = isc_nm_listenhttp(ISC_NM_LISTEN_ALL, &tcp_listen_addr, 0, NULL,
-				   NULL, endpoints, 0, false, &listen_sock);
+				   NULL, endpoints, 0, false, &listener);
 	assert_int_not_equal(result, ISC_R_SUCCESS);
-	assert_null(listen_sock);
+	assert_null(listener);
 
 	RESET_RETURN;
 
@@ -487,18 +418,17 @@ ISC_LOOP_TEST_IMPL(mock_doh_uv_tcp_bind) {
 }
 
 static void
-listen_sock_close(void *arg) {
-	isc_nmsocket_t *listen_sock = arg;
-
-	isc_nm_stoplistening(listen_sock);
-	isc_nmsocket_close(&listen_sock);
-	assert_null(listen_sock);
+listener_close(void *arg) {
+	isc_nm_httplistener_t *listener = arg;
+	isc_nm_httplistener_stop(listener);
+	isc_nm_httplistener_detach(&listener);
+	assert_null(listener);
 }
 
 static void
 doh_noop(void *arg ISC_ATTR_UNUSED) {
+	isc_nm_httplistener_t *listener = NULL;
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
 	char req_url[256];
 
 	result = isc_nm_http_endpoints_add(endpoints, ISC_NM_HTTP_DEFAULT_PATH,
@@ -507,9 +437,9 @@ doh_noop(void *arg ISC_ATTR_UNUSED) {
 
 	result = isc_nm_listenhttp(ISC_NM_LISTEN_ALL, &tcp_listen_addr, 0, NULL,
 				   NULL, endpoints, 0, get_proxy_type(),
-				   &listen_sock);
+				   &listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	isc_loop_teardown(isc_loop_main(), listen_sock_close, listen_sock);
+	isc_loop_teardown(isc_loop_main(), listener_close, listener);
 
 	sockaddr_to_url(&tcp_listen_addr, false, req_url, sizeof(req_url),
 			ISC_NM_HTTP_DEFAULT_PATH);
@@ -538,8 +468,8 @@ ISC_LOOP_TEST_IMPL(doh_noop_GET) {
 
 static void
 doh_noresponse(void *arg ISC_ATTR_UNUSED) {
+	isc_nm_httplistener_t *listener = NULL;
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
 	char req_url[256];
 
 	result = isc_nm_http_endpoints_add(endpoints, ISC_NM_HTTP_DEFAULT_PATH,
@@ -548,9 +478,9 @@ doh_noresponse(void *arg ISC_ATTR_UNUSED) {
 
 	result = isc_nm_listenhttp(ISC_NM_LISTEN_ALL, &tcp_listen_addr, 0, NULL,
 				   NULL, endpoints, 0, get_proxy_type(),
-				   &listen_sock);
+				   &listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	isc_loop_teardown(isc_loop_main(), listen_sock_close, listen_sock);
+	isc_loop_teardown(isc_loop_main(), listener_close, listener);
 
 	sockaddr_to_url(&tcp_listen_addr, false, req_url, sizeof(req_url),
 			ISC_NM_HTTP_DEFAULT_PATH);
@@ -628,7 +558,7 @@ timeout_request_cb(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
 
 static void
 doh_timeout_recovery(void *arg ISC_ATTR_UNUSED) {
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_httplistener_t *listener = NULL;
 	isc_result_t result = ISC_R_SUCCESS;
 	isc_tlsctx_t *ctx = atomic_load(&use_TLS) ? server_tlsctx : NULL;
 	char req_url[256];
@@ -639,9 +569,9 @@ doh_timeout_recovery(void *arg ISC_ATTR_UNUSED) {
 
 	result = isc_nm_listenhttp(ISC_NM_LISTEN_ALL, &tcp_listen_addr, 0, NULL,
 				   NULL, endpoints, 0, get_proxy_type(),
-				   &listen_sock);
+				   &listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
-	isc_loop_teardown(isc_loop_main(), listen_sock_close, listen_sock);
+	isc_loop_teardown(isc_loop_main(), listener_close, listener);
 
 	/*
 	 * Accept connections but don't send responses, forcing client
@@ -662,7 +592,7 @@ doh_timeout_recovery(void *arg ISC_ATTR_UNUSED) {
 
 static int
 doh_timeout_recovery_teardown(void **state) {
-	assert_true(atomic_load(&ctimeouts) == 5);
+	assert_int_equal(atomic_load(&ctimeouts), 5);
 	return teardown_test(state);
 }
 
@@ -745,7 +675,7 @@ doh_connect_thread(void *arg ISC_ATTR_UNUSED) {
 static void
 doh_recv_one(void *arg ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_httplistener_t *listener = NULL;
 	char req_url[256];
 	isc_quota_t *quotap = init_listener_quota(workers);
 
@@ -758,10 +688,10 @@ doh_recv_one(void *arg ISC_ATTR_UNUSED) {
 					   doh_receive_request_cb, NULL);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
-	result = isc_nm_listenhttp(
-		ISC_NM_LISTEN_ALL, &tcp_listen_addr, 0, quotap,
-		atomic_load(&use_TLS) ? server_tlsctx : NULL, endpoints, 0,
-		get_proxy_type(), &listen_sock);
+	result = isc_nm_listenhttp(ISC_NM_LISTEN_ALL, &tcp_listen_addr, 0,
+				   quotap,
+				   atomic_load(&use_TLS) ? server_tlsctx : NULL,
+				   endpoints, 0, get_proxy_type(), &listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	sockaddr_to_url(&tcp_listen_addr, atomic_load(&use_TLS), req_url,
@@ -772,7 +702,7 @@ doh_recv_one(void *arg ISC_ATTR_UNUSED) {
 			     doh_receive_reply_cb, NULL, atomic_load(&use_TLS),
 			     30000);
 
-	isc_loop_teardown(isc_loop_main(), listen_sock_close, listen_sock);
+	isc_loop_teardown(isc_loop_main(), listener_close, listener);
 }
 
 static int
@@ -869,7 +799,7 @@ doh_connect_send_two_requests_cb(isc_nmhandle_t *handle, isc_result_t result,
 static void
 doh_recv_two(void *arg ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_httplistener_t *listener = NULL;
 	char req_url[256];
 	isc_tlsctx_t *ctx = NULL;
 	isc_quota_t *quotap = init_listener_quota(workers);
@@ -883,10 +813,10 @@ doh_recv_two(void *arg ISC_ATTR_UNUSED) {
 					   doh_receive_request_cb, NULL);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
-	result = isc_nm_listenhttp(
-		ISC_NM_LISTEN_ALL, &tcp_listen_addr, 0, quotap,
-		atomic_load(&use_TLS) ? server_tlsctx : NULL, endpoints, 0,
-		get_proxy_type(), &listen_sock);
+	result = isc_nm_listenhttp(ISC_NM_LISTEN_ALL, &tcp_listen_addr, 0,
+				   quotap,
+				   atomic_load(&use_TLS) ? server_tlsctx : NULL,
+				   endpoints, 0, get_proxy_type(), &listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	sockaddr_to_url(&tcp_listen_addr, atomic_load(&use_TLS), req_url,
@@ -900,7 +830,7 @@ doh_recv_two(void *arg ISC_ATTR_UNUSED) {
 			   doh_connect_send_two_requests_cb, NULL, ctx, NULL,
 			   client_sess_cache, 5000, get_proxy_type(), NULL);
 
-	isc_loop_teardown(isc_loop_main(), listen_sock_close, listen_sock);
+	isc_loop_teardown(isc_loop_main(), listener_close, listener);
 }
 
 static int
@@ -970,7 +900,7 @@ ISC_LOOP_TEST_IMPL(doh_recv_two_GET_TLS_quota) {
 static void
 doh_recv_send(void *arg ISC_ATTR_UNUSED) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_httplistener_t *listener = NULL;
 	size_t nthreads = isc_loopmgr_nloops();
 	isc_quota_t *quotap = init_listener_quota(workers);
 
@@ -981,17 +911,17 @@ doh_recv_send(void *arg ISC_ATTR_UNUSED) {
 					   doh_receive_request_cb, NULL);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
-	result = isc_nm_listenhttp(
-		ISC_NM_LISTEN_ALL, &tcp_listen_addr, 0, quotap,
-		atomic_load(&use_TLS) ? server_tlsctx : NULL, endpoints, 0,
-		get_proxy_type(), &listen_sock);
+	result = isc_nm_listenhttp(ISC_NM_LISTEN_ALL, &tcp_listen_addr, 0,
+				   quotap,
+				   atomic_load(&use_TLS) ? server_tlsctx : NULL,
+				   endpoints, 0, get_proxy_type(), &listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	for (size_t i = 0; i < nthreads; i++) {
 		isc_async_run(isc_loop_get(i), doh_connect_thread, NULL);
 	}
 
-	isc_loop_teardown(isc_loop_main(), listen_sock_close, listen_sock);
+	isc_loop_teardown(isc_loop_main(), listener_close, listener);
 }
 
 static int
@@ -1080,7 +1010,7 @@ doh_bad_connect_uri_teardown(void **state) {
 /* See: GL #2858, !5319 */
 ISC_LOOP_TEST_IMPL(doh_bad_connect_uri) {
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_nmsocket_t *listen_sock = NULL;
+	isc_nm_httplistener_t *listener = NULL;
 	char req_url[256];
 	isc_quota_t *quotap = init_listener_quota(workers);
 
@@ -1094,7 +1024,7 @@ ISC_LOOP_TEST_IMPL(doh_bad_connect_uri) {
 
 	result = isc_nm_listenhttp(ISC_NM_LISTEN_ALL, &tcp_listen_addr, 0,
 				   quotap, server_tlsctx, endpoints, 0,
-				   get_proxy_type(), &listen_sock);
+				   get_proxy_type(), &listener);
 	assert_int_equal(result, ISC_R_SUCCESS);
 
 	/*
@@ -1109,7 +1039,7 @@ ISC_LOOP_TEST_IMPL(doh_bad_connect_uri) {
 					      .length = send_msg.len },
 			     doh_receive_reply_cb, NULL, true, 30000);
 
-	isc_loop_teardown(isc_loop_main(), listen_sock_close, listen_sock);
+	isc_loop_teardown(isc_loop_main(), listener_close, listener);
 }
 
 ISC_RUN_TEST_IMPL(doh_parse_GET_query_string) {
