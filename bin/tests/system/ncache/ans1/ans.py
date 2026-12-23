@@ -61,7 +61,7 @@ class UntilReleased(ResponseHandlerWrapper):
         super().__init__(inner)
         self._release = release
 
-    async def _on_query_received(self, qctx: QueryContext) -> None:
+    async def on_query_received(self, qctx: QueryContext) -> None:
         await self._release.wait()
 
 

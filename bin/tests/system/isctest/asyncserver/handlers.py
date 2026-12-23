@@ -144,18 +144,18 @@ class ResponseHandlerWrapper(ResponseHandler, abc.ABC):
     """
     Base class for handlers that wrap another handler.  The matcher and the
     response stream are those of the wrapped `inner` handler; subclasses may
-    override `_on_query_received()`, awaited before the wrapped handler runs,
-    and `_modify_response()` to mutate each yielded action in place.
+    override `on_query_received()`, awaited before the wrapped handler runs,
+    and `modify_response()` to mutate each yielded action in place.
     """
 
     def __init__(self, inner: ResponseHandler) -> None:
         self._inner = inner
         self.matcher = inner.matcher
 
-    async def _on_query_received(self, qctx: QueryContext) -> None:
+    async def on_query_received(self, qctx: QueryContext) -> None:
         pass
 
-    def _modify_response(
+    def modify_response(
         self, qctx: QueryContext, response_action: ResponseAction
     ) -> None:
         pass
@@ -164,9 +164,9 @@ class ResponseHandlerWrapper(ResponseHandler, abc.ABC):
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[ResponseAction, None]:
-        await self._on_query_received(qctx)
+        await self.on_query_received(qctx)
         async for response_action in self._inner.get_responses(qctx):
-            self._modify_response(qctx, response_action)
+            self.modify_response(qctx, response_action)
             yield response_action
 
     def __str__(self) -> str:
