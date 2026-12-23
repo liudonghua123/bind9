@@ -1,0 +1,19 @@
+$TTL 300
+delegsigned.		IN SOA	delegsigned. a.root.servers.nil. (
+				2000042100	; serial
+				600		; refresh
+				600		; retry
+				1200		; expire
+				600		; minimum
+)
+
+a			A	10.53.0.94
+
+;; The DELEG and its signature will be removed after dnssec-sigzone run.
+;; And the DNSKEY will have ADT=1
+;; But the resolver won't be able to prove the non-existence of DELEG
+;; since it was actually there (we are simulating a downgrade attack).
+;; So a resolution form a DELEG-aware resolver will fails.
+adtbroken		DELEG	server-ipv4=10.53.0.5
+adtbroken		NS	ns.adtbroken
+ns.adtbroken		A	10.53.0.5

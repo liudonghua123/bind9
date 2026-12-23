@@ -320,7 +320,7 @@ dns__nsec_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 	unsigned int olabels, nlabels, labels;
 	dns_rdata_nsec_t nsec;
 	bool atparent;
-	bool ns;
+	bool zonecut;
 	bool soa;
 
 	REQUIRE(exists != NULL);
@@ -334,6 +334,8 @@ dns__nsec_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 	}
 	dns_rdataset_current(nsecset, &rdata);
 
+	zonecut = dns_nsec_typepresent(&rdata, dns_rdatatype_ns) ||
+		  dns_nsec_typepresent(&rdata, dns_rdatatype_deleg);
 #ifdef notyet
 	if (!dns_nsec_typepresent(&rdata, dns_rdatatype_rrsig) ||
 	    !dns_nsec_typepresent(&rdata, dns_rdatatype_nsec))
@@ -362,9 +364,8 @@ dns__nsec_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 		 * then atparent should not be set as there is no parent.
 		 */
 		atparent = (olabels != 1) && dns_rdatatype_atparent(type);
-		ns = dns_nsec_typepresent(&rdata, dns_rdatatype_ns);
 		soa = dns_nsec_typepresent(&rdata, dns_rdatatype_soa);
-		if (ns && !soa) {
+		if (zonecut && !soa) {
 			if (!atparent) {
 				/*
 				 * This NSEC record is from somewhere higher in
@@ -375,7 +376,7 @@ dns__nsec_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 					 "ignoring parent nsec");
 				return ISC_R_IGNORE;
 			}
-		} else if (atparent && ns && soa) {
+		} else if (atparent && zonecut && soa) {
 			/*
 			 * This NSEC record is from the child.
 			 * It can not be legitimately used here.
@@ -397,8 +398,7 @@ dns__nsec_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 		return ISC_R_IGNORE;
 	}
 
-	if (relation == dns_namereln_subdomain &&
-	    dns_nsec_typepresent(&rdata, dns_rdatatype_ns) &&
+	if (relation == dns_namereln_subdomain && zonecut &&
 	    !dns_nsec_typepresent(&rdata, dns_rdatatype_soa))
 	{
 		/*

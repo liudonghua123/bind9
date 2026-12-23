@@ -57,18 +57,20 @@ typedef struct {
  */
 
 typedef enum {
-	DNS_DELEGTYPE_UNDEFINED,
-	DNS_DELEGTYPE_DELEG_ADDRESSES,
-	DNS_DELEGTYPE_DELEG_NAMES,
-	DNS_DELEGTYPE_DELEG_PARAMS,
-	DNS_DELEGTYPE_NS_GLUES,
-	DNS_DELEGTYPE_NS_NAMES
+	DNS_DELEGTYPE_UNDEFINED = 1 << 0,
+	DNS_DELEGTYPE_DELEG_ADDRESSES = 1 << 1,
+	DNS_DELEGTYPE_DELEG_NAMES = 1 << 2,
+	DNS_DELEGTYPE_DELEG_PARAMS = 1 << 3,
+	DNS_DELEGTYPE_NS_GLUES = 1 << 4,
+	DNS_DELEGTYPE_NS_NAMES = 1 << 5
 } dns_deleg_type_t;
 
 struct dns_deleg {
-	isc_netaddrlist_t addresses;
-	dns_namelist_t	  names;
-	dns_deleg_type_t  type;
+	union {
+		isc_netaddrlist_t addresses;
+		dns_namelist_t	  names;
+	};
+	dns_deleg_type_t type;
 	ISC_LINK(dns_deleg_t) link;
 };
 
@@ -88,7 +90,7 @@ struct dns_deleg {
  */
 struct dns_delegset {
 	unsigned int   magic;
-	isc_mem_t     *mctx;
+	isc_mem_t     *mctx; /* Private */
 	isc_refcount_t references;
 
 	dns_deleglist_t delegs;
@@ -153,6 +155,9 @@ dns_delegdb_getconfig(dns_delegdb_t *delegdb);
  * found, the first non-expired parent delegation is returned, up to the root,
  * which is still returned even if expired.
  *
+ * If `options` has `DNS_DBFIND_PENDINGOK` a `pending` node can be returned,
+ * otherwise it is ignored.
+ *
  * Finally, if `includes_hint` is false, the DB acts as if there was no root
  * hints.
  */
@@ -183,41 +188,34 @@ dns_delegset_allocset(dns_delegdb_t *db, dns_delegset_t **delegsetp);
 
 /*
  * Allocate a new deleg struct and insert it into the delegation set. Can't
- * be used on delegation set already attached in the DB.
+ * be used on a delegset already attached in the DB.
  */
 void
 dns_delegset_allocdeleg(dns_delegset_t *delegset, dns_deleg_type_t type,
 			dns_deleg_t **delegp);
+
 /*
  * Free the deleg struct and remove it from the delegation set. Can't
- * be used on delegation set already attached in the DB.
+ * be used on a delegset already attached in the DB.
  */
 void
 dns_delegset_freedeleg(dns_delegset_t *delegset, dns_deleg_t **delegp);
 
 /*
- * Add a new IP into a delegation. Can't be used on a delegation from a
- * delegation set already attached in the DB.
+ * Add a new IP into a delegation. Can't be used on a delegset already
+ * attached in the DB
  */
 void
 dns_delegset_addaddr(dns_delegset_t *delegset, dns_deleg_t *deleg,
 		     const isc_netaddr_t *addr);
 
 /*
- * Add a new DELEGPARAM name into a delegation. Can't be used on a delegation
- * from a delegation set already attached in the DB.
+ * Add a new name into a delegation. Can't be used on a delegset already
+ * attached in the DB.
  */
 void
-dns_delegset_adddelegparam(dns_delegset_t *delegset, dns_deleg_t *deleg,
-			   const dns_name_t *name);
-
-/*
- * Add a new nameserver name into a delegation. Can't be used on a delegation
- * from a delegation set already attached in the DB.
- */
-void
-dns_delegset_addns(dns_delegset_t *delegset, dns_deleg_t *deleg,
-		   const dns_name_t *name);
+dns_delegset_addname(dns_delegset_t *delegset, dns_deleg_t *deleg,
+		     const dns_name_t *name);
 
 /*
  * Add a delegation set into the DB for the given zonecut and a time to live. If
@@ -227,12 +225,14 @@ dns_delegset_addns(dns_delegset_t *delegset, dns_deleg_t *deleg,
  * This function also cleanup least recently used delegation is the database in
  * an overmemory conditions (See dns_deleg_setsize()).
  *
- * TODO: once DELEG is supported, attempting to add a delegation from NS
- * where a delegation from DELEG already exists would be rejected too.
+ * If `pending` it set, the node is returned by the `_lookup()` API only if
+ * `options` has `DNS_DBFIND_PENDINGOK` flag. An existing `pending` node can be
+ * overriden even if not expired. This is used to store a delegation from CD=1
+ * queries.
  */
 isc_result_t
 dns_delegset_insert(dns_delegdb_t *db, const dns_name_t *zonecut, dns_ttl_t ttl,
-		    dns_delegset_t *delegset);
+		    dns_delegset_t *delegset, bool pending);
 
 /*
  * Dump the database in a textual format for a given name. If `expired` is
@@ -243,14 +243,18 @@ void
 dns_delegdb_dump(dns_delegdb_t *db, bool expired, FILE *fp);
 
 /*
- * Convert an NS rdataset into a delegset containing a single delegation
- * (with possibly multiple nameserver). The allocated delegset is using the
- * main memory context, thus, is not expected to be added into the deleg DB
- * (which accepts only delegset allocated using `dns_deleg_alloc*()` APIs.
+ * Convert an NS/DELEG/DELEGSET rdataset into a delegset. If `max` is not 0,
+ * stop procssing the rdataset after `max` addresses and/or names has been added
+ * into the delegset. (As a result the delegset would be truncated.)
+ *
+ * Do not call this function if the rdataset is not NS/DELEG/DELEGSET.
+ *
+ * The memory context used to allocate `*delegsetp` (and
+ * internal sub-objects) comes from `db`.
  */
 void
-dns_delegset_fromnsrdataset(isc_mem_t *mctx, dns_rdataset_t *rdataset,
-			    dns_delegset_t **delegsetp);
+dns_delegset_fromrdataset(dns_delegdb_t *db, dns_rdataset_t *rdataset,
+			  size_t max, dns_delegset_t **delegsetp);
 
 /*
  * Copy `src` (which might come from any DB or memory context) into

@@ -122,6 +122,14 @@ struct delegdb_node {
 	ISC_LINK(delegdb_node_t) deadlink;
 
 	/*
+	 * A "pending" node came from a referral of a CD=1 query. Can be
+	 * overriden even if not expired. (This enable to override it with a
+	 * validated version if a referral for the same name came from a CD=0
+	 * query.)
+	 */
+	bool pending;
+
+	/*
 	 * Immutable node data
 	 */
 	dns_delegset_t *delegset;
@@ -247,19 +255,22 @@ isrootnode(delegdb_node_t *node) {
 }
 
 inline static bool
-isactive(delegdb_node_t *node, dns_ttl_t now) {
-	return node->delegset->expires > now;
+isactive(delegdb_node_t *node, dns_ttl_t now, bool pending) {
+	bool expired = node->delegset->expires <= now;
+	bool skippending = !pending && node->pending;
+	return !(expired || skippending);
 }
 
 static void
-getparentnode(dns_qpchain_t *chain, delegdb_node_t **node, dns_ttl_t now) {
+getparentnode(dns_qpchain_t *chain, delegdb_node_t **node, dns_ttl_t now,
+	      bool pending) {
 	size_t len = dns_qpchain_length(chain);
 
 	while (len >= 2) {
 		delegdb_node_t *parent = NULL;
 		dns_qpchain_node(chain, len - 2, (void **)&parent, NULL);
 
-		if (isactive(parent, now) || isrootnode(parent)) {
+		if (isactive(parent, now, pending) || isrootnode(parent)) {
 			*node = parent;
 			return;
 		}
@@ -280,8 +291,8 @@ getparentnode(dns_qpchain_t *chain, delegdb_node_t **node, dns_ttl_t now) {
  * NOTE: Caller needs to hold the qplru read-lock
  */
 static isc_result_t
-deleg_lookup(dns_delegdb_t *delegdb, dns_qp_t *qp, const dns_name_t *name,
-	     isc_stdtime_t optnow, unsigned int options, dns_name_t *zonecut,
+deleg_lookup(dns_qp_t *qp, const dns_name_t *name, isc_stdtime_t optnow,
+	     unsigned int options, dns_name_t *zonecut,
 	     dns_name_t *deepestzonecut, dns_delegset_t **delegsetp) {
 	isc_result_t result = ISC_R_SUCCESS;
 	delegdb_node_t *node = NULL;
@@ -290,8 +301,8 @@ deleg_lookup(dns_delegdb_t *delegdb, dns_qp_t *qp, const dns_name_t *name,
 	dns_qpchain_t chain = {};
 	bool above = (options & DNS_DBFIND_ABOVE) != 0;
 	bool include_hint = (options & DNS_DBFIND_HINTOK) != 0;
+	bool pending = (options & DNS_DBFIND_PENDINGOK) != 0;
 
-	REQUIRE(VALID_DELEGDB(delegdb));
 	REQUIRE(DNS_NAME_VALID(name));
 	REQUIRE(zonecut == NULL || dns_name_hasbuffer(zonecut));
 	REQUIRE(deepestzonecut == NULL || dns_name_hasbuffer(deepestzonecut));
@@ -320,8 +331,9 @@ deleg_lookup(dns_delegdb_t *delegdb, dns_qp_t *qp, const dns_name_t *name,
 	 * exists in the chain, so we must NULL-check before dereferencing
 	 * 'node' below.
 	 */
-	if ((result == ISC_R_SUCCESS && above) || !isactive(node, now)) {
-		getparentnode(&chain, &node, now);
+	if ((result == ISC_R_SUCCESS && above) || !isactive(node, now, pending))
+	{
+		getparentnode(&chain, &node, now, pending);
 	}
 
 	/*
@@ -343,6 +355,7 @@ deleg_lookup(dns_delegdb_t *delegdb, dns_qp_t *qp, const dns_name_t *name,
 		if (zonecut != NULL) {
 			dns_name_copy(&node->zonecut, zonecut);
 		}
+		INSIST(!node->pending);
 		INSIST(node->delegset);
 		dns_delegset_attach(node->delegset, delegsetp);
 
@@ -351,10 +364,11 @@ deleg_lookup(dns_delegdb_t *delegdb, dns_qp_t *qp, const dns_name_t *name,
 		 * and return `DNS_R_EXPIRED` so the caller knows it needs to
 		 * run priming again.
 		 */
-		return isactive(node, now) ? ISC_R_SUCCESS : DNS_R_EXPIRED;
+		return isactive(node, now, false) ? ISC_R_SUCCESS
+						  : DNS_R_EXPIRED;
 	}
 
-	if (isactive(node, now)) {
+	if (isactive(node, now, pending)) {
 		if (zonecut != NULL) {
 			dns_name_copy(&node->zonecut, zonecut);
 		}
@@ -375,6 +389,9 @@ dns_delegdb_lookup(dns_delegdb_t *delegdb, const dns_name_t *name,
 	qplru_t *qplru = delegdb->qplru;
 	char namebuf[DNS_NAME_FORMATSIZE];
 
+	REQUIRE(VALID_DELEGDB(delegdb));
+	REQUIRE(delegsetp != NULL && *delegsetp == NULL);
+
 	if (LIBDNS_DELEGDB_LOOKUP_START_ENABLED() ||
 	    LIBDNS_DELEGDB_LOOKUP_DONE_ENABLED())
 	{
@@ -383,8 +400,8 @@ dns_delegdb_lookup(dns_delegdb_t *delegdb, const dns_name_t *name,
 	LIBDNS_DELEGDB_LOOKUP_START(delegdb, namebuf);
 
 	RWLOCK(&qplru->lock, isc_rwlocktype_read);
-	result = deleg_lookup(delegdb, qplru->nodes, name, now, options,
-			      zonecut, deepestzonecut, delegsetp);
+	result = deleg_lookup(qplru->nodes, name, now, options, zonecut,
+			      deepestzonecut, delegsetp);
 	RWUNLOCK(&qplru->lock, isc_rwlocktype_read);
 
 	LIBDNS_DELEGDB_LOOKUP_DONE(delegdb, namebuf, result);
@@ -419,10 +436,22 @@ dns_delegset_allocdeleg(dns_delegset_t *delegset, dns_deleg_type_t type,
 	REQUIRE(type != DNS_DELEGTYPE_UNDEFINED);
 
 	deleg = isc_mem_get(delegset->mctx, sizeof(*deleg));
-	*deleg = (dns_deleg_t){ .addresses = ISC_LIST_INITIALIZER,
-				.names = ISC_LIST_INITIALIZER,
-				.type = type,
-				.link = ISC_LINK_INITIALIZER };
+	*deleg = (dns_deleg_t){ .type = type, .link = ISC_LINK_INITIALIZER };
+
+	switch (type) {
+	case DNS_DELEGTYPE_NS_GLUES:
+	case DNS_DELEGTYPE_DELEG_ADDRESSES:
+		ISC_LIST_INIT(deleg->addresses);
+		break;
+	case DNS_DELEGTYPE_DELEG_PARAMS:
+	case DNS_DELEGTYPE_DELEG_NAMES:
+	case DNS_DELEGTYPE_NS_NAMES:
+		ISC_LIST_INIT(deleg->names);
+		break;
+	case DNS_DELEGTYPE_UNDEFINED:
+		UNREACHABLE();
+		break;
+	}
 
 	ISC_LIST_APPEND(delegset->delegs, deleg, link);
 	*delegp = deleg;
@@ -461,36 +490,21 @@ dns_delegset_addaddr(dns_delegset_t *delegset, dns_deleg_t *deleg,
 	ISC_LIST_APPEND(deleg->addresses, addrlink, link);
 }
 
-static void
-addname(dns_delegset_t *delegset, dns_namelist_t *list,
-	const dns_name_t *name) {
+void
+dns_delegset_addname(dns_delegset_t *delegset, dns_deleg_t *deleg,
+		     const dns_name_t *name) {
 	dns_linkedname_t *clone = NULL;
 
 	REQUIRE(DNS_DELEGSET_VALID(delegset));
 	REQUIRE(DNS_NAME_VALID(name));
+	REQUIRE(deleg->type == DNS_DELEGTYPE_NS_NAMES ||
+		deleg->type == DNS_DELEGTYPE_DELEG_NAMES ||
+		deleg->type == DNS_DELEGTYPE_DELEG_PARAMS);
 
 	clone = isc_mem_get(delegset->mctx, sizeof(*clone));
 	dns_linkedname_init(clone);
 	dns_name_dup(name, delegset->mctx, dns_name(clone));
-	ISC_LIST_APPEND(*list, clone, link);
-}
-
-void
-dns_delegset_adddelegparam(dns_delegset_t *delegset, dns_deleg_t *deleg,
-			   const dns_name_t *name) {
-	REQUIRE(deleg != NULL);
-	REQUIRE(deleg->type == DNS_DELEGTYPE_DELEG_PARAMS);
-	addname(delegset, &deleg->names, name);
-}
-
-void
-dns_delegset_addns(dns_delegset_t *delegset, dns_deleg_t *deleg,
-		   const dns_name_t *name) {
-	REQUIRE(deleg != NULL);
-
-	REQUIRE(deleg->type == DNS_DELEGTYPE_DELEG_NAMES ||
-		deleg->type == DNS_DELEGTYPE_NS_NAMES);
-	addname(delegset, &deleg->names, name);
+	ISC_LIST_APPEND(deleg->names, clone, link);
 }
 
 static size_t
@@ -546,11 +560,23 @@ delegset_size(dns_delegset_t *delegset) {
 	sz += sizeof(*delegset);
 	ISC_LIST_FOREACH(delegset->delegs, deleg, link) {
 		sz += sizeof(*deleg);
-		ISC_LIST_FOREACH(deleg->addresses, address, link) {
-			sz += sizeof(*address);
-		}
-		ISC_LIST_FOREACH(deleg->names, name, link) {
-			sz += sizeof(*name) + dns_name_size(name);
+		switch (deleg->type) {
+		case DNS_DELEGTYPE_NS_GLUES:
+		case DNS_DELEGTYPE_DELEG_ADDRESSES:
+			ISC_LIST_FOREACH(deleg->addresses, address, link) {
+				sz += sizeof(*address);
+			}
+			break;
+		case DNS_DELEGTYPE_DELEG_PARAMS:
+		case DNS_DELEGTYPE_DELEG_NAMES:
+		case DNS_DELEGTYPE_NS_NAMES:
+			ISC_LIST_FOREACH(deleg->names, name, link) {
+				sz += sizeof(*name) + dns_name_size(name);
+			}
+			break;
+		case DNS_DELEGTYPE_UNDEFINED:
+			UNREACHABLE();
+			break;
 		}
 	}
 
@@ -580,7 +606,7 @@ normalize_ttl(dns_delegdb_t *delegdb, dns_ttl_t ttl) {
 static size_t
 delegdb_node_prepare(dns_delegdb_t *delegdb, isc_stdtime_t now, dns_ttl_t ttl,
 		     const dns_name_t *zonecut, dns_delegset_t *delegset,
-		     delegdb_node_t **nodep) {
+		     bool pending, delegdb_node_t **nodep) {
 	delegset->expires = ttl + now;
 
 	isc_region_t zonecut_r = { 0 };
@@ -589,14 +615,15 @@ delegdb_node_prepare(dns_delegdb_t *delegdb, isc_stdtime_t now, dns_ttl_t ttl,
 	delegdb_node_t *node = isc_mem_get(delegdb->qplru->mctx,
 					   sizeof(*node) + zonecut_r.length);
 	*node = (delegdb_node_t){
-
 		.magic = DELEGDB_NODE_MAGIC,
 		.references = ISC_REFCOUNT_INITIALIZER(1),
 		.link = ISC_LINK_INITIALIZER,
 		.deadlink = ISC_LINK_INITIALIZER,
 		.zonecut = DNS_NAME_INITEMPTY,
 		.qplru = qplru_ref(delegdb->qplru),
+		.pending = pending,
 	};
+
 	dns_delegset_attach(delegset, &node->delegset);
 
 	memmove(node->zonecut_buffer, zonecut_r.base, zonecut_r.length);
@@ -615,7 +642,7 @@ insertroot(dns_delegdb_t *delegdb, isc_stdtime_t now, dns_ttl_t ttl,
 	qplru_t *qplru = delegdb->qplru;
 
 	(void)delegdb_node_prepare(delegdb, now, ttl, dns_rootname, delegset,
-				   &node);
+				   false, &node);
 
 	RWLOCK(&qplru->lock, isc_rwlocktype_write);
 
@@ -629,15 +656,14 @@ insertroot(dns_delegdb_t *delegdb, isc_stdtime_t now, dns_ttl_t ttl,
 
 isc_result_t
 dns_delegset_insert(dns_delegdb_t *delegdb, const dns_name_t *zonecut,
-		    dns_ttl_t ttl, dns_delegset_t *delegset) {
+		    dns_ttl_t ttl, dns_delegset_t *delegset, bool pending) {
 	REQUIRE(VALID_DELEGDB(delegdb));
 	REQUIRE(DNS_NAME_VALID(zonecut));
 	REQUIRE(DNS_DELEGSET_VALID(delegset));
 
 	/*
-	 * Only delegset allocated by the delegdb memory context can be added in
-	 * the delegdb. This exclude transient delegset built from rdataset (see
-	 * dns_delegset_fromrdataset()).
+	 * Only delegset allocated by this delegdb memory context can be added
+	 * in the delegdb.
 	 */
 	REQUIRE(delegset->mctx == delegdb->mctx);
 
@@ -662,6 +688,7 @@ dns_delegset_insert(dns_delegdb_t *delegdb, const dns_name_t *zonecut,
 	 * riddling the insertion code with specific root checks.
 	 */
 	if (dns_name_isroot(zonecut)) {
+		INSIST(!pending);
 		insertroot(delegdb, now, ttl, delegset);
 		result = ISC_R_SUCCESS;
 		goto cleanup;
@@ -669,7 +696,7 @@ dns_delegset_insert(dns_delegdb_t *delegdb, const dns_name_t *zonecut,
 
 	ttl = normalize_ttl(delegdb, ttl);
 	size_t requested = delegdb_node_prepare(delegdb, now, ttl, zonecut,
-						delegset, &node) +
+						delegset, pending, &node) +
 			   delegset_size(delegset);
 
 	RWLOCK(&qplru->lock, isc_rwlocktype_write);
@@ -685,7 +712,7 @@ dns_delegset_insert(dns_delegdb_t *delegdb, const dns_name_t *zonecut,
 					DNS_DBNAMESPACE_NORMAL,
 					(void **)&old_node, NULL);
 		INSIST(result == ISC_R_SUCCESS);
-		if (isactive(old_node, now)) {
+		if (isactive(old_node, now, false)) {
 			RWUNLOCK(&qplru->lock, isc_rwlocktype_write);
 			delegdb_node_unref(node);
 			CLEANUP(ISC_R_EXISTS);
@@ -725,22 +752,34 @@ delegset_destroy(dns_delegset_t *delegset) {
 
 	delegset->magic = 0;
 	ISC_LIST_FOREACH(delegset->delegs, deleg, link) {
-		deleg->type = DNS_DELEGTYPE_UNDEFINED;
-
 		ISC_LIST_UNLINK(delegset->delegs, deleg, link);
 
-		ISC_LIST_FOREACH(deleg->addresses, address, link) {
-			ISC_LIST_UNLINK(deleg->addresses, address, link);
-			isc_mem_put(delegset->mctx, address, sizeof(*address));
+		switch (deleg->type) {
+		case DNS_DELEGTYPE_NS_GLUES:
+		case DNS_DELEGTYPE_DELEG_ADDRESSES:
+			ISC_LIST_FOREACH(deleg->addresses, address, link) {
+				ISC_LIST_UNLINK(deleg->addresses, address,
+						link);
+				isc_mem_put(delegset->mctx, address,
+					    sizeof(*address));
+			}
+			break;
+		case DNS_DELEGTYPE_DELEG_PARAMS:
+		case DNS_DELEGTYPE_DELEG_NAMES:
+		case DNS_DELEGTYPE_NS_NAMES:
+			ISC_LIST_FOREACH(deleg->names, nameserver, link) {
+				ISC_LIST_UNLINK(deleg->names, nameserver, link);
+				dns_linkedname_free(nameserver, delegset->mctx);
+				isc_mem_put(delegset->mctx, nameserver,
+					    sizeof(*nameserver));
+			}
+			break;
+		case DNS_DELEGTYPE_UNDEFINED:
+			UNREACHABLE();
+			break;
 		}
 
-		ISC_LIST_FOREACH(deleg->names, nameserver, link) {
-			ISC_LIST_UNLINK(deleg->names, nameserver, link);
-			dns_linkedname_free(nameserver, delegset->mctx);
-			isc_mem_put(delegset->mctx, nameserver,
-				    sizeof(*nameserver));
-		}
-
+		deleg->type = DNS_DELEGTYPE_UNDEFINED;
 		isc_mem_put(delegset->mctx, deleg, sizeof(*deleg));
 	}
 
@@ -827,8 +866,11 @@ deleg_tostring_addresses(dns_deleg_t *deleg, FILE *fp) {
 }
 
 static void
-delegset_tostring(const dns_name_t *zonecut, dns_delegset_t *delegset,
-		  isc_stdtime_t now, FILE *fp) {
+delegset_tostring(delegdb_node_t *node, isc_stdtime_t now, FILE *fp) {
+	const dns_name_t *zonecut = &node->zonecut;
+	dns_delegset_t *delegset = node->delegset;
+	const char *pending = node->pending ? " (pending)" : "";
+
 	ISC_LIST_FOREACH(delegset->delegs, deleg, link) {
 		isc_buffer_t zonecutb;
 		char bdata[DNS_NAME_FORMATSIZE];
@@ -858,7 +900,7 @@ delegset_tostring(const dns_name_t *zonecut, dns_delegset_t *delegset,
 			UNREACHABLE();
 		}
 
-		fprintf(fp, "\n");
+		fprintf(fp, "%s\n", pending);
 	}
 }
 
@@ -880,57 +922,264 @@ dns_delegdb_dump(dns_delegdb_t *delegdb, bool expired, FILE *fp) {
 
 	dns_qpiter_init(qplru->nodes, &it);
 	while (dns_qpiter_next(&it, (void **)&node, NULL) == ISC_R_SUCCESS) {
-		if (!expired && !isactive(node, now) && !isrootnode(node)) {
+		if (!expired && !isactive(node, now, true) && !isrootnode(node))
+		{
 			continue;
 		}
 
-		delegset_tostring(&node->zonecut, node->delegset, now, fp);
+		delegset_tostring(node, now, fp);
 	}
 
 	RWUNLOCK(&qplru->lock, isc_rwlocktype_read);
 }
 
-void
-dns_delegset_fromnsrdataset(isc_mem_t *mctx, dns_rdataset_t *rdataset,
-			    dns_delegset_t **delegsetp) {
+static void
+delegset_fromnsrdataset(dns_delegdb_t *db, dns_rdataset_t *rdataset, size_t max,
+			dns_delegset_t **delegsetp) {
 	dns_delegset_t *delegset = NULL;
 	dns_deleg_t *deleg = NULL;
+	size_t count = 0;
 
-	if (rdataset == NULL || !dns_rdataset_isassociated(rdataset) ||
-	    delegsetp == NULL || *delegsetp != NULL)
-	{
-		return;
-	}
-
-	REQUIRE(rdataset->type == dns_rdatatype_ns);
-
-	delegset = isc_mem_get(mctx, sizeof(*delegset));
-	*delegset = (dns_delegset_t){
-		.magic = DNS_DELEGSET_MAGIC,
-		.mctx = isc_mem_ref(mctx),
-		.references = ISC_REFCOUNT_INITIALIZER(1),
-		.delegs = ISC_LIST_INITIALIZER,
-		.expires = rdataset->ttl + isc_stdtime_now(),
-		.staticstub = rdataset->attributes.staticstub
-	};
-
-	deleg = isc_mem_get(delegset->mctx, sizeof(*deleg));
-	*deleg = (dns_deleg_t){ .addresses = ISC_LIST_INITIALIZER,
-				.names = ISC_LIST_INITIALIZER,
-				.type = DNS_DELEGTYPE_NS_NAMES,
-				.link = ISC_LINK_INITIALIZER };
-	ISC_LIST_APPEND(delegset->delegs, deleg, link);
-
+	dns_delegset_allocset(db, &delegset);
+	dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_NS_NAMES, &deleg);
 	DNS_RDATASET_FOREACH(rdataset) {
 		dns_rdata_t rdata = DNS_RDATA_INIT;
 		dns_rdata_ns_t ns;
 
 		dns_rdataset_current(rdataset, &rdata);
 		dns_rdata_tostruct(&rdata, &ns);
-		dns_delegset_addns(delegset, deleg, &ns.name);
+		dns_delegset_addname(delegset, deleg, &ns.name);
+
+		if (max > 0 && ++count >= max) {
+			break;
+		}
 	}
 
 	*delegsetp = delegset;
+}
+
+/*
+ * Find out which DelegInfo type this is, and go through each element, building
+ * a dns_deleg_t. The RR has been validated already, so this is just about
+ * allocating resource and copying those. It can't fail.
+ *
+ * Return either ISC_R_SUCCESS/ISC_R_QUOTA (if we extracted more IP/names
+ * than requested, it's still a SUCCESS) or DNS_R_FORMERR if
+ * a mandatory key is unsupported.
+ */
+static isc_result_t
+deleginfo_to_deleg(isc_region_t *deleginfo, dns_delegset_t *delegset,
+		   size_t *count, size_t max) {
+	uint16_t key, len;
+	dns_deleg_t *deleg = NULL;
+
+	/*
+	 * Extract DelegInfoKey and length of DelegInfoValue.
+	 */
+	key = deleginfo->base[0] << 8 | deleginfo->base[1];
+	isc_region_consume(deleginfo, 2);
+
+	len = deleginfo->base[0] << 8 | deleginfo->base[1];
+	isc_region_consume(deleginfo, 2);
+
+	INSIST(deleginfo->length >= len);
+
+	/*
+	 * Go through the DelegInfoValue list and copy the elements into a
+	 * dns_deleg_t. The DELEG wire format has already been validated at this
+	 * point.
+	 */
+	switch (key) {
+	case dns_rdata_delegkey_mandatory:
+		/*
+		 * The resolver reject unsupported mandatory keys. See
+		 * draft-ietf-deleg 3.5.
+		 */
+		while (deleginfo->length > 0) {
+			uint16_t mankey = deleginfo->base[0] << 8 |
+					  deleginfo->base[1];
+			isc_region_consume(deleginfo, 2);
+
+			switch (mankey) {
+			case dns_rdata_delegkey_ipv4:
+			case dns_rdata_delegkey_ipv6:
+			case dns_rdata_delegkey_name:
+			case dns_rdata_delegkey_include:
+				break;
+			default:
+				return DNS_R_FORMERR;
+			}
+		}
+		break;
+	case dns_rdata_delegkey_ipv4:
+	case dns_rdata_delegkey_ipv6:
+		dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_DELEG_ADDRESSES,
+					&deleg);
+
+		while (deleginfo->length > 0) {
+			isc_netaddr_t addr = {};
+			size_t addrlen;
+
+			if (key == dns_rdata_delegkey_ipv4) {
+				addr.family = AF_INET;
+				addrlen = sizeof(addr.type.in);
+			} else {
+				addr.family = AF_INET6;
+				addrlen = sizeof(addr.type.in6);
+			}
+
+			INSIST(deleginfo->length >= addrlen);
+
+			/*
+			 * The address is already in the network-byte order in
+			 * the DELEG RR, so we can just copy it.
+			 */
+			memmove(&addr.type, deleginfo->base, addrlen);
+			isc_region_consume(deleginfo, addrlen);
+
+			dns_delegset_addaddr(delegset, deleg, &addr);
+
+			if (++(*count) >= max) {
+				return ISC_R_QUOTA;
+			}
+		}
+		break;
+	case dns_rdata_delegkey_name:
+		dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_DELEG_NAMES,
+					&deleg);
+		goto handlenamelist;
+	case dns_rdata_delegkey_include:
+		dns_delegset_allocdeleg(delegset, DNS_DELEGTYPE_DELEG_PARAMS,
+					&deleg);
+	handlenamelist:
+		while (deleginfo->length > 0) {
+			dns_fixedname_t fname;
+			dns_name_t *name = dns_fixedname_initname(&fname);
+			isc_buffer_t b;
+
+			isc_buffer_init(&b, deleginfo->base, deleginfo->length);
+			isc_buffer_add(&b, deleginfo->length);
+			isc_buffer_setactive(&b, deleginfo->length);
+
+			INSIST(dns_name_fromwire(name, &b, 0, NULL) ==
+			       ISC_R_SUCCESS);
+			isc_region_consume(deleginfo,
+					   isc_buffer_consumedlength(&b));
+
+			dns_delegset_addname(delegset, deleg, name);
+
+			if (max > 0 && ++(*count) >= max) {
+				return ISC_R_QUOTA;
+			}
+		}
+		break;
+	default:
+		/*
+		 * Ignores unsupported non-mandatory DelegInfoKey, see
+		 * draft-ietf-deleg 5.1.2.1.
+		 */
+		break;
+	}
+
+	return ISC_R_SUCCESS;
+}
+
+/*
+ * Go through each DelegInfo of a DELEG RR DelegInfos list.
+ */
+#define deleginfos_to_delegs(name, delegrd, delegset, count, max)              \
+	{                                                                      \
+		isc_result_t result;                                           \
+                                                                               \
+		result = dns_rdata_in_##name##_first(delegrd);                 \
+		while (result == ISC_R_SUCCESS) {                              \
+			isc_region_t r;                                        \
+                                                                               \
+			dns_rdata_in_##name##_current(delegrd, &r);            \
+			result = deleginfo_to_deleg(&r, delegset, count, max); \
+			if (result == ISC_R_QUOTA) {                           \
+				/*                                             \
+				 * Return from the caller, stop processing     \
+				 * the whole RRset.                            \
+				 */                                            \
+				return;                                        \
+			} else if (result == DNS_R_FORMERR) {                  \
+				/*                                             \
+				 * Skip this whole record: a mandatory key is  \
+				 * unsupported. Note that since the mandatory  \
+				 * key is always first, nothing has been added \
+				 * in the delegset yet, so none of the         \
+				 * (supported) key has been added in the       \
+				 * delegset. The whole RR is properly skipped  \
+				 * without throwing an explicit error.         \
+				 * The caller will call this again from the    \
+				 * next RR.                                    \
+				 */                                            \
+				break;                                         \
+			}                                                      \
+                                                                               \
+			result = dns_rdata_in_##name##_next(delegrd);          \
+		}                                                              \
+	}
+
+static void
+delegset_fromdelegrdataset(dns_delegdb_t *db, dns_rdataset_t *rdataset,
+			   size_t max, dns_delegset_t **delegsetp) {
+	size_t count = 0;
+
+	dns_delegset_allocset(db, delegsetp);
+	DNS_RDATASET_FOREACH(rdataset) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+
+		dns_rdataset_current(rdataset, &rdata);
+
+		if (rdata.type == dns_rdatatype_deleg) {
+			dns_rdata_in_deleg_t delegrd;
+
+			dns_rdata_tostruct(&rdata, &delegrd);
+			deleginfos_to_delegs(deleg, &delegrd, *delegsetp,
+					     &count, max);
+		} else if (rdata.type == dns_rdatatype_delegparam) {
+			dns_rdata_in_delegparam_t delegparamrd;
+
+			dns_rdata_tostruct(&rdata, &delegparamrd);
+			deleginfos_to_delegs(delegparam, &delegparamrd,
+					     *delegsetp, &count, max);
+		} else {
+			UNREACHABLE();
+		}
+	}
+}
+
+void
+dns_delegset_fromrdataset(dns_delegdb_t *db, dns_rdataset_t *rdataset,
+			  size_t max, dns_delegset_t **delegsetp) {
+	if (rdataset == NULL || !dns_rdataset_isassociated(rdataset) ||
+	    delegsetp == NULL || *delegsetp != NULL)
+	{
+		return;
+	}
+
+	switch (rdataset->type) {
+	case dns_rdatatype_ns:
+		delegset_fromnsrdataset(db, rdataset, max, delegsetp);
+		break;
+	case dns_rdatatype_deleg:
+	case dns_rdatatype_delegparam:
+		delegset_fromdelegrdataset(db, rdataset, max, delegsetp);
+		break;
+	default:
+		UNREACHABLE();
+	}
+
+	(*delegsetp)->staticstub = rdataset->attributes.staticstub;
+
+	/*
+	 * This is overridden if delegset is inserted into the delegdb. But the
+	 * field is set for now, in case the delegset is transirent and won't be
+	 * inserted into the DB
+	 */
+	(*delegsetp)->expires = rdataset->ttl + isc_stdtime_now();
 }
 
 void
@@ -951,18 +1200,25 @@ dns_delegset_copy(dns_delegset_t *src, dns_delegdb_t *db,
 
 		dns_delegset_allocdeleg(delegset, srcdeleg->type, &deleg);
 
-		/*
-		 * Only one of these two loops will actually run; this
-		 * avoids having to do conditional checks depending on the
-		 * type.
-		 */
-		ISC_LIST_FOREACH(srcdeleg->addresses, addr, link) {
-			dns_delegset_addaddr(delegset, deleg, &addr->addr);
-		}
-
-		ISC_LIST_FOREACH(srcdeleg->names, name, link) {
-			addname(delegset, &deleg->names,
-				dns_linkedname_name(name));
+		switch (srcdeleg->type) {
+		case DNS_DELEGTYPE_NS_GLUES:
+		case DNS_DELEGTYPE_DELEG_ADDRESSES:
+			ISC_LIST_FOREACH(srcdeleg->addresses, addr, link) {
+				dns_delegset_addaddr(delegset, deleg,
+						     &addr->addr);
+			}
+			break;
+		case DNS_DELEGTYPE_DELEG_PARAMS:
+		case DNS_DELEGTYPE_DELEG_NAMES:
+		case DNS_DELEGTYPE_NS_NAMES:
+			ISC_LIST_FOREACH(srcdeleg->names, name, link) {
+				dns_delegset_addname(delegset, deleg,
+						     dns_linkedname_name(name));
+			}
+			break;
+		case DNS_DELEGTYPE_UNDEFINED:
+			UNREACHABLE();
+			break;
 		}
 	}
 
@@ -1261,7 +1517,8 @@ dns_delegdb_rootns_commit(dns_rdatacallbacks_t *callbacks) {
 	 * Root NS delegset insertion can't fail. TTL of 0, so it will prime
 	 * first time root hints are used.
 	 */
-	result = dns_delegset_insert(ctx->db, dns_rootname, 0, ctx->delegset);
+	result = dns_delegset_insert(ctx->db, dns_rootname, 0, ctx->delegset,
+				     false);
 	INSIST(result == ISC_R_SUCCESS);
 
 	return result;

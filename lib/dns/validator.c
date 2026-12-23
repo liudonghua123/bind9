@@ -405,7 +405,8 @@ is_insecure_referral(dns_validator_t *val, dns_name_t *name,
 	if (result == ISC_R_SUCCESS) {
 		dns_rdata_t rdata = DNS_RDATA_INIT;
 		dns_rdataset_current(&set, &rdata);
-		found = dns_nsec_typepresent(&rdata, dns_rdatatype_ns);
+		found = dns_nsec_typepresent(&rdata, dns_rdatatype_ns) ||
+			dns_nsec_typepresent(&rdata, dns_rdatatype_deleg);
 	}
 	dns_rdataset_disassociate(&set);
 
@@ -536,8 +537,10 @@ trynsec3:
 			}
 			order = memcmp(hash, owner, length);
 			if (order == 0) {
-				found = dns_nsec3_typepresent(&rdata,
-							      dns_rdatatype_ns);
+				found = dns_nsec3_typepresent(
+						&rdata, dns_rdatatype_ns) ||
+					dns_nsec3_typepresent(
+						&rdata, dns_rdatatype_deleg);
 				goto checksigner;
 			}
 			if ((nsec3.flags & DNS_NSEC3FLAG_OPTOUT) == 0) {
