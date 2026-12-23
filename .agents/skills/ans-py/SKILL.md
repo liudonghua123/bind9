@@ -1451,11 +1451,11 @@ class RaceIxfrHandler(ResponseHandler):
 ```
 
 The signature goes on last, in a wrapper, `xfer/ans5/ans.py` as of
-1ff1a40935:
+415aef865f:
 
 ```python
-# xfer/ans5/ans.py:72-80 as of 1ff1a40935
-    def _modify_response(
+# xfer/ans5/ans.py:72-80 as of 415aef865f
+    def modify_response(
         self, qctx: QueryContext, response_action: ResponseAction
     ) -> None:
         assert isinstance(
@@ -3069,18 +3069,18 @@ changing a field or holding them back, goes in a
 `ResponseHandlerWrapper` around that handler when it helps readability
 and code reuse, rather than in a subclass that takes over its
 `get_responses()`.  The wrapper answers what the wrapped handler
-matches.  `_on_query_received()` is awaited before the wrapped handler
-answers a query, and `_modify_response()` changes each response it
+matches.  `on_query_received()` is awaited before the wrapped handler
+answers a query, and `modify_response()` changes each response it
 yields; a wrapper defines the ones it needs.  Wrappers are put around
 a handler where it is installed.
 
 #### Examples
 
 A wrapper that holds the answer until a control command releases it,
-`ncache/ans1/ans.py` as of fa22da84bd:
+`ncache/ans1/ans.py` as of 415aef865f:
 
 ```python
-# ncache/ans1/ans.py:64-75 as of fa22da84bd
+# ncache/ans1/ans.py:54-65 as of 415aef865f
 class UntilReleased(ResponseHandlerWrapper):
     """
     Hold the responses of the wrapped handler until the "release._control."
@@ -3091,10 +3091,10 @@ class UntilReleased(ResponseHandlerWrapper):
         super().__init__(inner)
         self._release = release
 
-    async def _on_query_received(self, qctx: QueryContext) -> None:
+    async def on_query_received(self, qctx: QueryContext) -> None:
         await self._release.wait()
 
-# ncache/ans1/ans.py:100 as of fa22da84bd
+# ncache/ans1/ans.py:90 as of 415aef865f
     server.install_response_handlers(UntilReleased(HeldAddressHandler(), release))
 ```
 
