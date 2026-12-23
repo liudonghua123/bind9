@@ -386,6 +386,9 @@ class FirstN(Matcher):
         self._matcher = matcher
         self._matched = 0
 
+    def leaves(self) -> Iterator[Matcher]:
+        yield from self._matcher.leaves()
+
     def match(self, qctx: QueryContext) -> bool:
         if self._matched >= self._count or not self._matcher.match(qctx):
             return False
