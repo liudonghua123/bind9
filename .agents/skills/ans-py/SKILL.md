@@ -1963,7 +1963,9 @@ stays idle.  For anything beyond the zone data, a handler signs a record
 with `qctx.sign()`, reads a stored signature with `qctx.get_rrsig()` and
 proves non-existence with `qctx.nsecx`.  A server does not read key
 files or call `dns.dnssec.sign()` by hand: its keys reach it through
-`qctx.keys`, and its signatures come from these calls.
+`qctx.keys`, and its signatures come from these calls.  A test module
+that queries a server calling `qctx.sign()` carries
+`isctest.mark.with_ecdsa_deterministic`.
 
 Where the response can come from the zone, take the zone's data and edit
 it rather than building it by hand: the prepared response, or the zone's
