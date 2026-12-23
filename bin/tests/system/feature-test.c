@@ -56,6 +56,7 @@ usage(void) {
 	fprintf(stderr, "\t--md5\n");
 	fprintf(stderr, "\t--rsasha1\n");
 	fprintf(stderr, "\t--tsan\n");
+	fprintf(stderr, "\t--with-aws-lc\n");
 	fprintf(stderr, "\t--with-libidn2\n");
 	fprintf(stderr, "\t--with-libnghttp2\n");
 	fprintf(stderr, "\t--with-zlib\n");
@@ -219,6 +220,14 @@ main(int argc, char **argv) {
 		}
 
 		return 0;
+	}
+
+	if (strcmp(argv[1], "--with-aws-lc") == 0) {
+#if __has_include(<openssl/is_awslc.h>)
+		return 0;
+#else  /* __has_include(<openssl/is_awslc.h>) */
+		return 1;
+#endif /* __has_include(<openssl/is_awslc.h>) */
 	}
 
 	if (strcmp(argv[1], "--with-libidn2") == 0) {

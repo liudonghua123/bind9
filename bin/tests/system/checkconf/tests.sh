@@ -66,8 +66,20 @@ grep 'secret "????????????????"' good.conf.out >/dev/null 2>&1 || ret=1
 if [ $ret -ne 0 ]; then echo_i "failed"; fi
 status=$((status + ret))
 
+with_aws_lc=0
+if $FEATURETEST --with-aws-lc; then
+  with_aws_lc=1
+fi
+
 for bad in bad-*.conf; do
   n=$((n + 1))
+  if [ $with_aws_lc -eq 1 ]; then
+    # AWS-LC's SSL_CTX_set_ciphersuites() accepts cipher list format
+    # strings (e.g. "HIGH:!aNULL:!MD5:!RC4") that OpenSSL rejects.
+    case $bad in
+      bad-tls-cipher-suites-ciphers-string.conf) continue ;;
+    esac
+  fi
   echo_i "checking that named-checkconf detects error in $bad ($n)"
   ret=0
   {
