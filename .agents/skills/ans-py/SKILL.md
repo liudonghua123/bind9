@@ -1316,6 +1316,17 @@ to replace the prepared answer on a server with zone files, or to start
 a second message after the first was yielded.  On a server without zone
 files the prepared message is already empty, and a call there as the
 handler's first statement discards nothing while reading as if it did.
+
+To replace the contents of one section, keep the prepared message and
+call `clear()` on that section.  After
+`qctx.prepare_new_response(with_zone_data=False)`, the answer, authority
+and additional sections are already empty, so skip `clear()`.
+
+In either case, change the sections in place.  When the handler builds
+a few RRsets, call `append()` for each one.  Use `extend()` only when
+the handler already has a collection of RRsets, such as a list returned
+by a helper.  Do not use `=` or `+=` on a section.
+
 Build a message by hand, with `dns.message.make_response()` or from
 wire, only when the test needs one the prepared response cannot become,
 such as an upstream answer relayed as it came back.  `DnsResponseSend`
@@ -1464,6 +1475,43 @@ The signature goes on last, in a wrapper, `xfer/ans5/ans.py` as of
         response_action.response.use_tsig(self._key)
         if qctx.protocol == DnsProtocol.TCP:
             self._apply_tsig_context(response_action.response)
+```
+
+A section replaced by assignment, ee696fd2d3.  Before:
+
+```python
+# dnssec_nsec3/ans1/ans.py:54-57 before ee696fd2d3
+        qctx.response.authority = [
+            forged_nsec3_covering_rrset,
+            forged_nsec3_covering_rrsig,
+        ]
+```
+
+After, the records the zone put there are dropped and the forged ones
+appended:
+
+```python
+# dnssec_nsec3/ans1/ans.py:54-56 at ee696fd2d3
+        qctx.response.authority.clear()
+        qctx.response.authority.append(forged_nsec3_covering_rrset)
+        qctx.response.authority.append(forged_nsec3_covering_rrsig)
+```
+
+With both sections empty, `dnssec_py/ans5` appends the answer RRsets
+one at a time and extends the authority section with the list returned
+by `proof()`, as of 610831d591:
+
+```python
+# dnssec_py/ans5/ans.py:74-82 as of 610831d591
+        qctx.prepare_new_response(with_zone_data=False)
+
+        wildcard_a_rrset = ...
+        wildcard_a_rrsig = ...
+        qctx.response.answer.append(expand_wildcard(wildcard_a_rrset, qctx.qname))
+        qctx.response.answer.append(expand_wildcard(wildcard_a_rrsig, qctx.qname))
+        qctx.response.authority.extend(self.proof(qctx))
+
+        yield DnsResponseSend(qctx.response)
 ```
 
 ### EDNS options are added to the prepared response
