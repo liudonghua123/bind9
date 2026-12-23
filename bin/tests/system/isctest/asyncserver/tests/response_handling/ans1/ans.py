@@ -98,7 +98,8 @@ class LookupHandler(ResponseHandler):
             response.get_rrset(response.answer, qctx.qname, dns.rdataclass.IN, rdtype)
             for rdtype in (dns.rdatatype.A, dns.rdatatype.TXT)
         ]
-        response.answer = [rrset for rrset in found if rrset is not None]
+        response.answer.clear()
+        response.answer.extend(rrset for rrset in found if rrset is not None)
         yield DnsResponseSend(response)
 
 

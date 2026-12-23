@@ -44,7 +44,8 @@ class DefaultSignerHandler(ResponseHandler):
         qctx.prepare_new_response(with_zone_data=False)
         txt_rrset = txt(qctx.qname)
         txt_rrsig = qctx.sign(txt_rrset)
-        qctx.response.answer = [txt_rrset, txt_rrsig]
+        qctx.response.answer.append(txt_rrset)
+        qctx.response.answer.append(txt_rrsig)
         yield DnsResponseSend(qctx.response)
 
 
@@ -61,7 +62,8 @@ class OtherSignerHandler(ResponseHandler):
         qctx.prepare_new_response(with_zone_data=False)
         txt_rrset = txt(qctx.qname)
         txt_rrsig = qctx.sign(txt_rrset, signer=dns.name.from_text(CHILD))
-        qctx.response.answer = [txt_rrset, txt_rrsig]
+        qctx.response.answer.append(txt_rrset)
+        qctx.response.answer.append(txt_rrsig)
         yield DnsResponseSend(qctx.response)
 
 

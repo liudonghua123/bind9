@@ -51,10 +51,9 @@ class AncestorWildcardNsec3Handler(ResponseHandler):
             forged_nsec3_covering_rrset, key=parent_signing_key
         )
 
-        qctx.response.authority = [
-            forged_nsec3_covering_rrset,
-            forged_nsec3_covering_rrsig,
-        ]
+        qctx.response.authority.clear()
+        qctx.response.authority.append(forged_nsec3_covering_rrset)
+        qctx.response.authority.append(forged_nsec3_covering_rrsig)
 
         yield DnsResponseSend(qctx.response)
 
