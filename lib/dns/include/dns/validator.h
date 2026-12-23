@@ -90,16 +90,11 @@ struct dns_validator {
 	 * Callback and argument to use to inform the caller
 	 * that validation is complete.
 	 */
-	isc_job_cb cb;
-	void	  *arg;
+	isc_work_done_cb cb;
+	void		*arg;
 
 	/* Validation options (_DEFER, _NONTA, etc). */
 	unsigned int options;
-
-	/*
-	 * Results of a completed validation.
-	 */
-	isc_result_t result;
 
 	/*
 	 * Rdata and RRSIG (if any) for positive responses.
@@ -129,12 +124,18 @@ struct dns_validator {
 	bool secure;
 
 	/* Internal validator state */
-	atomic_bool	   canceling;
-	unsigned int	   attributes;
-	isc_work_t	  *offloaded_work;
-	isc_work_cb	   offloaded_cb;
-	dns_fetch_t	  *fetch;
-	dns_validator_t	  *subvalidator;
+	atomic_bool  canceling;
+	unsigned int attributes;
+	struct {
+		isc_work_done_cb done_cb;
+		isc_work_t	*handle;
+	} offloaded_work;
+	struct {
+		dns_fetch_t *handle;
+	} fetch;
+	struct {
+		dns_validator_t *handle;
+	} subvalidator;
 	dns_validator_t	  *parent;
 	dns_keytable_t	  *keytable;
 	dst_key_t	  *key;
@@ -157,12 +158,20 @@ struct dns_validator {
 	unsigned int   authcount;
 	unsigned int   authfail;
 	isc_stdtime_t  start;
-	bool	       resume;
 	bool	       digest_sha1;
 	uint8_t	       unsupported_algorithm;
 	uint8_t	       unsupported_digest;
 	uint16_t       matchds_attempts;
 	uint16_t       validation_attempts;
+	/*
+	 * The failure result a validate_answer() pass delivers if no
+	 * signature validates.  It must survive the verification work-item
+	 * suspensions within a signature iteration; a suspension for a
+	 * DNSKEY fetch or subvalidation can only happen before any
+	 * verification was attempted (the keyset is all-or-nothing), so
+	 * resetting it at the start of each pass is safe.
+	 */
+	isc_result_t   answer_result;
 	dns_rdata_t    rdata;
 	isc_counter_t *nvalidations;
 	isc_counter_t *nfails;
@@ -187,10 +196,10 @@ isc_result_t
 dns_validator_create(dns_view_t *view, dns_linkedname_t *name,
 		     dns_rdatatype_t type, dns_rdataset_t *rdataset,
 		     dns_rdataset_t *sigrdataset, dns_message_t *message,
-		     unsigned int options, isc_loop_t *loop, isc_job_cb cb,
-		     void *arg, isc_counter_t *nvalidations,
-		     isc_counter_t *nfails, isc_counter_t *qc,
-		     isc_counter_t *gqc, fetchctx_t *parent,
+		     unsigned int options, isc_loop_t *loop,
+		     isc_work_done_cb cb, void *arg,
+		     isc_counter_t *nvalidations, isc_counter_t *nfails,
+		     isc_counter_t *qc, isc_counter_t *gqc, fetchctx_t *parent,
 		     dns_edectx_t *edectx, dns_validator_t **validatorp);
 /*%<
  * Start a DNSSEC validation.
