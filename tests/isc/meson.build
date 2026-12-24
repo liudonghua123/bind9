@@ -23,7 +23,6 @@ isc_test = [
     'heap',
     'histo',
     'hmac',
-    'ht',
     'job',
     'lex',
     'loop',

@@ -19,7 +19,10 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include <isc/ascii.h>
 #include <isc/async.h>
+#include <isc/hash.h>
+#include <isc/hashmap.h>
 #include <isc/hex.h>
 #include <isc/loop.h>
 #include <isc/md.h>
@@ -53,6 +56,7 @@
  */
 struct dns_catz_coo {
 	unsigned int magic;
+	dns_name_t zone; /* member zone, the key in coos */
 	dns_name_t name;
 	isc_refcount_t references;
 };
@@ -60,7 +64,7 @@ struct dns_catz_coo {
 typedef struct coos {
 	isc_mutex_t lock;
 	isc_mem_t *mctx;
-	isc_ht_t *inner;
+	isc_hashmap_t *inner;
 } coos_t;
 
 /*%
@@ -71,6 +75,9 @@ struct dns_catz_entry {
 	dns_name_t name;
 	dns_catz_options_t opts;
 	isc_refcount_t references;
+	/* unique label of the member zone, the key in entries */
+	dns_label_t mhash;
+	unsigned char mhashdata[DNS_NAME_LABELLEN + 1];
 };
 
 /*%
@@ -84,7 +91,7 @@ struct dns_catz_zone {
 	dns_rdata_t soa;
 	uint32_t version;
 	/* key in entries is 'mhash', not domain name! */
-	isc_ht_t *entries;
+	isc_hashmap_t *entries;
 	/* key in coos is domain name */
 	coos_t coos;
 
@@ -131,17 +138,16 @@ static isc_result_t
 catz_process_zones_suboption(dns_catz_zone_t *catz, dns_rdataset_t *value,
 			     dns_label_t *mhash, dns_name_t *name);
 static void
-catz_entry_add_or_mod(dns_catz_zone_t *catz, isc_ht_t *ht, unsigned char *key,
-		      size_t keysize, dns_catz_entry_t *nentry,
-		      dns_catz_entry_t *oentry, const char *msg,
-		      const char *zname, const char *czname);
+catz_entry_add_or_mod(dns_catz_zone_t *catz, isc_hashmap_t *ht,
+		      dns_catz_entry_t *nentry, dns_catz_entry_t *oentry,
+		      const char *msg, const char *zname, const char *czname);
 
 /*%
  * Collection of catalog zones for a view
  */
 struct dns_catz_zones {
 	unsigned int magic;
-	isc_ht_t *zones;
+	isc_hashmap_t *zones;
 	isc_mem_t *mctx;
 	isc_refcount_t references;
 	isc_mutex_t lock;
@@ -248,14 +254,18 @@ dns_catz_options_setdefault(isc_mem_t *mctx, const dns_catz_options_t *defaults,
 }
 
 static dns_catz_coo_t *
-catz_coo_new(isc_mem_t *mctx, const dns_name_t *domain) {
+catz_coo_new(isc_mem_t *mctx, const dns_name_t *zone,
+	     const dns_name_t *domain) {
 	REQUIRE(mctx != NULL);
+	REQUIRE(zone != NULL);
 	REQUIRE(domain != NULL);
 
 	dns_catz_coo_t *ncoo = isc_mem_get(mctx, sizeof(*ncoo));
 	*ncoo = (dns_catz_coo_t){
 		.magic = DNS_CATZ_COO_MAGIC,
 	};
+	dns_name_init(&ncoo->zone);
+	dns_name_dup(zone, mctx, &ncoo->zone);
 	dns_name_init(&ncoo->name);
 	dns_name_dup(domain, mctx, &ncoo->name);
 	isc_refcount_init(&ncoo->references, 1);
@@ -275,11 +285,21 @@ catz_coo_detach(isc_mem_t *mctx, dns_catz_coo_t **coop) {
 	if (isc_refcount_decrement(&coo->references) == 1) {
 		coo->magic = 0;
 		isc_refcount_destroy(&coo->references);
+		if (dns_name_dynamic(&coo->zone)) {
+			dns_name_free(&coo->zone, mctx);
+		}
 		if (dns_name_dynamic(&coo->name)) {
 			dns_name_free(&coo->name, mctx);
 		}
 		isc_mem_put(mctx, coo, sizeof(*coo));
 	}
+}
+
+static bool
+coo_match(void *node, const void *key) {
+	const dns_catz_coo_t *coo = node;
+
+	return dns_name_equal(&coo->zone, (const dns_name_t *)key);
 }
 
 static void
@@ -289,12 +309,12 @@ coos_init(coos_t *coos, isc_mem_t *mctx) {
 
 	isc_mutex_init(&coos->lock);
 	isc_mem_attach(mctx, &coos->mctx);
-	isc_ht_init(&coos->inner, coos->mctx, 4, ISC_HT_CASE_INSENSITIVE);
+	isc_hashmap_create(coos->mctx, 4, &coos->inner);
 }
 
-static isc_ht_t *
-coos_replace(coos_t *coos, isc_ht_t *newinner) {
-	isc_ht_t *oldinner = NULL;
+static isc_hashmap_t *
+coos_replace(coos_t *coos, isc_hashmap_t *newinner) {
+	isc_hashmap_t *oldinner = NULL;
 
 	REQUIRE(coos != NULL);
 	REQUIRE(coos->mctx != NULL);
@@ -307,15 +327,15 @@ coos_replace(coos_t *coos, isc_ht_t *newinner) {
 	return oldinner;
 }
 
-static isc_ht_t *
+static isc_hashmap_t *
 coos_take(coos_t *coos) {
 	return coos_replace(coos, NULL);
 }
 
 static void
-coos_destroy_table(coos_t *coos, isc_ht_t **innerp) {
-	isc_ht_iter_t *iter = NULL;
-	isc_ht_t *inner = NULL;
+coos_destroy_table(coos_t *coos, isc_hashmap_t **innerp) {
+	isc_hashmap_iter_t *iter = NULL;
+	isc_hashmap_t *inner = NULL;
 	isc_result_t result;
 
 	REQUIRE(coos != NULL);
@@ -327,26 +347,26 @@ coos_destroy_table(coos_t *coos, isc_ht_t **innerp) {
 		return;
 	}
 
-	isc_ht_iter_create(inner, &iter);
-	for (result = isc_ht_iter_first(iter); result == ISC_R_SUCCESS;
-	     result = isc_ht_iter_delcurrent_next(iter))
+	isc_hashmap_iter_create(inner, &iter);
+	for (result = isc_hashmap_iter_first(iter); result == ISC_R_SUCCESS;
+	     result = isc_hashmap_iter_delcurrent_next(iter))
 	{
 		dns_catz_coo_t *coo = NULL;
 
-		isc_ht_iter_current(iter, (void **)&coo);
+		isc_hashmap_iter_current(iter, (void **)&coo);
 		catz_coo_detach(coos->mctx, &coo);
 	}
 	INSIST(result == ISC_R_NOMORE);
-	isc_ht_iter_destroy(&iter);
+	isc_hashmap_iter_destroy(&iter);
 
 	/* The hashtable has to be empty now. */
-	INSIST(isc_ht_count(inner) == 0);
-	isc_ht_destroy(innerp);
+	INSIST(isc_hashmap_count(inner) == 0);
+	isc_hashmap_destroy(innerp);
 }
 
 static void
 coos_destroy(coos_t *coos) {
-	isc_ht_t *inner = NULL;
+	isc_hashmap_t *inner = NULL;
 
 	REQUIRE(coos != NULL);
 	REQUIRE(coos->mctx != NULL);
@@ -361,20 +381,23 @@ static void
 coos_add(coos_t *coos, dns_catz_entry_t *entry, const dns_name_t *domain) {
 	dns_catz_coo_t *coo = NULL;
 	isc_result_t result;
+	uint32_t hashval;
 
 	REQUIRE(coos != NULL);
 	REQUIRE(coos->mctx != NULL);
 	REQUIRE(DNS_CATZ_ENTRY_VALID(entry));
 	REQUIRE(domain != NULL);
 
+	hashval = dns_name_hash(&entry->name);
+
 	LOCK(&coos->lock);
 	INSIST(coos->inner != NULL);
-	result = isc_ht_find(coos->inner, entry->name.ndata, entry->name.length,
-			     (void **)&coo);
+	result = isc_hashmap_find(coos->inner, hashval, coo_match, &entry->name,
+				  (void **)&coo);
 	if (result != ISC_R_SUCCESS) {
-		coo = catz_coo_new(coos->mctx, domain);
-		result = isc_ht_add(coos->inner, entry->name.ndata,
-				    entry->name.length, coo);
+		coo = catz_coo_new(coos->mctx, &entry->name, domain);
+		result = isc_hashmap_add(coos->inner, hashval, coo_match,
+					 &coo->zone, coo, NULL);
 	}
 	UNLOCK(&coos->lock);
 
@@ -393,8 +416,8 @@ coos_match(coos_t *coos, const dns_name_t *zone, const dns_name_t *catz) {
 
 	LOCK(&coos->lock);
 	if (coos->inner != NULL &&
-	    isc_ht_find(coos->inner, zone->ndata, zone->length,
-			(void **)&coo) == ISC_R_SUCCESS)
+	    isc_hashmap_find(coos->inner, dns_name_hash(zone), coo_match, zone,
+			     (void **)&coo) == ISC_R_SUCCESS)
 	{
 		match = dns_name_equal(&coo->name, catz);
 	}
@@ -421,6 +444,45 @@ dns_catz_entry_new(isc_mem_t *mctx, const dns_name_t *domain) {
 	isc_refcount_init(&nentry->references, 1);
 
 	return nentry;
+}
+
+static dns_catz_entry_t *
+catz_entry_new(isc_mem_t *mctx, const dns_label_t *mhash,
+	       const dns_name_t *domain) {
+	REQUIRE(mhash != NULL);
+	REQUIRE(mhash->length <= DNS_NAME_LABELLEN + 1);
+
+	dns_catz_entry_t *nentry = dns_catz_entry_new(mctx, domain);
+
+	memmove(nentry->mhashdata, mhash->base, mhash->length);
+	nentry->mhash = (dns_label_t){
+		.base = nentry->mhashdata,
+		.length = mhash->length,
+	};
+
+	return nentry;
+}
+
+static uint32_t
+mhash_hash(const dns_label_t *mhash) {
+	return isc_hash32(mhash->base, mhash->length, false);
+}
+
+static bool
+entry_match(void *node, const void *key) {
+	const dns_catz_entry_t *entry = node;
+	const dns_label_t *mhash = key;
+
+	return entry->mhash.length == mhash->length &&
+	       isc_ascii_lowerequal(entry->mhash.base, mhash->base,
+				    mhash->length);
+}
+
+static bool
+catz_match(void *node, const void *key) {
+	const dns_catz_zone_t *catz = node;
+
+	return dns_name_equal(&catz->name, (const dns_name_t *)key);
 }
 
 dns_name_t *
@@ -599,9 +661,9 @@ dns_catz_zone_resetdefoptions(dns_catz_zone_t *catz) {
 static isc_result_t
 dns__catz_zones_merge(dns_catz_zone_t *catz, dns_catz_zone_t *newcatz) {
 	isc_result_t result;
-	isc_ht_iter_t *iter1 = NULL, *iter2 = NULL;
-	isc_ht_iter_t *iteradd = NULL, *itermod = NULL;
-	isc_ht_t *toadd = NULL, *tomod = NULL;
+	isc_hashmap_iter_t *iter1 = NULL, *iter2 = NULL;
+	isc_hashmap_iter_t *iteradd = NULL, *itermod = NULL;
+	isc_hashmap_t *toadd = NULL, *tomod = NULL;
 	bool delcur = false;
 	char czname[DNS_NAME_FORMATSIZE];
 	char zname[DNS_NAME_FORMATSIZE];
@@ -628,37 +690,29 @@ dns__catz_zones_merge(dns_catz_zone_t *catz, dns_catz_zone_t *newcatz) {
 
 	dns_name_format(&catz->name, czname, DNS_NAME_FORMATSIZE);
 
-	isc_ht_init(&toadd, catz->catzs->mctx, 1, ISC_HT_CASE_INSENSITIVE);
-	isc_ht_init(&tomod, catz->catzs->mctx, 1, ISC_HT_CASE_INSENSITIVE);
-	isc_ht_iter_create(newcatz->entries, &iter1);
-	isc_ht_iter_create(catz->entries, &iter2);
-
-	/*
-	 * We can create those iterators now, even though toadd and tomod are
-	 * empty
-	 */
-	isc_ht_iter_create(toadd, &iteradd);
-	isc_ht_iter_create(tomod, &itermod);
+	isc_hashmap_create(catz->catzs->mctx, 1, &toadd);
+	isc_hashmap_create(catz->catzs->mctx, 1, &tomod);
 
 	/*
 	 * First - walk the new zone and find all nodes that are not in the
 	 * old zone, or are in both zones and are modified.
+	 *
+	 * The other hash tables are modified in this loop, so their iterators
+	 * can be created only after it.
 	 */
-	for (result = isc_ht_iter_first(iter1); result == ISC_R_SUCCESS;
-	     result = delcur ? isc_ht_iter_delcurrent_next(iter1)
-			     : isc_ht_iter_next(iter1))
+	isc_hashmap_iter_create(newcatz->entries, &iter1);
+	for (result = isc_hashmap_iter_first(iter1); result == ISC_R_SUCCESS;
+	     result = delcur ? isc_hashmap_iter_delcurrent_next(iter1)
+			     : isc_hashmap_iter_next(iter1))
 	{
 		isc_result_t find_result;
 		dns_catz_zone_t *parentcatz = NULL;
 		dns_catz_entry_t *nentry = NULL;
 		dns_catz_entry_t *oentry = NULL;
 		dns_zone_t *zone = NULL;
-		unsigned char *key = NULL;
-		size_t keysize;
 		delcur = false;
 
-		isc_ht_iter_current(iter1, (void **)&nentry);
-		isc_ht_iter_currentkey(iter1, &key, &keysize);
+		isc_hashmap_iter_current(iter1, (void **)&nentry);
 
 		/*
 		 * Spurious record that came from suboption without main
@@ -721,8 +775,9 @@ dns__catz_zones_merge(dns_catz_zone_t *catz, dns_catz_zone_t *newcatz) {
 		}
 
 		/* Try to find the zone in the old catalog zone */
-		result = isc_ht_find(catz->entries, key, (uint32_t)keysize,
-				     (void **)&oentry);
+		result = isc_hashmap_find(
+			catz->entries, mhash_hash(&nentry->mhash), entry_match,
+			&nentry->mhash, (void **)&oentry);
 		if (result != ISC_R_SUCCESS) {
 			if (find_result == ISC_R_SUCCESS && parentcatz == catz)
 			{
@@ -745,8 +800,8 @@ dns__catz_zones_merge(dns_catz_zone_t *catz, dns_catz_zone_t *newcatz) {
 					      zname);
 			}
 
-			catz_entry_add_or_mod(catz, toadd, key, keysize, nentry,
-					      NULL, "adding", zname, czname);
+			catz_entry_add_or_mod(catz, toadd, nentry, NULL,
+					      "adding", zname, czname);
 			continue;
 		}
 
@@ -759,8 +814,8 @@ dns__catz_zones_merge(dns_catz_zone_t *catz, dns_catz_zone_t *newcatz) {
 		 * zone is properly deleted.
 		 */
 		if (!dns_name_equal(&oentry->name, &nentry->name)) {
-			catz_entry_add_or_mod(catz, toadd, key, keysize, nentry,
-					      NULL, "adding", zname, czname);
+			catz_entry_add_or_mod(catz, toadd, nentry, NULL,
+					      "adding", zname, czname);
 			continue;
 		}
 
@@ -770,15 +825,14 @@ dns__catz_zones_merge(dns_catz_zone_t *catz, dns_catz_zone_t *newcatz) {
 				      "catz: zone '%s' was expected to exist "
 				      "but can not be found, will be restored",
 				      zname);
-			catz_entry_add_or_mod(catz, toadd, key, keysize, nentry,
-					      oentry, "adding", zname, czname);
+			catz_entry_add_or_mod(catz, toadd, nentry, oentry,
+					      "adding", zname, czname);
 			continue;
 		}
 
 		if (dns_catz_entry_cmp(oentry, nentry) != true) {
-			catz_entry_add_or_mod(catz, tomod, key, keysize, nentry,
-					      oentry, "modifying", zname,
-					      czname);
+			catz_entry_add_or_mod(catz, tomod, nentry, oentry,
+					      "modifying", zname, czname);
 			continue;
 		}
 
@@ -786,21 +840,24 @@ dns__catz_zones_merge(dns_catz_zone_t *catz, dns_catz_zone_t *newcatz) {
 		 * Delete the old entry so that it won't accidentally be
 		 * removed as a non-existing entry below.
 		 */
-		dns_catz_entry_detach(catz, &oentry);
-		result = isc_ht_delete(catz->entries, key, (uint32_t)keysize);
+		result = isc_hashmap_delete(catz->entries,
+					    mhash_hash(&oentry->mhash),
+					    entry_match, &oentry->mhash);
 		RUNTIME_CHECK(result == ISC_R_SUCCESS);
+		dns_catz_entry_detach(catz, &oentry);
 	}
 	RUNTIME_CHECK(result == ISC_R_NOMORE);
-	isc_ht_iter_destroy(&iter1);
+	isc_hashmap_iter_destroy(&iter1);
 
 	/*
 	 * Then - walk the old zone; only deleted entries should remain.
 	 */
-	for (result = isc_ht_iter_first(iter2); result == ISC_R_SUCCESS;
-	     result = isc_ht_iter_delcurrent_next(iter2))
+	isc_hashmap_iter_create(catz->entries, &iter2);
+	for (result = isc_hashmap_iter_first(iter2); result == ISC_R_SUCCESS;
+	     result = isc_hashmap_iter_delcurrent_next(iter2))
 	{
 		dns_catz_entry_t *entry = NULL;
-		isc_ht_iter_current(iter2, (void **)&entry);
+		isc_hashmap_iter_current(iter2, (void **)&entry);
 
 		dns_name_format(&entry->name, zname, DNS_NAME_FORMATSIZE);
 		result = delzone(entry, catz, catz->catzs->view,
@@ -812,16 +869,17 @@ dns__catz_zones_merge(dns_catz_zone_t *catz, dns_catz_zone_t *newcatz) {
 		dns_catz_entry_detach(catz, &entry);
 	}
 	RUNTIME_CHECK(result == ISC_R_NOMORE);
-	isc_ht_iter_destroy(&iter2);
+	isc_hashmap_iter_destroy(&iter2);
 	/* At this moment catz->entries has to be empty. */
-	INSIST(isc_ht_count(catz->entries) == 0);
-	isc_ht_destroy(&catz->entries);
+	INSIST(isc_hashmap_count(catz->entries) == 0);
+	isc_hashmap_destroy(&catz->entries);
 
-	for (result = isc_ht_iter_first(iteradd); result == ISC_R_SUCCESS;
-	     result = isc_ht_iter_delcurrent_next(iteradd))
+	isc_hashmap_iter_create(toadd, &iteradd);
+	for (result = isc_hashmap_iter_first(iteradd); result == ISC_R_SUCCESS;
+	     result = isc_hashmap_iter_delcurrent_next(iteradd))
 	{
 		dns_catz_entry_t *entry = NULL;
-		isc_ht_iter_current(iteradd, (void **)&entry);
+		isc_hashmap_iter_current(iteradd, (void **)&entry);
 
 		dns_name_format(&entry->name, zname, DNS_NAME_FORMATSIZE);
 		result = addzone(entry, catz, catz->catzs->view,
@@ -833,11 +891,12 @@ dns__catz_zones_merge(dns_catz_zone_t *catz, dns_catz_zone_t *newcatz) {
 			      zname, czname, isc_result_totext(result));
 	}
 
-	for (result = isc_ht_iter_first(itermod); result == ISC_R_SUCCESS;
-	     result = isc_ht_iter_delcurrent_next(itermod))
+	isc_hashmap_iter_create(tomod, &itermod);
+	for (result = isc_hashmap_iter_first(itermod); result == ISC_R_SUCCESS;
+	     result = isc_hashmap_iter_delcurrent_next(itermod))
 	{
 		dns_catz_entry_t *entry = NULL;
-		isc_ht_iter_current(itermod, (void **)&entry);
+		isc_hashmap_iter_current(itermod, (void **)&entry);
 
 		dns_name_format(&entry->name, zname, DNS_NAME_FORMATSIZE);
 		result = modzone(entry, catz, catz->catzs->view,
@@ -856,16 +915,16 @@ dns__catz_zones_merge(dns_catz_zone_t *catz, dns_catz_zone_t *newcatz) {
 	 * We do not need to merge old coo (change of ownership) permission
 	 * records with the new ones, just replace them.
 	 */
-	isc_ht_t *newcoos = coos_take(&newcatz->coos);
-	isc_ht_t *oldcoos = coos_replace(&catz->coos, newcoos);
+	isc_hashmap_t *newcoos = coos_take(&newcatz->coos);
+	isc_hashmap_t *oldcoos = coos_replace(&catz->coos, newcoos);
 	coos_destroy_table(&catz->coos, &oldcoos);
 
 	result = ISC_R_SUCCESS;
 
-	isc_ht_iter_destroy(&iteradd);
-	isc_ht_iter_destroy(&itermod);
-	isc_ht_destroy(&toadd);
-	isc_ht_destroy(&tomod);
+	isc_hashmap_iter_destroy(&iteradd);
+	isc_hashmap_iter_destroy(&itermod);
+	isc_hashmap_destroy(&toadd);
+	isc_hashmap_destroy(&tomod);
 
 	UNLOCK(&catz->lock);
 
@@ -885,7 +944,7 @@ dns_catz_zones_new(isc_mem_t *mctx, dns_catz_zonemodmethods_t *zmm) {
 
 	isc_mutex_init(&catzs->lock);
 	isc_refcount_init(&catzs->references, 1);
-	isc_ht_init(&catzs->zones, mctx, 4, ISC_HT_CASE_INSENSITIVE);
+	isc_hashmap_create(mctx, 4, &catzs->zones);
 	isc_mem_attach(mctx, &catzs->mctx);
 
 	return catzs;
@@ -926,7 +985,7 @@ dns_catz_zone_new(dns_catz_zones_t *catzs, const dns_name_t *name) {
 	dns_catz_zones_attach(catzs, &catz->catzs);
 	isc_mutex_init(&catz->lock);
 	isc_refcount_init(&catz->references, 1);
-	isc_ht_init(&catz->entries, catzs->mctx, 4, ISC_HT_CASE_INSENSITIVE);
+	isc_hashmap_create(catzs->mctx, 4, &catz->entries);
 	coos_init(&catz->coos, catzs->mctx);
 	isc_time_settoepoch(&catz->lastupdated);
 	dns_catz_options_init(&catz->defoptions);
@@ -1006,8 +1065,8 @@ dns_catz_zone_add(dns_catz_zones_t *catzs, const dns_name_t *name,
 	INSIST(catzs->zones != NULL);
 	INSIST(!atomic_load(&catzs->shuttingdown));
 
-	result = isc_ht_find(catzs->zones, name->ndata, name->length,
-			     (void **)&catz);
+	result = isc_hashmap_find(catzs->zones, dns_name_hash(name), catz_match,
+				  name, (void **)&catz);
 	switch (result) {
 	case ISC_R_SUCCESS:
 		INSIST(!catz->active);
@@ -1017,8 +1076,9 @@ dns_catz_zone_add(dns_catz_zones_t *catzs, const dns_name_t *name,
 	case ISC_R_NOTFOUND:
 		catz = dns_catz_zone_new(catzs, name);
 
-		result = isc_ht_add(catzs->zones, catz->name.ndata,
-				    catz->name.length, catz);
+		result = isc_hashmap_add(catzs->zones,
+					 dns_name_hash(&catz->name), catz_match,
+					 &catz->name, catz, NULL);
 		INSIST(result == ISC_R_SUCCESS);
 		break;
 	default:
@@ -1045,8 +1105,8 @@ dns_catz_zone_get(dns_catz_zones_t *catzs, const dns_name_t *name) {
 		UNLOCK(&catzs->lock);
 		return NULL;
 	}
-	result = isc_ht_find(catzs->zones, name->ndata, name->length,
-			     (void **)&found);
+	result = isc_hashmap_find(catzs->zones, dns_name_hash(name), catz_match,
+				  name, (void **)&found);
 	UNLOCK(&catzs->lock);
 	if (result != ISC_R_SUCCESS) {
 		return NULL;
@@ -1073,23 +1133,24 @@ dns__catz_zone_destroy(dns_catz_zone_t *catz) {
 	isc_mem_t *mctx = catz->catzs->mctx;
 
 	if (catz->entries != NULL) {
-		isc_ht_iter_t *iter = NULL;
+		isc_hashmap_iter_t *iter = NULL;
 		isc_result_t result;
-		isc_ht_iter_create(catz->entries, &iter);
-		for (result = isc_ht_iter_first(iter); result == ISC_R_SUCCESS;
-		     result = isc_ht_iter_delcurrent_next(iter))
+		isc_hashmap_iter_create(catz->entries, &iter);
+		for (result = isc_hashmap_iter_first(iter);
+		     result == ISC_R_SUCCESS;
+		     result = isc_hashmap_iter_delcurrent_next(iter))
 		{
 			dns_catz_entry_t *entry = NULL;
 
-			isc_ht_iter_current(iter, (void **)&entry);
+			isc_hashmap_iter_current(iter, (void **)&entry);
 			dns_catz_entry_detach(catz, &entry);
 		}
 		INSIST(result == ISC_R_NOMORE);
-		isc_ht_iter_destroy(&iter);
+		isc_hashmap_iter_destroy(&iter);
 
 		/* The hashtable has to be empty now. */
-		INSIST(isc_ht_count(catz->entries) == 0);
-		isc_ht_destroy(&catz->entries);
+		INSIST(isc_hashmap_count(catz->entries) == 0);
+		isc_hashmap_destroy(&catz->entries);
 	}
 	coos_destroy(&catz->coos);
 	catz->magic = 0;
@@ -1144,20 +1205,21 @@ dns_catz_zones_shutdown(dns_catz_zones_t *catzs) {
 
 	LOCK(&catzs->lock);
 	if (catzs->zones != NULL) {
-		isc_ht_iter_t *iter = NULL;
+		isc_hashmap_iter_t *iter = NULL;
 		isc_result_t result;
-		isc_ht_iter_create(catzs->zones, &iter);
-		for (result = isc_ht_iter_first(iter); result == ISC_R_SUCCESS;)
+		isc_hashmap_iter_create(catzs->zones, &iter);
+		for (result = isc_hashmap_iter_first(iter);
+		     result == ISC_R_SUCCESS;)
 		{
 			dns_catz_zone_t *catz = NULL;
-			isc_ht_iter_current(iter, (void **)&catz);
-			result = isc_ht_iter_delcurrent_next(iter);
+			isc_hashmap_iter_current(iter, (void **)&catz);
+			result = isc_hashmap_iter_delcurrent_next(iter);
 			dns__catz_zone_shutdown(catz);
 		}
 		INSIST(result == ISC_R_NOMORE);
-		isc_ht_iter_destroy(&iter);
-		INSIST(isc_ht_count(catzs->zones) == 0);
-		isc_ht_destroy(&catzs->zones);
+		isc_hashmap_iter_destroy(&iter);
+		INSIST(isc_hashmap_count(catzs->zones) == 0);
+		isc_hashmap_destroy(&catzs->zones);
 	}
 	UNLOCK(&catzs->lock);
 }
@@ -1286,8 +1348,8 @@ catz_process_coo(dns_catz_zone_t *catz, dns_label_t *mhash,
 		CLEANUP(ISC_R_FAILURE);
 	}
 
-	CHECK(isc_ht_find(catz->entries, mhash->base, mhash->length,
-			  (void **)&entry));
+	CHECK(isc_hashmap_find(catz->entries, mhash_hash(mhash), entry_match,
+			       mhash, (void **)&entry));
 
 	if (dns_name_empty(&entry->name)) {
 		CLEANUP(ISC_R_FAILURE);
@@ -1327,8 +1389,8 @@ catz_process_zones_entry(dns_catz_zone_t *catz, dns_rdataset_t *value,
 
 	RETERR(dns_rdata_tostruct(&rdata, &ptr));
 
-	result = isc_ht_find(catz->entries, mhash->base, mhash->length,
-			     (void **)&entry);
+	result = isc_hashmap_find(catz->entries, mhash_hash(mhash), entry_match,
+				  mhash, (void **)&entry);
 	if (result == ISC_R_SUCCESS) {
 		if (!dns_name_empty(&entry->name)) {
 			/* We have a duplicate. */
@@ -1337,10 +1399,11 @@ catz_process_zones_entry(dns_catz_zone_t *catz, dns_rdataset_t *value,
 			dns_name_dup(&ptr.ptr, catz->catzs->mctx, &entry->name);
 		}
 	} else {
-		entry = dns_catz_entry_new(catz->catzs->mctx, &ptr.ptr);
+		entry = catz_entry_new(catz->catzs->mctx, mhash, &ptr.ptr);
 
-		result = isc_ht_add(catz->entries, mhash->base, mhash->length,
-				    entry);
+		result = isc_hashmap_add(catz->entries, mhash_hash(mhash),
+					 entry_match, &entry->mhash, entry,
+					 NULL);
 	}
 	INSIST(result == ISC_R_SUCCESS);
 
@@ -1690,12 +1753,13 @@ catz_process_zones_suboption(dns_catz_zone_t *catz, dns_rdataset_t *value,
 	 * We're adding this entry now, in case the option is invalid we'll get
 	 * rid of it in verification phase.
 	 */
-	result = isc_ht_find(catz->entries, mhash->base, mhash->length,
-			     (void **)&entry);
+	result = isc_hashmap_find(catz->entries, mhash_hash(mhash), entry_match,
+				  mhash, (void **)&entry);
 	if (result != ISC_R_SUCCESS) {
-		entry = dns_catz_entry_new(catz->catzs->mctx, NULL);
-		result = isc_ht_add(catz->entries, mhash->base, mhash->length,
-				    entry);
+		entry = catz_entry_new(catz->catzs->mctx, mhash, NULL);
+		result = isc_hashmap_add(catz->entries, mhash_hash(mhash),
+					 entry_match, &entry->mhash, entry,
+					 NULL);
 	}
 	INSIST(result == ISC_R_SUCCESS);
 
@@ -1726,11 +1790,12 @@ catz_process_zones_suboption(dns_catz_zone_t *catz, dns_rdataset_t *value,
 }
 
 static void
-catz_entry_add_or_mod(dns_catz_zone_t *catz, isc_ht_t *ht, unsigned char *key,
-		      size_t keysize, dns_catz_entry_t *nentry,
-		      dns_catz_entry_t *oentry, const char *msg,
-		      const char *zname, const char *czname) {
-	isc_result_t result = isc_ht_add(ht, key, (uint32_t)keysize, nentry);
+catz_entry_add_or_mod(dns_catz_zone_t *catz, isc_hashmap_t *ht,
+		      dns_catz_entry_t *nentry, dns_catz_entry_t *oentry,
+		      const char *msg, const char *zname, const char *czname) {
+	uint32_t hashval = mhash_hash(&nentry->mhash);
+	isc_result_t result = isc_hashmap_add(ht, hashval, entry_match,
+					      &nentry->mhash, nentry, NULL);
 
 	if (result != ISC_R_SUCCESS) {
 		isc_log_write(DNS_LOGCATEGORY_GENERAL, DNS_LOGMODULE_CATZ,
@@ -1739,9 +1804,10 @@ catz_entry_add_or_mod(dns_catz_zone_t *catz, isc_ht_t *ht, unsigned char *key,
 			      msg, zname, czname, isc_result_totext(result));
 	}
 	if (oentry != NULL) {
-		dns_catz_entry_detach(catz, &oentry);
-		result = isc_ht_delete(catz->entries, key, (uint32_t)keysize);
+		result = isc_hashmap_delete(catz->entries, hashval, entry_match,
+					    &oentry->mhash);
 		RUNTIME_CHECK(result == ISC_R_SUCCESS);
+		dns_catz_entry_detach(catz, &oentry);
 	}
 }
 
@@ -2101,7 +2167,6 @@ dns_catz_dbupdate_callback(dns_db_t *db, void *fn_arg) {
 	dns_catz_zones_t *catzs = NULL;
 	dns_catz_zone_t *catz = NULL;
 	isc_result_t result = ISC_R_SUCCESS;
-	isc_region_t r;
 
 	REQUIRE(DNS_DB_VALID(db));
 	REQUIRE(DNS_CATZ_ZONES_VALID(fn_arg));
@@ -2111,13 +2176,12 @@ dns_catz_dbupdate_callback(dns_db_t *db, void *fn_arg) {
 		return ISC_R_SHUTTINGDOWN;
 	}
 
-	dns_name_toregion(&db->origin, &r);
-
 	LOCK(&catzs->lock);
 	if (catzs->zones == NULL) {
 		CLEANUP(ISC_R_SHUTTINGDOWN);
 	}
-	CHECK(isc_ht_find(catzs->zones, r.base, r.length, (void **)&catz));
+	CHECK(isc_hashmap_find(catzs->zones, dns_name_hash(&db->origin),
+			       catz_match, &db->origin, (void **)&catz));
 
 	/* New zone came as AXFR */
 	if (catz->db != NULL && catz->db != db) {
@@ -2195,7 +2259,6 @@ dns__catz_update_cb(void *data) {
 	dns_catz_zones_t *catzs = NULL;
 	dns_catz_zone_t *oldcatz = NULL, *newcatz = NULL;
 	isc_result_t result;
-	isc_region_t r;
 	dns_dbnode_t *node = NULL;
 	const dns_dbnode_t *vers_node = NULL;
 	dns_dbiterator_t *updbit = NULL;
@@ -2226,13 +2289,13 @@ dns__catz_update_cb(void *data) {
 	/*
 	 * Create a new catz in the same context as current catz.
 	 */
-	dns_name_toregion(&updb->origin, &r);
 	LOCK(&catzs->lock);
 	if (catzs->zones == NULL) {
 		UNLOCK(&catzs->lock);
 		return ISC_R_SHUTTINGDOWN;
 	}
-	result = isc_ht_find(catzs->zones, r.base, r.length, (void **)&oldcatz);
+	result = isc_hashmap_find(catzs->zones, dns_name_hash(&updb->origin),
+				  catz_match, &updb->origin, (void **)&oldcatz);
 	is_active = (result == ISC_R_SUCCESS && oldcatz->active);
 	UNLOCK(&catzs->lock);
 	if (result != ISC_R_SUCCESS) {
@@ -2491,38 +2554,38 @@ dns__catz_done_cb(void *data, isc_result_t result) {
 void
 dns_catz_prereconfig(dns_catz_zones_t *catzs) {
 	isc_result_t result;
-	isc_ht_iter_t *iter = NULL;
+	isc_hashmap_iter_t *iter = NULL;
 
 	REQUIRE(DNS_CATZ_ZONES_VALID(catzs));
 
 	LOCK(&catzs->lock);
-	isc_ht_iter_create(catzs->zones, &iter);
-	for (result = isc_ht_iter_first(iter); result == ISC_R_SUCCESS;
-	     result = isc_ht_iter_next(iter))
+	isc_hashmap_iter_create(catzs->zones, &iter);
+	for (result = isc_hashmap_iter_first(iter); result == ISC_R_SUCCESS;
+	     result = isc_hashmap_iter_next(iter))
 	{
 		dns_catz_zone_t *catz = NULL;
-		isc_ht_iter_current(iter, (void **)&catz);
+		isc_hashmap_iter_current(iter, (void **)&catz);
 		catz->active = false;
 	}
 	UNLOCK(&catzs->lock);
 	INSIST(result == ISC_R_NOMORE);
-	isc_ht_iter_destroy(&iter);
+	isc_hashmap_iter_destroy(&iter);
 }
 
 void
 dns_catz_postreconfig(dns_catz_zones_t *catzs) {
 	isc_result_t result;
 	dns_catz_zone_t *newcatz = NULL;
-	isc_ht_iter_t *iter = NULL;
+	isc_hashmap_iter_t *iter = NULL;
 
 	REQUIRE(DNS_CATZ_ZONES_VALID(catzs));
 
 	LOCK(&catzs->lock);
-	isc_ht_iter_create(catzs->zones, &iter);
-	for (result = isc_ht_iter_first(iter); result == ISC_R_SUCCESS;) {
+	isc_hashmap_iter_create(catzs->zones, &iter);
+	for (result = isc_hashmap_iter_first(iter); result == ISC_R_SUCCESS;) {
 		dns_catz_zone_t *catz = NULL;
 
-		isc_ht_iter_current(iter, (void **)&catz);
+		isc_hashmap_iter_current(iter, (void **)&catz);
 		if (!catz->active) {
 			char cname[DNS_NAME_FORMATSIZE];
 			dns_name_format(&catz->name, cname,
@@ -2540,16 +2603,16 @@ dns_catz_postreconfig(dns_catz_zones_t *catzs) {
 			dns_catz_zone_detach(&newcatz);
 
 			/* Make sure that we have an empty catalog zone. */
-			INSIST(isc_ht_count(catz->entries) == 0);
-			result = isc_ht_iter_delcurrent_next(iter);
+			INSIST(isc_hashmap_count(catz->entries) == 0);
+			result = isc_hashmap_iter_delcurrent_next(iter);
 			dns_catz_zone_detach(&catz);
 		} else {
-			result = isc_ht_iter_next(iter);
+			result = isc_hashmap_iter_next(iter);
 		}
 	}
 	UNLOCK(&catzs->lock);
 	RUNTIME_CHECK(result == ISC_R_NOMORE);
-	isc_ht_iter_destroy(&iter);
+	isc_hashmap_iter_destroy(&iter);
 }
 
 void
@@ -2567,19 +2630,19 @@ dns_catz_zone_for_each_entry2(dns_catz_zone_t *catz, dns_catz_entry_cb2 cb,
 			      void *arg1, void *arg2) {
 	REQUIRE(DNS_CATZ_ZONE_VALID(catz));
 
-	isc_ht_iter_t *iter = NULL;
+	isc_hashmap_iter_t *iter = NULL;
 	isc_result_t result;
 
 	LOCK(&catz->catzs->lock);
-	isc_ht_iter_create(catz->entries, &iter);
-	for (result = isc_ht_iter_first(iter); result == ISC_R_SUCCESS;
-	     result = isc_ht_iter_next(iter))
+	isc_hashmap_iter_create(catz->entries, &iter);
+	for (result = isc_hashmap_iter_first(iter); result == ISC_R_SUCCESS;
+	     result = isc_hashmap_iter_next(iter))
 	{
 		dns_catz_entry_t *entry = NULL;
 
-		isc_ht_iter_current(iter, (void **)&entry);
+		isc_hashmap_iter_current(iter, (void **)&entry);
 		cb(entry, arg1, arg2);
 	}
-	isc_ht_iter_destroy(&iter);
+	isc_hashmap_iter_destroy(&iter);
 	UNLOCK(&catz->catzs->lock);
 }

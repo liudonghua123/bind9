@@ -89,7 +89,6 @@ isc_srcset.add(
         'heap.c',
         'hex.c',
         'histo.c',
-        'ht.c',
         'httpd.c',
         'interfaceiter.c',
         'iterated_hash.c',
