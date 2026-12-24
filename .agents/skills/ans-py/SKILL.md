@@ -1316,6 +1316,8 @@ to replace the prepared answer on a server with zone files, or to start
 a second message after the first was yielded.  On a server without zone
 files the prepared message is already empty, and a call there as the
 handler's first statement discards nothing while reading as if it did.
+Use `qctx.response` directly when editing and sending the message.
+Avoid local aliases such as `response = qctx.response`.
 
 To replace the contents of one section, keep the prepared message and
 call `clear()` on that section.  After
@@ -1343,15 +1345,25 @@ Finish the message, the AA bit included, then sign.
 A message made by hand, 1fc206556b.  Before:
 
 ```python
-# qmin/ans2/ans.py:69 before 1fc206556b
+# qmin/ans2/ans.py:69-74 before 1fc206556b
     response = dns.message.make_response(qctx.query)
+    response.set_rcode(dns.rcode.NOERROR)
+    response.authority.append(ns_rrset)
+    response.additional.append(a_rrset)
+
+    return DnsResponseSend(response, authoritative=False)
 ```
 
 After:
 
 ```python
-# qmin/ans2/ans.py:69 at 1fc206556b
-    response = qctx.prepare_new_response(with_zone_data=False)
+# qmin/ans2/ans.py:54-59 as of 28eab15f57
+    qctx.prepare_new_response(with_zone_data=False)
+    qctx.response.set_rcode(dns.rcode.NOERROR)
+    qctx.response.authority.append(ns_rrset)
+    qctx.response.additional.append(a_rrset)
+
+    return DnsResponseSend(qctx.response, authoritative=False)
 ```
 
 A relayed upstream answer, which the prepared response cannot become,
@@ -1395,9 +1407,9 @@ class ServfailHandler(ResponseHandler):
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
-        response = qctx.prepare_new_response(with_zone_data=False)
-        response.set_rcode(dns.rcode.SERVFAIL)
-        yield DnsResponseSend(response)
+        qctx.prepare_new_response(with_zone_data=False)
+        qctx.response.set_rcode(dns.rcode.SERVFAIL)
+        yield DnsResponseSend(qctx.response)
 ```
 
 After:
