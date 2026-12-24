@@ -136,24 +136,38 @@ After a rewrite it must still fail for the same reason.
 Where a rule here and the tree on `main` disagree, the guide may be
 stale: report the disagreement rather than silently following either.
 
-An excerpt quotes the tree at the commit it cites, so it keeps matching
-its citation after the code moves on; what goes stale is the example.
-A change to the framework (`bin/tests/system/isctest/asyncserver/`) or
-to a server quoted here updates the guide in the same merge request:
+An excerpt shows its rule at the commit it cites, or at that commit's
+parent when it is headed `before`.  It stays when its server is
+rewritten or removed, as long as it still illustrates the rule.
 
-- A renamed or changed framework API is renamed or reworded in the
-  rule text, and the examples that use it are re-cited from the commit
-  that made the change, showing the code after it.
-- An example whose server no longer shows the rule is replaced by one
-  that does, or dropped.
-- A rule the change makes wrong is reworded or removed.  A practice the
-  change introduces gets a rule of its own: applied across the tree
-  first, then documented with the commit that applied it, placed where
-  it fits from general to specific.
+When choosing an excerpt, keep the code that teaches the rule and
+write `...` for details that could change independently:
 
-`git grep` over `.agents/skills/ans-py/` for the old names finds what
-to update.  A merge request cites its own commits by SHA and refreshes
-them after its final rebase.
+- arguments the rule is not about;
+- a value the reader needs only by name, keeping the name:
+  `soa_rrset = ...`;
+- a block the rule is not about, as a `...` on a line of its own.
+
+Leave enough code for a person to follow the example without opening
+the server.
+
+A change to a framework API updates the guide in the same merge
+request.  `git grep` over `.agents/skills/ans-py/` for the old names
+finds the rule text to reword and the examples to check:
+
+- An example that teaches the API shows the new call and cites the
+  commit that introduced it.
+- An example that only uses the API keeps its citation, with the
+  outdated expression replaced by `...`.  A new call never goes under
+  an old citation.
+- An example that no longer shows its rule without the old call is
+  replaced by another one, or dropped.
+
+A rule that no longer holds is reworded or removed.  A new practice is
+applied across the tree first, then documented with the commit that
+applied it, placed where it fits from general to specific.
+
+Right before merging, update the cited hashes that a rebase changed.
 
 ## Rules
 
