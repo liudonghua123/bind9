@@ -72,10 +72,22 @@ dns_zone_getclass(dns_zone_t *zone) {
 	return zone->rdclass;
 }
 
+static bool
+notify_rdatatype_allowed(dns_rdatatype_t type) {
+	switch (type) {
+	case dns_rdatatype_soa:
+	case dns_rdatatype_cds:
+		return true;
+	default:
+		return false;
+	}
+}
+
 void
 dns_zone_setnotifytype(dns_zone_t *zone, dns_rdatatype_t type,
 		       dns_notifytype_t notifytype) {
 	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(notify_rdatatype_allowed(type));
 
 	LOCK_ZONE(zone);
 	switch (type) {
@@ -83,8 +95,7 @@ dns_zone_setnotifytype(dns_zone_t *zone, dns_rdatatype_t type,
 		zone->notifysoa.notifytype = notifytype;
 		break;
 	case dns_rdatatype_cds:
-		INSIST(notifytype == dns_notifytype_no ||
-		       notifytype == dns_notifytype_yes);
+		INSIST(notifytype != dns_notifytype_masteronly);
 		zone->notifycds.notifytype = notifytype;
 		break;
 	default:
@@ -873,15 +884,28 @@ dns_zone_setparentals(dns_zone_t *zone, isc_sockaddr_t *addresses,
 }
 
 void
-dns_zone_setcdsendpoints(dns_zone_t *zone, isc_sockaddr_t *addresses,
-			 isc_sockaddr_t *sources, dns_name_t **keynames,
-			 dns_name_t **tlsnames, uint32_t count) {
+dns_zone_setnotifyendpoints(dns_zone_t *zone, dns_rdatatype_t type,
+			    isc_sockaddr_t *addresses, isc_sockaddr_t *sources,
+			    dns_name_t **keynames, dns_name_t **tlsnames,
+			    uint32_t count) {
 	bool refresh = false;
 	bool report = false;
 
 	LOCK_ZONE(zone);
-	setremote(zone, &zone->cds_endpoints, "cds-endpoints", addresses,
-		  sources, keynames, tlsnames, refresh, report, count);
+	switch (type) {
+	case dns_rdatatype_soa:
+		setremote(zone, &zone->notifysoa.endpoints,
+			  "notify-endpoints (SOA)", addresses, sources,
+			  keynames, tlsnames, refresh, report, count);
+		break;
+	case dns_rdatatype_cds:
+		setremote(zone, &zone->notifycds.endpoints,
+			  "notify-endpoints (CDS)", addresses, sources,
+			  keynames, tlsnames, refresh, report, count);
+		break;
+	default:
+		UNREACHABLE();
+	}
 	UNLOCK_ZONE(zone);
 }
 

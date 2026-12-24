@@ -370,6 +370,7 @@
     X(CFG_CLAUSE_NOTIFY_CFG, "notify-cfg") \
     X(CFG_CLAUSE_NOTIFY_DEFER, "notify-defer") \
     X(CFG_CLAUSE_NOTIFY_DELAY, "notify-delay") \
+    X(CFG_CLAUSE_NOTIFY_ENDPOINTS, "notify-endpoints") \
     X(CFG_CLAUSE_NOTIFY_RATE, "notify-rate") \
     X(CFG_CLAUSE_NOTIFY_SOURCE, "notify-source") \
     X(CFG_CLAUSE_NOTIFY_SOURCE_V6, "notify-source-v6") \

@@ -825,6 +825,14 @@ static const dns_zone_ops_t named_zone_ops = {
 	.hooktable_free = ns_hooktable_free,
 };
 
+static bool
+do_notify(dns_notifytype_t notifytype, dns_zonetype_t ztype) {
+	return notifytype == dns_notifytype_yes ||
+	       notifytype == dns_notifytype_explicit ||
+	       (notifytype == dns_notifytype_masteronly &&
+		ztype == dns_zone_primary);
+}
+
 /*%
  * For mirror zones, change "notify yes;" to "notify explicit;", informing the
  * user only if "notify" was explicitly configured rather than inherited from
@@ -857,30 +865,47 @@ process_notifysoatype(dns_notifytype_t ntype, dns_zonetype_t ztype,
 	return dns_notifytype_explicit;
 }
 
-static void
-process_notify_options(dns_rdatatype_t type, const cfg_obj_t **maps,
-		       dns_zone_t *zone, dns_zone_t *raw, bool notifycfg) {
+static isc_result_t
+process_notify_options(dns_rdatatype_t type, const cfg_obj_t *config,
+		       const cfg_obj_t **maps, dns_zone_t *zone,
+		       dns_zone_t *raw, dns_zonetype_t ztype, const char *zname,
+		       isc_mem_t *mctx) {
 	isc_result_t result;
 	const cfg_obj_t *obj = NULL;
+	dns_notifytype_t notifytype = dns_notifytype_yes;
 
-	/*
-	 * "notify" for SOA is already inherited and set in
-	 * named_zone_configure(), and for other types it can only be
-	 * configured within "notify-cfg".  Only look into first map
-	 * to see if sending NOTIFY(type) messages are allowed.
-	 */
-	if (notifycfg) {
-		obj = NULL;
-		result = cfg_map_get(maps[0], CFG_CLAUSE_NOTIFY, &obj);
-		if (result == ISC_R_SUCCESS && obj != NULL) {
-			dns_zone_setnotifytype(zone, type,
-					       cfg_obj_asboolean(obj));
+	obj = NULL;
+	result = named_config_get(maps, CFG_CLAUSE_NOTIFY, &obj);
+	INSIST(result == ISC_R_SUCCESS && obj != NULL);
+	if (cfg_obj_isboolean(obj)) {
+		if (cfg_obj_asboolean(obj)) {
+			notifytype = dns_notifytype_yes;
 		} else {
-			dns_zone_setnotifytype(zone, type, dns_notifytype_no);
+			notifytype = dns_notifytype_no;
 		}
-		if (raw != NULL) {
-			dns_zone_setnotifytype(raw, type, dns_notifytype_no);
+	} else {
+		const char *str = cfg_obj_asstring(obj);
+		if (strcasecmp(str, "explicit") == 0) {
+			notifytype = dns_notifytype_explicit;
+		} else if (type == dns_rdatatype_soa &&
+			   (strcasecmp(str, "master-only") == 0 ||
+			    strcasecmp(str, "primary-only") == 0))
+		{
+			notifytype = dns_notifytype_masteronly;
+		} else {
+			UNREACHABLE();
 		}
+	}
+
+	if (type == dns_rdatatype_soa) {
+		notifytype = process_notifysoatype(notifytype, ztype, zname,
+						   maps);
+	}
+
+	dns_zone_setnotifytype(zone, type, notifytype);
+
+	if (raw != NULL) {
+		dns_zone_setnotifytype(raw, type, dns_notifytype_no);
 	}
 
 	obj = NULL;
@@ -902,11 +927,51 @@ process_notify_options(dns_rdatatype_t type, const cfg_obj_t **maps,
 	result = named_config_get(maps, CFG_CLAUSE_NOTIFY_SOURCE_V6, &obj);
 	INSIST(result == ISC_R_SUCCESS && obj != NULL);
 	dns_zone_setnotifysrc6(zone, type, cfg_obj_assockaddr(obj));
+
+	obj = NULL;
+	result = named_config_get(maps, CFG_CLAUSE_NOTIFY_ENDPOINTS, &obj);
+	if (result == ISC_R_SUCCESS && do_notify(notifytype, ztype)) {
+		dns_ipkeylist_t ipkl;
+		dns_ipkeylist_init(&ipkl);
+		CHECK(named_config_getipandkeylist(config, obj, mctx, &ipkl));
+		dns_zone_setnotifyendpoints(zone, type, ipkl.addrs,
+					    ipkl.sources, ipkl.keys, ipkl.tlss,
+					    ipkl.count);
+		dns_ipkeylist_clear(mctx, &ipkl);
+	} else {
+		dns_zone_setnotifyendpoints(zone, type, NULL, NULL, NULL, NULL,
+					    0);
+		result = ISC_R_SUCCESS;
+	}
+
+	if (type == dns_rdatatype_soa) {
+		obj = NULL;
+		result = named_config_get(maps, CFG_CLAUSE_ALSO_NOTIFY, &obj);
+		if (result == ISC_R_SUCCESS && do_notify(notifytype, ztype)) {
+			dns_ipkeylist_t ipkl;
+			dns_ipkeylist_init(&ipkl);
+
+			CHECK(named_config_getipandkeylist(config, obj, mctx,
+							   &ipkl));
+			dns_zone_setalsonotify(zone, ipkl.addrs, ipkl.sources,
+					       ipkl.keys, ipkl.tlss,
+					       ipkl.count);
+			dns_ipkeylist_clear(mctx, &ipkl);
+		} else {
+			dns_zone_setalsonotify(zone, NULL, NULL, NULL, NULL, 0);
+			result = ISC_R_SUCCESS;
+		}
+	}
+
+cleanup:
+	return result;
 }
 
 static isc_result_t
-process_notify_cfg(const cfg_obj_t **maps, dns_zone_t *zone, dns_zone_t *raw) {
-	isc_result_t result;
+process_notify_cfg(const cfg_obj_t *config, const cfg_obj_t **maps,
+		   dns_zone_t *zone, dns_zone_t *raw, dns_zonetype_t ztype,
+		   const char *zname, isc_mem_t *mctx) {
+	isc_result_t result = ISC_R_SUCCESS;
 	const cfg_obj_t *obj = NULL;
 
 	result = named_config_get(maps, CFG_CLAUSE_NOTIFY_CFG, &obj);
@@ -948,12 +1013,18 @@ process_notify_cfg(const cfg_obj_t **maps, dns_zone_t *zone, dns_zone_t *raw) {
 			}
 			INSIST(i <= MAPS_SIZE);
 			nmaps[i + 1] = NULL;
-
-			process_notify_options(rdtype, nmaps, zone, raw, true);
+			CHECK(process_notify_options(rdtype, config, nmaps,
+						     zone, raw, ztype, zname,
+						     mctx));
 		}
 	}
 
-	return ISC_R_SUCCESS;
+	if (result == ISC_R_NOTFOUND) {
+		result = ISC_R_SUCCESS;
+	}
+
+cleanup:
+	return result;
 }
 
 static void
@@ -982,7 +1053,6 @@ named_zone_configure(const cfg_obj_t *config, const cfg_obj_t *vconfig,
 	const char *kaspname = NULL;
 	const char *dupcheck;
 	dns_checkdstype_t checkdstype = dns_checkdstype_yes;
-	dns_notifytype_t notifytype = dns_notifytype_yes;
 	uint32_t count;
 	unsigned int dbargc;
 	char **dbargv;
@@ -1298,56 +1368,6 @@ named_zone_configure(const cfg_obj_t *config, const cfg_obj_t *vconfig,
 				   cfg_obj_asboolean(obj));
 
 		obj = NULL;
-		result = named_config_get(maps, CFG_CLAUSE_NOTIFY, &obj);
-		INSIST(result == ISC_R_SUCCESS && obj != NULL);
-		if (cfg_obj_isboolean(obj)) {
-			if (cfg_obj_asboolean(obj)) {
-				notifytype = dns_notifytype_yes;
-			} else {
-				notifytype = dns_notifytype_no;
-			}
-		} else {
-			const char *str = cfg_obj_asstring(obj);
-			if (strcasecmp(str, "explicit") == 0) {
-				notifytype = dns_notifytype_explicit;
-			} else if (strcasecmp(str, "master-only") == 0 ||
-				   strcasecmp(str, "primary-only") == 0)
-			{
-				notifytype = dns_notifytype_masteronly;
-			} else {
-				UNREACHABLE();
-			}
-		}
-		notifytype = process_notifysoatype(notifytype, ztype, zname,
-						   maps);
-		if (raw != NULL) {
-			dns_zone_setnotifytype(raw, dns_rdatatype_soa,
-					       dns_notifytype_no);
-		}
-		dns_zone_setnotifytype(zone, dns_rdatatype_soa, notifytype);
-
-		obj = NULL;
-		result = named_config_get(maps, CFG_CLAUSE_ALSO_NOTIFY, &obj);
-		if (result == ISC_R_SUCCESS &&
-		    (notifytype == dns_notifytype_yes ||
-		     notifytype == dns_notifytype_explicit ||
-		     (notifytype == dns_notifytype_masteronly &&
-		      ztype == dns_zone_primary)))
-		{
-			dns_ipkeylist_t ipkl;
-			dns_ipkeylist_init(&ipkl);
-
-			CHECK(named_config_getipandkeylist(config, obj, mctx,
-							   &ipkl));
-			dns_zone_setalsonotify(zone, ipkl.addrs, ipkl.sources,
-					       ipkl.keys, ipkl.tlss,
-					       ipkl.count);
-			dns_ipkeylist_clear(mctx, &ipkl);
-		} else {
-			dns_zone_setalsonotify(zone, NULL, NULL, NULL, NULL, 0);
-		}
-
-		obj = NULL;
 		result = named_config_get(maps, CFG_CLAUSE_PARENTAL_SOURCE,
 					  &obj);
 		INSIST(result == ISC_R_SUCCESS && obj != NULL);
@@ -1579,9 +1599,10 @@ named_zone_configure(const cfg_obj_t *config, const cfg_obj_t *vconfig,
 			}
 		}
 
-		process_notify_options(dns_rdatatype_soa, maps, zone, raw,
-				       false);
-		CHECK(process_notify_cfg(maps, zone, raw));
+		CHECK(process_notify_options(dns_rdatatype_soa, config, maps,
+					     zone, raw, ztype, zname, mctx));
+		CHECK(process_notify_cfg(config, maps, zone, raw, ztype, zname,
+					 mctx));
 
 	} else if (ztype == dns_zone_redirect) {
 		dns_zone_setnotifytype(zone, dns_rdatatype_soa,

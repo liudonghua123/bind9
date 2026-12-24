@@ -16,3 +16,10 @@ zone "x21" {
 	primaries { 10.53.0.2 port @PORT@; };
 	file "x21.bk";
 };
+
+zone "example" {
+	type secondary;
+	primaries { 10.53.0.2 port @PORT@; };
+	file "example.bk";
+	notify no;
+};

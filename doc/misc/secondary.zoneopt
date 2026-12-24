@@ -42,11 +42,12 @@ zone <string> [ <class> ] {
 	multi-master <boolean>;
 	notify ( explicit | master-only | primary-only | <boolean> );
 	notify-cfg <string> {
-		notify <boolean>;
+		notify ( explicit | master-only | primary-only | <boolean> );
 		notify-defer <integer>;
 		notify-delay <integer>;
 		notify-source ( <ipv4_address> | * );
 		notify-source-v6 ( <ipv6_address> | * );
+		notify-endpoints [ port <integer> ] [ source ( <ipv4_address> | * ) ] [ source-v6 ( <ipv6_address> | * ) ] { ( <server-list> | <ipv4_address> [ port <integer> ] | <ipv6_address> [ port <integer> ] ) [ key <string> ] [ tls <string> ]; ... };
 	}; // may occur multiple times
 	notify-defer <integer>;
 	notify-delay <integer>;

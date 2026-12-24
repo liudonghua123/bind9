@@ -3518,6 +3518,106 @@ check_zone_option(char *key ISC_ATTR_UNUSED, unsigned int type,
 	return false;
 }
 
+static isc_result_t
+check_notifycfg(const cfg_obj_t *config, const cfg_obj_t *zoptions,
+		const cfg_obj_t *toptions, const cfg_obj_t *voptions,
+		const cfg_obj_t *goptions, isc_mem_t *mctx,
+		isc_result_t result) {
+	isc_result_t tresult;
+	const cfg_obj_t *obj = NULL;
+
+	(void)get_zoneopt(zoptions, toptions, voptions, goptions,
+			  CFG_CLAUSE_NOTIFY_CFG, &obj);
+
+	if (obj == NULL) {
+		return ISC_R_SUCCESS;
+	}
+	CFG_LIST_FOREACH(obj, element) {
+		const cfg_obj_t *map = cfg_listelt_value(element);
+		const cfg_obj_t *obj2 = NULL;
+		const char *name = cfg_obj_asstring(cfg_map_getname(map));
+		isc_textregion_t tr;
+		dns_rdatatype_t rdtype = 0;
+		bool donotify = false, primaryonly = false;
+
+		tr.base = UNCONST(name);
+		tr.length = strlen(name);
+		tresult = dns_rdatatype_fromtext(&rdtype, &tr);
+		if (tresult != ISC_R_SUCCESS) {
+			if (result == ISC_R_SUCCESS) {
+				cfg_obj_log(map, ISC_LOG_ERROR,
+					    "%s is not a valid notify type",
+					    name);
+			}
+			return tresult;
+		}
+
+		tresult = cfg_map_get(map, CFG_CLAUSE_NOTIFY, &obj2);
+		INSIST(tresult == ISC_R_SUCCESS && obj2 != NULL);
+
+		if (cfg_obj_isboolean(obj2)) {
+			donotify = cfg_obj_asboolean(obj2);
+		} else {
+			const char *str = cfg_obj_asstring(obj2);
+			if ((strncmp(str, "primary-only",
+				     strlen("primary-only")) == 0) ||
+			    (strncmp(str, "master-only",
+				     strlen("master-only")) == 0))
+			{
+				primaryonly = true;
+				donotify = false;
+			} else {
+				INSIST(strncmp(str, "explicit", strlen(str)) ==
+				       0);
+				donotify = true;
+			}
+		}
+
+		switch (rdtype) {
+		case dns_rdatatype_soa:
+			break;
+		case dns_rdatatype_cds:
+			if (primaryonly) {
+				if (result == ISC_R_SUCCESS) {
+					/*
+					 * We log 'primary-only' here, even if
+					 * the configuration had 'master-only'.
+					 * The latter is the older keyword,
+					 * its usage is discouraged.
+					 */
+					cfg_obj_log(obj2, ISC_LOG_ERROR,
+						    "primary-only is not a "
+						    "valid value "
+						    "for notify-cfg CDS");
+				}
+				return ISC_R_FAILURE;
+			}
+			break;
+		default:
+			if (result == ISC_R_SUCCESS) {
+				cfg_obj_log(map, ISC_LOG_ERROR,
+					    "%s notify type is not supported",
+					    name);
+			}
+			return ISC_R_NOTIMPLEMENTED;
+		}
+
+		/* notify-endpoints */
+		obj2 = NULL;
+		tresult = cfg_map_get(map, CFG_CLAUSE_NOTIFY_ENDPOINTS, &obj2);
+		if (tresult == ISC_R_SUCCESS && obj2 != NULL && donotify) {
+			uint32_t count;
+			tresult = validate_remotes(obj2, voptions, config,
+						   &count, mctx);
+			if (tresult != ISC_R_SUCCESS {
+				return tresult;
+			}
+		}
+	}
+
+	return ISC_R_SUCCESS;
+}
+
 isc_result_t
 isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 		      const cfg_obj_t *config, isc_symtab_t *symtab,
@@ -3964,45 +4064,10 @@ isccfg_check_zoneconf(const cfg_obj_t *zconfig, const cfg_obj_t *voptions,
 			}
 		}
 
-		obj = NULL;
-		(void)get_zoneopt(zoptions, toptions, voptions, goptions,
-				  CFG_CLAUSE_NOTIFY_CFG, &obj);
-		if (obj != NULL) {
-			CFG_LIST_FOREACH(obj, element) {
-				const cfg_obj_t *map =
-					cfg_listelt_value(element);
-				const char *name =
-					cfg_obj_asstring(cfg_map_getname(map));
-				isc_textregion_t tr;
-				dns_rdatatype_t rdtype = 0;
-
-				tr.base = UNCONST(name);
-				tr.length = strlen(name);
-				tresult = dns_rdatatype_fromtext(&rdtype, &tr);
-				if (tresult != ISC_R_SUCCESS &&
-				    result == ISC_R_SUCCESS)
-				{
-					cfg_obj_log(
-						map, ISC_LOG_ERROR,
-						"%s is not a valid notify type",
-						name);
-					result = tresult;
-				}
-
-				switch (rdtype) {
-				case dns_rdatatype_soa:
-				case dns_rdatatype_cds:
-					break;
-				default:
-					if (result == ISC_R_SUCCESS) {
-						cfg_obj_log(map, ISC_LOG_ERROR,
-							    "%s notify type is "
-							    "not supported",
-							    name);
-						result = ISC_R_NOTIMPLEMENTED;
-					}
-				}
-			}
+		tresult = check_notifycfg(config, zoptions, toptions, voptions,
+					  goptions, mctx, result);
+		if (tresult != ISC_R_SUCCESS && result == ISC_R_SUCCESS) {
+			result = tresult;
 		}
 	}
 
