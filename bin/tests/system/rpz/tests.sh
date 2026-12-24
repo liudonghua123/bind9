@@ -884,4 +884,16 @@ _servfail_until_ready() {
 }
 retry_quiet 20 _servfail_until_ready || setret "failed"
 
+t=$((t + 1))
+echo_i "checking a failed startup RPZ does not close readiness on recovery (${t})"
+# This file was absent at startup. Its failure must not hold the startup
+# gate closed, and processing it later must not close the gate again.
+nextpart ns3/named.run >/dev/null
+cp ns3/slow-rpz.db.in ns3/startup-failure.db
+rndc_reload ns3 $ns3 startup-failure
+wait_for_log 10 "rpz: startup-failure: reload start" ns3/named.run
+$DIG tld2. NS -p ${PORT} @$ns3 >dig.out.${t} || setret "failed"
+grep "status: NOERROR" dig.out.${t} >/dev/null || setret "failed"
+wait_for_log 20 "rpz: startup-failure: reload done" ns3/named.run
+
 [ $status -eq 0 ] || exit 1

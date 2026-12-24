@@ -1,0 +1,15 @@
+$TTL 300
+rpz.example. IN SOA ns hostmaster @serial | default(1)@ 3600 3600 86400 300
+rpz.example. IN NS ns
+ns IN A @ns.ip@
+{% for i in range(1, 101) %}
+old@i@.example CNAME .
+{% endfor %}
+{% if oversized | default(false) %}
+{% for i in range(1, 301) %}
+new@i@.example CNAME .
+{% endfor %}
+{% endif %}
+{% if updated | default(false) %}
+extra.example CNAME .
+{% endif %}

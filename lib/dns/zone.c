@@ -953,48 +953,48 @@ dns_zone_get_rpz_num(dns_zone_t *zone) {
 	return zone->rpz_num;
 }
 
-/*
- * If a zone is a response policy zone, mark its new database.
- */
-void
-dns_zone_rpz_enable_db(dns_zone_t *zone, dns_db_t *db) {
+static void
+zone_rpz_loadfailed(dns_zone_t *zone) {
 	if (zone->rpz_num == DNS_RPZ_INVALID_NUM) {
 		return;
 	}
 	REQUIRE(zone->rpzs != NULL);
-	dns_rpz_dbupdate_register(db, zone->rpzs->zones[zone->rpz_num]);
-}
-
-static void
-dns_zone_rpz_disable_db(dns_zone_t *zone, dns_db_t *db) {
-	if (zone->rpz_num == DNS_RPZ_INVALID_NUM) {
-		return;
-	}
-	REQUIRE(zone->rpzs != NULL);
-	dns_rpz_dbupdate_unregister(db, zone->rpzs->zones[zone->rpz_num]);
+	dns_rpz_initialload_done(zone->rpzs->zones[zone->rpz_num]);
 }
 
 /*
- * If a zone is a catalog zone, attach it to update notification in database.
+ * Push the (new) contents of zone database 'db' to the RPZ summary database
+ * and/or the catalog-zone subsystem, as appropriate for 'zone'.  Called once
+ * a newly loaded database or a new database version has been committed.
  */
 void
-dns_zone_catz_enable_db(dns_zone_t *zone, dns_db_t *db) {
+dns_zone_dbupdate_notify(dns_zone_t *zone, dns_db_t *db) {
 	REQUIRE(DNS_ZONE_VALID(zone));
 	REQUIRE(db != NULL);
 
-	if (zone->catzs != NULL) {
-		dns_catz_dbupdate_register(db, zone->catzs);
+	if (zone->rpz_num == DNS_RPZ_INVALID_NUM && zone->catzs == NULL) {
+		return;
 	}
-}
 
-static void
-dns_zone_catz_disable_db(dns_zone_t *zone, dns_db_t *db) {
-	REQUIRE(DNS_ZONE_VALID(zone));
-	REQUIRE(db != NULL);
-
-	if (zone->catzs != NULL) {
-		dns_catz_dbupdate_unregister(db, zone->catzs);
+	/*
+	 * An IXFR can finish after the zone has expired and detached its
+	 * database.  Only publish changes to the currently installed database.
+	 */
+	ZONEDB_LOCK(&zone->dblock, isc_rwlocktype_read);
+	if (zone->db != db) {
+		goto unlock;
 	}
+
+	if (zone->rpz_num != DNS_RPZ_INVALID_NUM) {
+		REQUIRE(zone->rpzs != NULL);
+		(void)dns_rpz_dbupdate(zone->rpzs->zones[zone->rpz_num], db);
+	}
+	if (zone->catzs != NULL) {
+		(void)dns_catz_dbupdate(zone->catzs, db);
+	}
+
+unlock:
+	ZONEDB_UNLOCK(&zone->dblock, isc_rwlocktype_read);
 }
 
 static void
@@ -1023,9 +1023,6 @@ zone_catz_disable(dns_zone_t *zone) {
 	REQUIRE(DNS_ZONE_VALID(zone));
 
 	if (zone->catzs != NULL) {
-		if (zone->db != NULL) {
-			dns_zone_catz_disable_db(zone, zone->db);
-		}
 		dns_catz_zones_detach(&zone->catzs);
 	}
 }
@@ -1178,13 +1175,7 @@ zone_load(dns_zone_t *zone, unsigned int flags, bool locked) {
 		 *     zone_postload() called for the raw zone will schedule
 		 *     secure maintenance to sync against the raw version.
 		 */
-		result = zone_load(zone->raw, flags, false);
-		if (result != ISC_R_SUCCESS) {
-			if (!locked) {
-				UNLOCK_ZONE(zone);
-			}
-			return result;
-		}
+		CHECK(zone_load(zone->raw, flags, false));
 	}
 
 	now = isc_time_now();
@@ -1368,6 +1359,11 @@ zone_load(dns_zone_t *zone, unsigned int flags, bool locked) {
 			if (zone->loop != NULL) {
 				dns__zone_settimer(zone, now);
 			}
+			/*
+			 * No local data: mark zone loading as failed
+			 * for servfail-until-ready.
+			 */
+			zone_rpz_loadfailed(zone);
 			result = ISC_R_SUCCESS;
 			goto cleanup;
 		}
@@ -1436,6 +1432,12 @@ zone_load(dns_zone_t *zone, unsigned int flags, bool locked) {
 	}
 
 cleanup:
+	if (result != ISC_R_SUCCESS && result != DNS_R_CONTINUE &&
+	    result != ISC_R_LOADING && result != DNS_R_DYNAMIC &&
+	    result != DNS_R_UPTODATE)
+	{
+		zone_rpz_loadfailed(zone);
+	}
 	if (!locked) {
 		UNLOCK_ZONE(zone);
 	}
@@ -1691,9 +1693,6 @@ zone_startload(dns_db_t *db, dns_zone_t *zone, isc_time_t loadtime) {
 		.loadtime = loadtime,
 	};
 
-	dns_zone_rpz_enable_db(zone, db);
-	dns_zone_catz_enable_db(zone, db);
-
 	options = get_primary_options(zone);
 	if (DNS_ZONE_OPTION(zone, DNS_ZONEOPT_MANYERRORS)) {
 		options |= DNS_MASTER_MANYERRORS;
@@ -1731,11 +1730,6 @@ zone_startload(dns_db_t *db, dns_zone_t *zone, isc_time_t loadtime) {
 	}
 
 cleanup:
-	if (result != ISC_R_SUCCESS && result != DNS_R_SEENINCLUDE) {
-		dns_zone_rpz_disable_db(zone, load->db);
-		dns_zone_catz_disable_db(zone, load->db);
-	}
-
 	tresult = dns_db_endload(db, &load->callbacks);
 	if (result == ISC_R_SUCCESS || result == DNS_R_SEENINCLUDE) {
 		result = tresult;
@@ -4518,13 +4512,30 @@ zone_postload(dns_zone_t *zone, dns_db_t *db, isc_time_t loadtime,
 			      "mirror zone is now in use");
 	}
 
+	/*
+	 * If this is a policy or catalog zone, push the freshly loaded
+	 * database (including any rolled-forward journal) to the relevant
+	 * subsystem.
+	 */
+	dns_zone_dbupdate_notify(zone, db);
+
 	zone->loadtime = loadtime;
 	goto done;
 
 cleanup:
-	if (result != ISC_R_SUCCESS) {
-		dns_zone_rpz_disable_db(zone, db);
-		dns_zone_catz_disable_db(zone, db);
+	/*
+	 * If loading has failed, we mark zone loading as failed for
+	 * the purpose of `servfail-until-ready`.
+	 * There is one exception. If we are loading the secure zone,
+	 * we managed to load the raw zone but the secure file is
+	 * missing, we can recreate the secure file from the raw, so
+	 * we continue normally.
+	 */
+	if (result != ISC_R_SUCCESS &&
+	    !(dns__zone_inline_secure(zone) && result == ISC_R_FILENOTFOUND &&
+	      dns_zone_isloaded(zone->raw)))
+	{
+		zone_rpz_loadfailed(zone);
 	}
 
 	ISC_LIST_FOREACH(zone->newincludes, inc, link) {
@@ -10311,7 +10322,7 @@ zone_expire(dns_zone_t *zone) {
 		CHECK(dns_db_create(zone->mctx, ZONEDB_DEFAULT, &zone->origin,
 				    dns_dbtype_zone, zone->rdclass, 0, NULL,
 				    &db));
-		CHECK(dns_rpz_dbupdate_callback(db, rpz));
+		CHECK(dns_rpz_dbupdate(rpz, db));
 		dns_zone_log(zone, ISC_LOG_WARNING,
 			     "response-policy zone expired; "
 			     "policies unloaded");
@@ -14725,6 +14736,7 @@ inline_sync_finalize(dns_zone_t *zone, uint32_t newserial, uint32_t desired) {
 
 	dns_db_closeversion(iss->db, &iss->oldver, false);
 	dns_db_closeversion(iss->db, &iss->newver, true);
+	dns_zone_dbupdate_notify(zone, iss->db);
 
 	if (newserial != 0) {
 		dns_zone_log(zone, ISC_LOG_INFO, "serial %u (unsigned %u)",
@@ -15526,8 +15538,6 @@ static void
 zone_detachdb(dns_zone_t *zone) {
 	REQUIRE(zone->db != NULL);
 
-	dns_zone_rpz_disable_db(zone, zone->db);
-	dns_zone_catz_disable_db(zone, zone->db);
 	dns_db_detach(&zone->db);
 }
 
@@ -15864,15 +15874,6 @@ zone_loaddone(void *arg, isc_result_t result) {
 	zone = load->zone;
 
 	ENTER;
-
-	/*
-	 * If zone loading failed, remove the update db callbacks prior
-	 * to calling the list of callbacks in the zone load structure.
-	 */
-	if (result != ISC_R_SUCCESS && result != DNS_R_SEENINCLUDE) {
-		dns_zone_rpz_disable_db(zone, load->db);
-		dns_zone_catz_disable_db(zone, load->db);
-	}
 
 	tresult = dns_db_endload(load->db, &load->callbacks);
 	if (tresult != ISC_R_SUCCESS &&

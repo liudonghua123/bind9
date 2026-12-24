@@ -1,0 +1,15 @@
+// Copyright (C) Internet Systems Consortium, Inc. ("ISC")
+// SPDX-License-Identifier: MPL-2.0
+
+options {
+	{% include_indented "_common/options.conf.j2" %}
+	recursion no;
+	notify no;
+	allow-transfer { any; };
+	ixfr-from-differences yes;
+};
+{% include "_common/controls.conf.j2" %}
+
+{% for zone in ["rpz.example", "catalog.example", "member1", "member2", "member3", "oversized-rpz.example"] %}
+zone "@zone@" { type primary; file "@zone@.db"; };
+{% endfor %}
