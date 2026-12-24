@@ -2078,9 +2078,8 @@ Boolean Options
    If set to ``yes``, the server replies with only one of
    the RRsets for the query name, and its covering RRSIGs if any,
    when generating a positive response to a query of type ANY,
-   instead of replying with all known RRsets for the name. Similarly, a
-   query for type RRSIG is answered with the RRSIG records covering
-   only one type. This can reduce the impact of some kinds of attack
+   instead of replying with all known RRsets for the name.
+   This can reduce the impact of some kinds of attack
    traffic, without harming legitimate clients. (Note, however, that the
    RRset returned is the first one found in the database; it is not
    necessarily the smallest available RRset.) Additionally,
@@ -2164,15 +2163,15 @@ Boolean Options
     explicitly listed using :any:`notify-endpoints`. If set to ``no``, no
     notifies are sent.
 
-    The :any:`notify-endpoints` defines one or more hosts that are sent
-    generalized DNS notification to. See below for more detail.
+    The :any:`notify-endpoints` defines one or more hosts that
+    generalized DNS notification are sent to. See below for more detail.
 
     The :namedconf:ref:`notify-cfg` option may also be specified in the
     :any:`zone` statement, in which case it overrides the ``options notify-cfg``
     statement. The only supported types are ``SOA`` and ``CDS``.
 
 .. namedconf:statement:: notify-endpoints
-   :short: Defines one or more hosts that are sent generalized DNS notification to.
+   :short: Defines one or more hosts that generalized DNS notification are sent to.
 
    This option defines a global list of IP addresses of name servers that are
    also sent generalized DNS notifications. Optionally, a port may be
@@ -2182,6 +2181,9 @@ Boolean Options
    signed; this can be useful when sending notifies to multiple views. In
    place of explicit addresses, one or more named :any:`remote-servers` lists
    can be used.
+
+   Please refer to the description of :namedconf:ref:`notify-cfg` for information
+   about when this option becomes active.
 
 .. namedconf:statement:: notify-to-soa
    :tags: transfer
