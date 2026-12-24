@@ -223,7 +223,7 @@ class Ns5FooAHandler(AHandler):
 
 
 def main() -> None:
-    server = AsyncDnsServer(default_aa=True, default_rcode=dns.rcode.NOERROR)
+    server = AsyncDnsServer(...)
     server.install_response_handlers(
         FooChildDelegationHandler(),
         Ns5FooAHandler(),
@@ -373,7 +373,7 @@ which have nothing in common but the server:
 # dnssec_nsec3/ans1/ans.py:16-21 before a417bade7f
 def main() -> None:
     keys = common.load_keys()
-    server = AsyncDnsServer(default_aa=True)
+    server = AsyncDnsServer(...)
     server.install_response_handler(f025.F025Handler(keys))
     server.install_response_handler(f055.F055Handler(keys))
     server.run()
@@ -391,7 +391,7 @@ def main() -> None:
 
 # dnssec_nsec3/ans3/ans.py:89-96 at 6a4ba15807
 def main() -> None:
-    server = AsyncDnsServer(default_aa=True, default_rcode=dns.rcode.NOERROR)
+    server = AsyncDnsServer(...)
     server.install_response_handlers(
         ControlAHandler(),
         AttackAHandler(),
@@ -845,7 +845,7 @@ Four stages of one server, same commit.  Before:
 ```python
 # dnssec_cname_response/ans2/ans.py:206-221 before e56a73a4ea
 def main() -> None:
-    server = AsyncDnsServer(default_rcode=dns.rcode.NOERROR, default_aa=True)
+    server = AsyncDnsServer(...)
     server.install_response_handlers(
         InsecureApexCnameHandler(),
         ExampleMetatypeCnameHandler(),
@@ -867,7 +867,7 @@ After:
 ```python
 # dnssec_cname_response/ans2/ans.py:206-227 at e56a73a4ea
 def main() -> None:
-    server = AsyncDnsServer(default_rcode=dns.rcode.NOERROR, default_aa=True)
+    server = AsyncDnsServer(...)
     server.install_response_handlers(
         ExampleMetatypeCnameHandler(),
         InsecureApexCnameHandler(),
@@ -999,7 +999,7 @@ class PoisonedAHandler(SingleResponseHandler):
 
 
 def main() -> None:
-    server = AsyncDnsServer(default_aa=True, default_rcode=dns.rcode.NOERROR)
+    server = AsyncDnsServer(...)
     server.install_response_handlers(PoisonedAHandler())
     server.run()
 ```
@@ -1204,7 +1204,7 @@ class InitialAxfrHandler(TransferHandler, AxfrHandler):
 
 # xfer/ans11/ans.py:197-207 as of 1fe44dda10
 def main() -> None:
-    server = AsyncDnsServer(default_aa=True, default_rcode=dns.rcode.NOERROR)
+    server = AsyncDnsServer(...)
     progress = TransferState()
     server.install_response_handlers(
         InitialSoaHandler(progress),
@@ -2282,7 +2282,7 @@ class AttackChildNsecHandler(AttackNsecHandler):
 
 
 def main() -> None:
-    server = AsyncDnsServer(default_rcode=dns.rcode.NOERROR)
+    server = AsyncDnsServer(...)
     server.install_response_handlers(AttackChildNsecHandler())
     server.run()
 ```
