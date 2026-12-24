@@ -19,6 +19,7 @@ import logging
 
 import dns.edns
 import dns.exception
+import dns.flags
 import dns.message
 import dns.rcode
 import dns.rdatatype
@@ -31,8 +32,8 @@ from . import (
     _ConnectionTeardownRequested,
 )
 from .actions import BytesResponseSend, DnsResponseSend, ResponseDrop
-from .context import Peer, QueryContext
-from .matchers import Matcher, Qtype
+from .context import DnsProtocol, Peer, QueryContext
+from .matchers import Matcher, Protocol, Qtype
 
 
 def block_reading(peer: Peer, writer_not_the_reader: asyncio.StreamWriter) -> None:
@@ -182,6 +183,24 @@ class IgnoreAllQueries(ResponseHandler):
         self, qctx: QueryContext
     ) -> AsyncGenerator[ResponseDrop, None]:
         yield ResponseDrop()
+
+
+class TruncateUdpHandler(ResponseHandler):
+    """
+    Answer UDP queries with TC=1, so that the client retries them over TCP.
+
+    A subclass that takes only some of the queries keeps
+    `Protocol(DnsProtocol.UDP)` in its matcher; otherwise the retries are
+    answered with TC=1 as well.
+    """
+
+    matcher: Matcher = Protocol(DnsProtocol.UDP)
+
+    async def get_responses(
+        self, qctx: QueryContext
+    ) -> AsyncGenerator[DnsResponseSend, None]:
+        qctx.response.flags |= dns.flags.TC
+        yield DnsResponseSend(qctx.response)
 
 
 class _UnsetEdnsType:
