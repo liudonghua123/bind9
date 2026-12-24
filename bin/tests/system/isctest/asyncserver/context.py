@@ -91,16 +91,13 @@ class QueryContext:
     def qtype(self) -> dns.rdatatype.RdataType:
         return self.query.question[0].rdtype
 
-    def prepare_new_response(
-        self, /, with_zone_data: bool = True
-    ) -> dns.message.Message:
+    def prepare_new_response(self, /, with_zone_data: bool = True) -> None:
         if with_zone_data:
             assert self._initialized_response_with_zone_data
             self.response = copy.deepcopy(self._initialized_response_with_zone_data)
         else:
             assert self._initialized_response
             self.response = copy.deepcopy(self._initialized_response)
-        return self.response
 
     def save_initialized_response(self, /, with_zone_data: bool) -> None:
         if with_zone_data:

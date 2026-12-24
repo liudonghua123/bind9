@@ -51,12 +51,12 @@ def send_delegation(
     ns_rrset = rrset(zone_cut, dns.rdatatype.NS, ns_name, ttl=2)
     a_rrset = rrset(ns_name, dns.rdatatype.A, target_addr, ttl=2)
 
-    response = qctx.prepare_new_response(with_zone_data=False)
-    response.set_rcode(dns.rcode.NOERROR)
-    response.authority.append(ns_rrset)
-    response.additional.append(a_rrset)
+    qctx.prepare_new_response(with_zone_data=False)
+    qctx.response.set_rcode(dns.rcode.NOERROR)
+    qctx.response.authority.append(ns_rrset)
+    qctx.response.additional.append(a_rrset)
 
-    return DnsResponseSend(response, authoritative=False)
+    return DnsResponseSend(qctx.response, authoritative=False)
 
 
 class StaleDelegationHandler(ResponseHandler):
