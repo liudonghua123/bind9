@@ -1961,10 +1961,11 @@ module's fixture provisions the zones of the servers that module
 queries, and a server it leaves alone starts without zone files and
 stays idle.  For anything beyond the zone data, a handler signs a record
 with `qctx.sign()`, reads a stored signature with `qctx.get_rrsig()` and
-proves non-existence with `qctx.nsecx`.  A server does not read key
-files or call `dns.dnssec.sign()` by hand: its keys reach it through
-`qctx.keys`, and its signatures come from these calls.  A test module
-that queries a server calling `qctx.sign()` carries
+proves non-existence with `qctx.nsecx`.  A handler that needs a stored
+signature asserts that it got one.  A server does not read key files or
+call `dns.dnssec.sign()` by hand: its keys reach it through `qctx.keys`,
+and its signatures come from these calls.  A test module that queries a
+server calling `qctx.sign()` carries
 `isctest.mark.with_ecdsa_deterministic`.
 
 Where the response can come from the zone, take the zone's data and edit
