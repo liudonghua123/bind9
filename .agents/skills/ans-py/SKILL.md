@@ -2697,68 +2697,41 @@ Inline records replaced by builders, 98b812beaf.  Before, every
 record spelled the TTL and the class out:
 
 ```python
-# bailiwick/ans1/ans.py:27-55 before 98b812beaf
-class SiblingNsSpoofer(ResponseSpoofer, mode="sibling-ns"):
-
-    qname = "trigger."
-
-    async def get_responses(
-        self, qctx: QueryContext
-    ) -> AsyncGenerator[DnsResponseSend, None]:
-        response = qctx.prepare_new_response(with_zone_data=False)
-
-        txt_rrset = dns.rrset.from_text(
-            qctx.qname,
-            TTL,
-            qctx.qclass,
-            dns.rdatatype.TXT,
-            '"spoofed answer with extra NS"',
+# fwdfirst/ans2/ans.py:23-34 before 98b812beaf
+class PoisonReferralForwarder(SingleResponseHandler):
+    ...
+    authority = [
+        dns.rrset.from_text(
+            "hack.", 300, dns.rdataclass.IN, dns.rdatatype.NS, "ns.fwd.hack."
         )
-        response.answer.append(txt_rrset)
-
-        ns_rrset = dns.rrset.from_text(
-            "victim.", TTL, qctx.qclass, dns.rdatatype.NS, "ns.attacker."
+    ]
+    additional = [
+        dns.rrset.from_text(
+            "ns.fwd.hack.", 300, dns.rdataclass.IN, dns.rdatatype.A, ANS3.ip
         )
-        response.authority.append(ns_rrset)
-
-        a_rrset = dns.rrset.from_text(
-            "ns.attacker.", TTL, qctx.qclass, dns.rdatatype.A, ATTACKER_IP
-        )
-        response.additional.append(a_rrset)
-
-        yield DnsResponseSend(response, authoritative=True)
+    ]
 ```
 
 After, a builder for each record type the server builds, over the
 generic one:
 
 ```python
-# bailiwick/ans1/ans.py:49-62 at 98b812beaf
-class SiblingNsSpoofer(ResponseSpoofer, mode="sibling-ns"):
+# fwdfirst/ans2/ans.py:41-44 at 98b812beaf
+class PoisonReferralForwarder(SingleResponseHandler):
+    ...
+    authority = [ns("hack.", "ns.fwd.hack.")]
+    additional = [a("ns.fwd.hack.", ANS3.ip)]
 
-    qname = "trigger."
-
-    async def get_responses(
-        self, qctx: QueryContext
-    ) -> AsyncGenerator[DnsResponseSend, None]:
-        response = qctx.prepare_new_response(with_zone_data=False)
-
-        response.answer.append(txt(qctx.qname, "spoofed answer with extra NS"))
-        response.authority.append(ns("victim.", "ns.attacker."))
-        response.additional.append(a("ns.attacker.", ATTACKER_IP))
-
-        yield DnsResponseSend(response, authoritative=True)
-
-# bailiwick/ans1/ans.py:28-34 at 98b812beaf
+# fwdfirst/ans2/ans.py:24-30 at 98b812beaf
 def rrset(
     owner: str | dns.name.Name,
     rdtype: dns.rdatatype.RdataType,
     rdata: str,
-    ttl: int = 3600,
+    ttl: int = 300,
 ) -> dns.rrset.RRset:
     return dns.rrset.from_text(owner, ttl, dns.rdataclass.IN, rdtype, rdata)
 
-# bailiwick/ans1/ans.py:41-42 at 98b812beaf
+# fwdfirst/ans2/ans.py:37-38 at 98b812beaf
 def ns(owner: str | dns.name.Name, target: str) -> dns.rrset.RRset:
     return rrset(owner, dns.rdatatype.NS, target)
 ```
