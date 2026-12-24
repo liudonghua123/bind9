@@ -27,6 +27,7 @@ import dns.rrset
 
 from . import (
     ConnectionHandler,
+    Event,
     ResponseAction,
     ResponseHandler,
     _ConnectionTeardownRequested,
@@ -172,6 +173,48 @@ class ResponseHandlerWrapper(ResponseHandler, abc.ABC):
 
     def __str__(self) -> str:
         return f"{self.__class__.__name__}({self._inner})"
+
+
+class HoldUntil(ResponseHandlerWrapper):
+    """
+    Hold the responses of the wrapped handler until the event is set.
+    Queries that arrive after that are answered at once.
+
+    The wrapped handler runs after the hold.  Other queries may have been
+    matched by then, so what its matcher keeps from the last match, such as
+    `matched_label`, may belong to one of them.
+    """
+
+    def __init__(self, inner: ResponseHandler, event: Event) -> None:
+        super().__init__(inner)
+        self._event = event
+
+    async def on_query_received(self, qctx: QueryContext) -> None:
+        if not self._event.is_set():
+            logging.info(
+                "Holding response to query (ID=%d) until %s", qctx.query.id, self._event
+            )
+        await self._event.wait()
+
+    def __str__(self) -> str:
+        return f"{self.__class__.__name__}({self._inner}, {self._event})"
+
+
+class SetEventOnQuery(ResponseHandlerWrapper):
+    """
+    Set the event when a query for the wrapped handler arrives, before that
+    handler answers.  Around a HoldUntil, it lets another response go first.
+    """
+
+    def __init__(self, inner: ResponseHandler, event: Event) -> None:
+        super().__init__(inner)
+        self._event = event
+
+    async def on_query_received(self, qctx: QueryContext) -> None:
+        self._event.set()
+
+    def __str__(self) -> str:
+        return f"{self.__class__.__name__}({self._inner}, {self._event})"
 
 
 class IgnoreAllQueries(ResponseHandler):

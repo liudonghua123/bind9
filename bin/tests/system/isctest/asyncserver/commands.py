@@ -15,7 +15,7 @@ import logging
 
 import dns.rcode
 
-from . import ControlCommand, ControllableAsyncDnsServer, ResponseHandler
+from . import ControlCommand, ControllableAsyncDnsServer, Event, ResponseHandler
 from .context import QueryContext
 from .handlers import IgnoreAllQueries
 
@@ -84,3 +84,28 @@ class SwitchControlCommand(ControlCommand):
 
         server.replace_response_handlers(*self._handler_mapping[args[0]])
         return f"switched to handler set '{args[0]}'"
+
+
+class SetEventCommand(ControlCommand):
+    """
+    Set an event when a control query for "<name of the event>._control."
+    arrives.
+    """
+
+    def __init__(self, event: Event) -> None:
+        self._event = event
+
+    @property
+    def control_subdomain(self) -> str:
+        return f"{self._event}"
+
+    def handle(
+        self, args: list[str], server: ControllableAsyncDnsServer, qctx: QueryContext
+    ) -> str | None:
+        if args:
+            logging.error("Invalid %s query %s", self, qctx.qname)
+            qctx.response.set_rcode(dns.rcode.SERVFAIL)
+            return f"invalid query; '{self._event}' takes no arguments"
+
+        self._event.set()
+        return f"event '{self._event}' set"
