@@ -1186,12 +1186,7 @@ class InitialAxfrHandler(TransferHandler, AxfrHandler):
     Serve the initial zone (serial 1) and mark the transfer as done.
     """
 
-    initial_soa = soa(1)
-    zone_contents = [
-        ns(),
-        a(NS_NAME, "127.0.0.1"),
-    ]
-    final_soa = soa(1)
+    ...
 
     async def get_responses(
         self, qctx: QueryContext
@@ -1387,7 +1382,7 @@ class RenderedBeforeSendHandler(ResponseHandler):
     its size would; the changes must still reach the client.
     """
 
-    matcher = Qname(f"rendered.{ZONE}")
+    ...
 
     async def get_responses(
         self, qctx: QueryContext
@@ -1572,7 +1567,7 @@ The option of a fixed response, d8504bd2dd.  Before:
 ```python
 # resolver/ans2/ans.py:107-118 before d8504bd2dd
 class ZoneVersionHandler(ResponseHandler):
-    matcher = Qname("zoneversion.")
+    ...
 
     async def get_responses(
         self, qctx: QueryContext
@@ -1590,7 +1585,7 @@ After, the option is a part like the others:
 ```python
 # resolver/ans2/ans.py:107-115 at d8504bd2dd
 class ZoneVersionHandler(SingleResponseHandler):
-    matcher = Qname("zoneversion.")
+    ...
     authority = [soa(".")]
     authoritative = False
     edns_options = [
@@ -1608,8 +1603,7 @@ with `edns_version = None` or with `use_edns(None)` in a handler:
 ```python
 # forward/ans6/ans.py:70-73,82-88 at 2a215845b4
 class Ns1AHandler(SingleResponseHandler):
-    matcher = Qname(NS1) & Qtype(dns.rdatatype.A)
-    answer = [a(NS1)]
+    ...
     edns_version = None
 ...
 class NegativeSoaHandler(ResponseHandler):
@@ -1735,7 +1729,7 @@ class ExtraAnswersHandler(ResponseHandler):
     Answer from zone data, inserting extra RRsets into responses to A queries.
     """
 
-    matcher = Domain("attackSecureDomain.net3.") & Qtype(dns.rdatatype.A)
+    ...
 
     async def get_responses(
         self, qctx: QueryContext
@@ -2108,7 +2102,7 @@ def append_forged_a_rrset_to_additional(qctx: QueryContext, owner_name: str) -> 
 
 # dnssec_wildcard/ans1/ans.py:67-74 as of 8594ab5b79
 class WildcardAdditionalHandler(ResponseHandler):
-    matcher = Qname("svc.f043.test.") & Qtype(dns.rdatatype.MX)
+    ...
 
     async def get_responses(
         self, qctx: QueryContext
@@ -2151,7 +2145,7 @@ as of 8594ab5b79:
 ```python
 # dnssec_parent_rrsig/ans1/ans.py:33-47 as of 8594ab5b79
 class AncestorAdditionalHandler(ResponseHandler):
-    matcher = Qname("q.f044.test.") & Qtype(dns.rdatatype.MX)
+    ...
 
     async def get_responses(
         self, qctx: QueryContext
@@ -2274,8 +2268,7 @@ class AttackChildNsecHandler(AttackNsecHandler):
     name reaches past target.f023.test in the signed parent.
     """
 
-    matcher = Qname("0.evil.f023.test.") & Qtype(dns.rdatatype.NSEC)
-    nsec = "zzz.f023.test. A RRSIG NSEC"
+    ...
 
 
 def main() -> None:
@@ -2418,9 +2411,7 @@ An AA bit set where the server already has it so, 2b97cc9397.  Before:
 ```python
 # fwdfirst/ans2/ans.py:22-27 before 2b97cc9397
 class PoisonReferralForwarder(SingleResponseHandler):
-    matcher = Domain("fwd.hack.")
-    authority = [ns(matcher.domain.parent(), f"ns.{matcher.domain}")]
-    additional = [a(f"ns.{matcher.domain}", ANS3.ip)]
+    ...
     rcode = dns.rcode.NOERROR
     authoritative = False
 
@@ -2436,9 +2427,7 @@ After:
 ```python
 # fwdfirst/ans2/ans.py:22-26 at 2b97cc9397
 class PoisonReferralForwarder(SingleResponseHandler):
-    matcher = Domain("fwd.hack.")
-    authority = [ns(matcher.domain.parent(), f"ns.{matcher.domain}")]
-    additional = [a(f"ns.{matcher.domain}", ANS3.ip)]
+    ...
     rcode = dns.rcode.NOERROR
 
 # statistics/ans4/ans.py:45-48 at 2b97cc9397
