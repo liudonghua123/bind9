@@ -2771,11 +2771,10 @@ A handler whose answer carries the name or the type it matches takes
 it from its matcher instead of spelling it a second time, so that the
 two cannot drift apart.  A single-value matcher gives it back as
 `qname`, `qtype` or `domain` for the class body; what a query matched
-is `matched_domain` and `matched_label`, for `get_responses()`.  A
+is in the matcher's `matched_...` property, for `get_responses()`.  A
 name derived from the matched one, the name server under it or the
-zone above it, is derived from it too, with an f-string or
-`parent()`.  The root is spelled `"."`: the literal is the clearer of
-the two.
+zone above it, is derived from it too, with an f-string or `parent()`.
+The root is spelled `"."`: the literal is the clearer of the two.
 
 #### Examples
 
