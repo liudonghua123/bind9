@@ -1,0 +1,2 @@
+# CPU time is measured on this server: debug logging would dominate it
+-m record -c named.conf -d 1 -D dnssec_oversized_rrset-ns2 -g -T maxcachesize=2097152
