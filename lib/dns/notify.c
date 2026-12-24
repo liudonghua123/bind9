@@ -315,8 +315,8 @@ notify_createmessage(dns_notify_t *notify, dns_message_t **messagep) {
 	if (notify->type == dns_rdatatype_soa) {
 		/*
 		 * Report-Channel is only for Generalized DNS Notifications
-		 * for now, but there is no technical restriction that we
-		 * could set the option on NOTIFY(SOA) too.
+		 * for now, but there is no technical restriction that prevents
+		 * us from setting the option on NOTIFY(SOA) too.
 		 */
 		goto soa_cleanup;
 	}
@@ -340,7 +340,7 @@ notify_createmessage(dns_notify_t *notify, dns_message_t **messagep) {
 			result = dns_message_setopt(message);
 		}
 		if (result != ISC_R_SUCCESS) {
-			notify_log(notify, ISC_LOG_DEBUG(1),
+			notify_log(notify, ISC_LOG_NOTICE,
 				   "notify: error adding report-channel (%s)",
 				   isc_result_totext(result));
 		}
