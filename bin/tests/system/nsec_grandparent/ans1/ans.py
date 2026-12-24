@@ -117,9 +117,10 @@ class SpoofedNsecHandler(ResponseHandler, abc.ABC):
         assert qctx.zone.origin
         soa_rrset = qctx.zone.get_rrset(qctx.zone.origin, dns.rdatatype.SOA)
         assert soa_rrset
-        if soa_rrsig := qctx.get_rrsig(soa_rrset):
-            qctx.response.authority.append(soa_rrset)
-            qctx.response.authority.append(soa_rrsig)
+        soa_rrsig = qctx.get_rrsig(soa_rrset)
+        assert soa_rrsig
+        qctx.response.authority.append(soa_rrset)
+        qctx.response.authority.append(soa_rrsig)
 
         qctx.response.authority.append(self.spoofed_rrset)
         genuine_rrsig = qctx.sign(self.spoofed_rrset)
