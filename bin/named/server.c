@@ -12881,7 +12881,6 @@ inuse(const char *file, bool first, isc_buffer_t *text) {
 			(void)putstr(text, "\n");
 		}
 		(void)putstr(text, file);
-		(void)putnull(text);
 		return false;
 	}
 	return first;
