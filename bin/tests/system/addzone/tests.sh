@@ -314,13 +314,11 @@ echo_i "attempting to delete secondary zone with inline signing ($n)"
 ret=0
 retry_quiet 10 test -f ns2/inlinesec.bk.signed -a -f ns2/inlinesec.bk || ret=1
 $RNDCCMD 10.53.0.2 delzone inlinesec.example >rndc.out2.test$n 2>&1 || ret=1
-test -f inlinesec.bk \
-  || grep '^inlinesec.bk$' rndc.out2.test$n >/dev/null || {
+grep '^inlinesec.bk$' rndc.out2.test$n >/dev/null || {
   echo_i "failed to report inlinesec.bk"
   ret=1
 }
-test ! -f inlinesec.bk.signed \
-  || grep '^inlinesec.bk.signed$' rndc.out2.test$n >/dev/null || {
+grep '^inlinesec.bk.signed$' rndc.out2.test$n >/dev/null || {
   echo_i "failed to report inlinesec.bk.signed"
   ret=1
 }
