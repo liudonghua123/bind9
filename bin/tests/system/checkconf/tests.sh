@@ -376,7 +376,7 @@ status=$((status + ret))
 n=$((n + 1))
 echo_i "checking that named-checkconf -z catches invalid max-ttl ($n)"
 ret=0
-$CHECKCONF -z max-ttl-bad.conf >checkconf.out$n 2>&1 && ret=1
+$CHECKCONF -z maxttl-bad.conf >checkconf.out$n 2>&1 && ret=1
 if [ $ret -ne 0 ]; then
   echo_i "failed"
   ret=1
