@@ -904,7 +904,7 @@ dns_zone_setnotifyendpoints(dns_zone_t *zone, dns_rdatatype_t type,
 			  keynames, tlsnames, refresh, report, count);
 		break;
 	default:
-		INSIST(0);
+		UNREACHABLE();
 	}
 	UNLOCK_ZONE(zone);
 }
