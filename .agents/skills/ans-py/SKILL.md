@@ -2570,6 +2570,67 @@ class SoaHandler(SerialCounted):
     ...
 ```
 
+### A server is explained in its handlers' docstrings
+
+What a server does and why the test needs it goes in the docstrings of
+the handlers that do it.  What several handlers share goes in the
+docstring of their base class.  Use a module docstring only to explain
+how the handlers work together.
+
+#### Examples
+
+A module docstring folded into the handlers, 324abbe0f3.  Before:
+
+```python
+# tcp_late_answer/ans1/ans.py:12-20 before 324abbe0f3
+"""
+A forwarder that answers over TCP only and is slow for two names.
+
+Every UDP query is answered with TC=1, so the resolver retries it over
+TCP and pipelines the retries of all its fetches on the one TCP
+connection it keeps to this server.  Queries on a TCP connection are
+read and answered one at a time, so a delayed answer also holds back
+the answers to the queries queued behind it on the same connection.
+"""
+
+# tcp_late_answer/ans1/ans.py:36-47 before 324abbe0f3
+class TruncateUdpHandler(ResponseHandler):
+    """
+    Answer every UDP query with TC=1 so the resolver retries over TCP.
+    """
+    ...
+
+# tcp_late_answer/ans1/ans.py:50-60 before 324abbe0f3
+class DelayedAnswerHandler(ResponseHandler):
+    """
+    Answer from zone data after the delay set by the subclass.
+    """
+    ...
+```
+
+After:
+
+```python
+# tcp_late_answer/ans1/ans.py:26-39 at 324abbe0f3
+class TruncateUdpHandler(ResponseHandler):
+    """
+    Answer every UDP query with TC=1, so that the resolver retries it over
+    TCP and pipelines the retries of all its fetches on the one TCP
+    connection it keeps to this server.
+    """
+    ...
+
+# tcp_late_answer/ans1/ans.py:42-55 at 324abbe0f3
+class DelayedAnswerHandler(ResponseHandler):
+    """
+    Answer from zone data after the delay set by the subclass.  Queries on
+    a TCP connection are read and answered one at a time, so a delayed
+    answer also holds back the answers to the queries queued behind it on
+    the same connection.
+    """
+    ...
+```
+
 ### Records come from builders
 
 A server builds its records through helper builders, never through
