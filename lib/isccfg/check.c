@@ -3410,9 +3410,12 @@ check_notifycfg(const cfg_obj_t *config, const cfg_obj_t *zoptions,
 		tr.base = UNCONST(name);
 		tr.length = strlen(name);
 		tresult = dns_rdatatype_fromtext(&rdtype, &tr);
-		if (tresult != ISC_R_SUCCESS && result == ISC_R_SUCCESS) {
-			cfg_obj_log(map, ISC_LOG_ERROR,
-				    "%s is not a valid notify type", name);
+		if (tresult != ISC_R_SUCCESS) {
+			if (result == ISC_R_SUCCESS) {
+				cfg_obj_log(map, ISC_LOG_ERROR,
+					    "%s is not a valid notify type",
+					    name);
+			}
 			return tresult;
 		}
 
@@ -3473,9 +3476,8 @@ check_notifycfg(const cfg_obj_t *config, const cfg_obj_t *zoptions,
 			uint32_t count;
 			tresult = validate_remotes(obj2, voptions, config,
 						   &count, mctx);
-			if (tresult != ISC_R_SUCCESS && result == ISC_R_SUCCESS)
-			{
-				result = tresult;
+			if (tresult != ISC_R_SUCCESS {
+				return tresult;
 			}
 		}
 	}
