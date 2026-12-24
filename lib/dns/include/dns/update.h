@@ -55,6 +55,21 @@ dns_update_soaserial(uint32_t serial, dns_updatemethod_t method,
  */
 
 isc_result_t
+dns_update_zonemd(dns_db_t *db, dns_dbversion_t *version, dns_diff_t *diff);
+/*%<
+ * Update the apex ZONEMD RRset's records to reflect changes in
+ * zone content.
+ *
+ * Any existing ZONEMD records with scheme SIMPLE are deleted;
+ * those with a supported hash algorithm are replaced with newly
+ * generated ZONEMD records reflecting the current zone contents.
+ *
+ * Returns:
+ *\li	ISC_R_SUCCESS
+ *\li	ISC_R_NOTFOUND	No ZONEMD records found or remaining
+ */
+
+isc_result_t
 dns_update_signatures(dns_update_log_t *log, dns_zone_t *zone, dns_db_t *db,
 		      dns_dbversion_t *oldver, dns_dbversion_t *newver,
 		      dns_diff_t *diff, uint32_t sigvalidityinterval);

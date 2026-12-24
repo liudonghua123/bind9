@@ -45,6 +45,7 @@
 #include <dns/update.h>
 #include <dns/view.h>
 #include <dns/zone.h>
+#include <dns/zonemd.h>
 #include <dns/zoneproperties.h>
 #include <dns/zt.h>
 
@@ -2920,6 +2921,16 @@ update_action(void *arg) {
 				}
 			}
 
+			if (rdata.type == dns_rdatatype_zonemd &&
+			    dns_name_equal(name, zonename) &&
+			    !dns_zonemd_supported(&rdata))
+			{
+				update_log(client, zone, LOGLEVEL_PROTOCOL,
+					   "attempt to add unsupported ZONEMD "
+					   "record");
+				continue;
+			}
+
 			if ((options & DNS_ZONEOPT_CHECKWILDCARD) != 0 &&
 			    dns_name_internalwildcard(name))
 			{
@@ -3222,11 +3233,15 @@ update_action(void *arg) {
 			 */
 			CHECK(dns_nsec3param_deletechains(db, ver, zone, true,
 							  &diff));
+			CHECK(dns_update_zonemd(db, ver, &diff));
 		} else if (has_dnskey && isdnssec(db, ver, privatetype)) {
 			dns_update_log_t log;
 			uint32_t interval =
 				dns_zone_getsigvalidityinterval(zone);
 
+			/*
+			 * dns_update_signatures() calls dns_update_zonemd().
+			 */
 			log.func = update_log_cb;
 			log.arg = client;
 			result = dns_update_signatures(&log, zone, db, oldver,
@@ -3234,10 +3249,13 @@ update_action(void *arg) {
 
 			if (result != ISC_R_SUCCESS) {
 				update_log(client, zone, ISC_LOG_ERROR,
-					   "RRSIG/NSEC/NSEC3 update failed: %s",
+					   "RRSIG/NSEC/NSEC3/ZONEMD update "
+					   "failed: %s",
 					   isc_result_totext(result));
 				goto cleanup;
 			}
+		} else {
+			CHECK(dns_update_zonemd(db, ver, &diff));
 		}
 
 		maxrecords = dns_zone_getmaxrecords(zone);

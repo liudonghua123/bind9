@@ -93,6 +93,10 @@ for bad in bad-*.conf; do
       pat="missing name field type '.*' found"
       grep "$pat" <checkconf.out$n >/dev/null || ret=1
       ;;
+    bad-requirezonemd-dup.conf)
+      pat="'check-zonemd primary' duplicated"
+      grep "$pat" <checkconf.out$n >/dev/null || ret=1
+      ;;
   esac
   if [ $ret -ne 0 ]; then echo_i "failed"; fi
   status=$((status + ret))

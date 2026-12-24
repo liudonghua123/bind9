@@ -23,8 +23,10 @@
 #include <isc/mem.h>
 #include <isc/util.h>
 
+#include <dns/db.h>
 #include <dns/kasp.h>
 #include <dns/keyvalues.h>
+#include <dns/rdataset.h>
 
 #include <dst/dst.h>
 
@@ -691,4 +693,154 @@ dns_kasp_adddigest(dns_kasp_t *kasp, dns_dsdigest_t alg) {
 	digest->digest = alg;
 	ISC_LINK_INIT(digest, link);
 	ISC_LIST_APPEND(kasp->digests, digest, link);
+}
+
+void
+dns_kasp_setzonemd(dns_kasp_t *kasp, uint8_t scheme, uint8_t digest,
+		   bool force) {
+	REQUIRE(kasp != NULL);
+	REQUIRE(!kasp->frozen);
+	REQUIRE((scheme == 0 && digest == 0) ||
+		(scheme != 0 && digest != 0 && scheme < DNS_ZONEMD_SCHEME_MAX &&
+		 digest < DNS_ZONEMD_DIGEST_MAX));
+
+	/*
+	 * Delete zonemds.
+	 */
+	if (force || scheme == 0) {
+		memset(kasp->zonemd_scheme, 0, sizeof(kasp->zonemd_scheme));
+		memset(kasp->zonemd_digest, 0, sizeof(kasp->zonemd_digest));
+		if (scheme == 0) {
+			kasp->zonemd_scheme[0] = DNS_ZONEMD_SCHEME_MAX;
+			kasp->zonemd_digest[0] = DNS_ZONEMD_DIGEST_MAX;
+			return;
+		}
+	}
+
+	/*
+	 * Set to this set.
+	 */
+	for (size_t i = 0; i < ARRAY_SIZE(kasp->zonemd_scheme) - 1; i++) {
+		if (kasp->zonemd_scheme[i] == scheme &&
+		    kasp->zonemd_digest[i] == digest)
+		{
+			return;
+		}
+		if (kasp->zonemd_scheme[i] == 0) {
+			kasp->zonemd_scheme[i] = scheme;
+			kasp->zonemd_digest[i] = digest;
+			return;
+		}
+	}
+}
+
+uint8_t *
+dns_kasp_zonemd_scheme(dns_kasp_t *kasp) {
+	REQUIRE(kasp != NULL);
+	REQUIRE(kasp->frozen);
+
+	return kasp->zonemd_scheme;
+}
+
+uint8_t *
+dns_kasp_zonemd_digest(dns_kasp_t *kasp) {
+	REQUIRE(kasp != NULL);
+	REQUIRE(kasp->frozen);
+
+	return kasp->zonemd_digest;
+}
+
+bool
+dns_kasp_zonemd_changed(dns_kasp_t *kasp, dns_db_t *db, dns_dbversion_t *ver) {
+	isc_result_t result;
+	dns_dbnode_t *node = NULL;
+	dns_rdataset_t set = DNS_RDATASET_INIT;
+	int policy_count = 0, zonemd_count = 0;
+	bool changed = false;
+
+	REQUIRE(kasp != NULL);
+	REQUIRE(kasp->frozen);
+
+	uint8_t *scheme = dns_kasp_zonemd_scheme(kasp);
+	uint8_t *digest_type = dns_kasp_zonemd_digest(kasp);
+
+	bool delete = scheme[0] == DNS_ZONEMD_SCHEME_MAX;
+
+	/* count how many ZONEMD's the policy specifies */
+	for (size_t i = 0; !delete && scheme[i] != 0; i++) {
+		policy_count++;
+	}
+
+	CHECK(dns_db_getoriginnode(db, &node));
+	result = dns_db_findrdataset(db, node, ver, dns_rdatatype_zonemd,
+				     dns_rdatatype_none, 0, &set, NULL);
+	if (result != ISC_R_SUCCESS || !dns_rdataset_isassociated(&set)) {
+		if (policy_count != 0) {
+			/* ZONEMD not present, but policy says it should be */
+			changed = true;
+		}
+		goto cleanup;
+	} else if (!delete && policy_count == 0) {
+		/*
+		 * there may be ZONEMD records, but zonemd isn't set, so
+		 * just leave them alone.
+		 */
+		goto cleanup;
+	}
+
+	DNS_RDATASET_FOREACH(&set) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		dns_rdata_zonemd_t zonemd;
+		bool found = false;
+
+		dns_rdataset_current(&set, &rdata);
+		dns_rdata_tostruct(&rdata, &zonemd);
+
+		/*
+		 * policy says to delete any ZONEMDs we find, and
+		 * we've found one.
+		 */
+		if (delete) {
+			changed = true;
+			goto cleanup;
+		}
+
+		if (!dns_zonemd_supported(&rdata)) {
+			continue;
+		}
+
+		/* count the supported ZONEMDs in the zone */
+		zonemd_count++;
+
+		for (size_t i = 0; scheme[i] != 0; i++) {
+			if (zonemd.scheme == scheme[i] &&
+			    zonemd.digest_type == digest_type[i])
+			{
+				found = true;
+				break;
+			}
+		}
+
+		/* there's a ZONEMD in the zone that's not in the policy */
+		if (!found) {
+			changed = true;
+			goto cleanup;
+		}
+	}
+
+	if (zonemd_count != policy_count) {
+		/*
+		 * the count is different, so ZONEMD policy must
+		 * have changed
+		 */
+		changed = true;
+	}
+
+cleanup:
+	dns_rdataset_cleanup(&set);
+	if (node != NULL) {
+		dns_db_detachnode(&node);
+	}
+
+	return changed;
 }

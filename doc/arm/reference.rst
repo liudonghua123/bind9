@@ -1149,6 +1149,52 @@ default is used.
    administrator's responsibility to ensure that configuration differences in
    different views do not cause disruption with a shared cache.
 
+.. namedconf:statement:: check-zonemd
+   :tags: zone
+   :short: Specifies whether to check zone contents against the ZONEMD record.
+
+   This indicates whether a zone's contents are to be checked against the
+   cryptographic hash in a ZONEMD record, if such a record is present, when
+   it is loaded or transferred. This helps to ensure integrity of the zone
+   data.
+
+   If the zone is being transferred and is DNSSEC-signed, then the ZONEMD's
+   signature is validated.  This requires building a chain of trust to the
+   root zone (or to a closer trust anchor, if available), by resolving and
+   validating the DS record from the parent zone. If the DS record cannot
+   be retrieved and validated then ZONEMD validation fails.  Note: This
+   implies that servers with ``check-zonemd`` set to a value other than
+   ``ignore``, and serving one or more ``secondary`` zones containing
+   ZONEMD records, may perform recursive resolution even if configured with
+   ``recursion no``.
+
+   At the ``options`` or ``view`` level, this statement takes two
+   parameters: a zone type (``primary``, ``secondary``, or ``mirror``)
+   and a mode (``fail``, ``fail-dnssec``, ``warn``, ``warn-dnssec``, or
+   ``ignore``) to use for zones of the specified type.  At the ``zone``
+   level, it only takes one parameter, the mode.
+
+   If set to ``fail`` (or ``warn``), then if a zone has a ZONEMD record, its
+   hash is checked against the rest of the zone contents, and the zone is
+   rejected (or a warning is logged) if the hash does not match.  If the
+   zone is signed, then the ZONEMD's signature is validated, and the zone
+   is rejected (or a warning is logged) if validation fails.
+
+   If set to ``fail-dnssec`` (or ``warn-dnssec``), the same checks are
+   performed, with the addition that if the zone has a ZONEMD record, then
+   the zone **must** be signed, and the ZONEMD must validate as secure.
+
+   For primary zones, the default is ``warn-dnssec``.  For mirror and
+   secondary zones, the default is ``fail-dnssec``.  (As mirror zones are
+   always DNSSEC-validated before use, any setting other than ``ignore``
+   is implicitly treated as ``fail-dnssec``.)
+
+   Note: When used in an ``inline-signing`` zone, ``check-zonemd`` applies
+   to the input side of the zone, prior to signing.  Enabling ``zonemd`` in
+   the zone's :namedconf:ref:`dnssec-policy` will ensure that the ZONEMD is
+   correct in the signed version of the zone. Since the input data is
+   expected not to be signed, ``fail-dnssec`` is relaxed to ``fail``.
+
 .. namedconf:statement:: directory
    :tags: server
    :short: Sets the server's working directory.
@@ -1159,7 +1205,7 @@ default is used.
    ``named.run``) is this directory. If a directory is not specified,
    the working directory defaults to ``"."``, the directory from
    which the server was started. The directory specified should be an
-   absolute path, and *must* be writable by the effective user ID of the
+   absolute path, and **must** be writable by the effective user ID of the
    :iscman:`named` process.
 
    The option takes effect only at the time that the configuration
@@ -1440,6 +1486,26 @@ default is used.
 
    The current default is ``relaxed``, but it may be changed to
    ``strict`` in a future release.
+
+.. namedconf:statement:: require-zonemd
+   :tags: zone
+   :short: Controls whether a ZONEMD record is required to be present in the zone.
+
+   This indicates whether a ZONEMD record **must** be present
+   in a zone when it is loaded or transferred.
+
+   At the ``options`` or ``view`` level, this statement takes two
+   parameters: a zone type (``primary``, ``secondary``, or ``mirror``)
+   and a boolean (``yes`` or ``no``), which indicates whether a ZONEMD
+   is required in zones of the specified type.
+
+   At the ``zone`` level, the statement takes only one parameter, the
+   boolean value. The default is ``no`` for all zone types.
+
+   (Note: when used in an ``inline-signing`` zone, ``require-zonemd``
+   checks for a ZONEMD in the input side of the zone, prior to signing.
+   Enabling ``zonemd`` in the zone's :namedconf:ref:`dnssec-policy`
+   will ensure that a ZONEMD is present in the signed version of the zone.)
 
 .. namedconf:statement:: tkey-gssapi-keytab
    :tags: security
@@ -6643,6 +6709,30 @@ max-zone-ttl
     zone is updated to the time when the new version is served by all of
     the parent zone's name servers. The default is ``PT1H`` (1 hour).
 
+.. namedconf:statement:: zonemd
+   :tags: dnssec
+   :short: Specifies whether a ZONEMD record should be published in an inline-signing zone.
+
+    This option controls whether to publish ZONEMD records in the
+    signed version of a zone.
+
+    If the option is not set, preexisting ZONEMD records at the zone apex
+    are left in place and updated as needed, so long as the scheme and
+    digest algorithm are supported. Records with a supported scheme and
+    unsupported digest algorithm are removed. Records with an unsupported
+    scheme are ignored.
+
+    If set to ``no``, any existing ZONEMD records are removed, and no
+    new ones are added.
+
+    If set to ``simple sha384`` or ``simple sha512``, a ZONEMD is
+    published at the zone apex, using the SIMPLE scheme and either the
+    SHA384 or SHA512 digest type. The option can be used twice if both
+    digest types are desired. If only one digest type is specified, then
+    any existing ZONEMD record using the other digest type is removed.
+
+    ``zonemd yes`` is a synonym for ``zonemd simple sha384``.
+
 Automated KSK Rollovers
 ^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -6914,17 +7004,18 @@ Zone Types
    :short: Contains a DNSSEC-validated duplicate of the main data for a zone.
 
    A mirror zone is similar to a zone of :any:`type secondary`, except its
-   data is subject to DNSSEC validation before being used in answers.
-   Validation is applied to the entire zone during the zone transfer
-   process, and again when the zone file is loaded from disk upon
-   restarting :iscman:`named`. If validation of a new version of a mirror zone
-   fails, a retransfer is scheduled; in the meantime, the most recent
-   correctly validated version of that zone is used until it either
-   expires or a newer version validates correctly. If no usable zone
-   data is available for a mirror zone, due to either transfer failure
-   or expiration, traditional DNS recursion is used to look up the
-   answers instead. Mirror zones cannot be used in a view that does not
-   have recursion enabled.
+   data is subject to cryptographic validation before being used in
+   answers. The zone contents must be verified by a signed and
+   validated ZONEMD record, or else DNSSEC validation must be applied
+   to the entire zone, both during the zone transfer process and again when
+   the zone file is loaded from disk upon restarting :iscman:`named`.
+   If validation of a new version of a mirror zone fails, a retransfer is
+   scheduled; in the meantime, the most recent correctly validated version
+   of that zone is used until it either expires or a newer version
+   validates correctly. If no usable zone data is available for a mirror
+   zone, due to either transfer failure or expiration, traditional DNS
+   recursion is used to look up the answers instead. Mirror zones cannot be
+   used in a view that does not have recursion enabled.
 
    Answers coming from a mirror zone look almost exactly like answers
    from a zone of :any:`type secondary`, with the notable exceptions that
@@ -7209,6 +7300,12 @@ Zone Options
 
 :any:`check-sibling`
    See the description of :any:`check-sibling` in :ref:`boolean_options`.
+
+:any:`check-zonemd`
+   See the description of :any:`check-zonemd` in :namedconf:ref:`options`.
+
+:any:`require-zonemd`
+   See the description of :any:`require-zonemd` in :namedconf:ref:`options`.
 
 :any:`zero-no-soa-ttl`
    See the description of :any:`zero-no-soa-ttl` in :ref:`boolean_options`.

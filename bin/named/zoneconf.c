@@ -727,21 +727,47 @@ strtoargv(isc_mem_t *mctx, char *s, unsigned int *argcp, char ***argvp) {
 }
 
 static const char *const primary_synonyms[] = { "primary", "master", NULL };
-
 static const char *const secondary_synonyms[] = { "secondary", "slave", NULL };
+static const char *const primary[] = { "primary", NULL };
+static const char *const secondary[] = { "secondary", NULL };
+static const char *const mirror[] = { "mirror", NULL };
 
 static void
-checknames(dns_zonetype_t ztype, const cfg_obj_t **maps,
-	   const cfg_obj_t **objp) {
+get_checknames(dns_zonetype_t ztype, const cfg_obj_t **maps,
+	       const cfg_obj_t **objp) {
 	isc_result_t result;
 
 	switch (ztype) {
 	case dns_zone_secondary:
 	case dns_zone_mirror:
-		result = named_checknames_get(maps, secondary_synonyms, objp);
+		result = named_checkoption_get(maps, CFG_CLAUSE_CHECK_NAMES,
+					       secondary_synonyms, objp);
 		break;
 	case dns_zone_primary:
-		result = named_checknames_get(maps, primary_synonyms, objp);
+		result = named_checkoption_get(maps, CFG_CLAUSE_CHECK_NAMES,
+					       primary_synonyms, objp);
+		break;
+	default:
+		UNREACHABLE();
+	}
+
+	INSIST(result == ISC_R_SUCCESS && objp != NULL && *objp != NULL);
+}
+
+static void
+get_zonemd(dns_zonetype_t ztype, const cfg_obj_t **maps, enum cfg_clause name,
+	   const cfg_obj_t **objp) {
+	isc_result_t result;
+
+	switch (ztype) {
+	case dns_zone_primary:
+		result = named_checkoption_get(maps, name, primary, objp);
+		break;
+	case dns_zone_secondary:
+		result = named_checkoption_get(maps, name, secondary, objp);
+		break;
+	case dns_zone_mirror:
+		result = named_checkoption_get(maps, name, mirror, objp);
 		break;
 	default:
 		UNREACHABLE();
@@ -995,8 +1021,8 @@ named_zone_configure(const cfg_obj_t *config, const cfg_obj_t *vconfig,
 	int32_t journal_size;
 	bool multi;
 	dns_kasp_t *kasp = NULL;
-	bool check = false, fail = false;
-	bool warn = false, ignore = false;
+	bool check = false, fail = false, dnssec = false;
+	bool warn = false, ignore = false, required = false;
 	bool ixfrdiff;
 	bool use_kasp = false;
 	dns_masterformat_t masterformat;
@@ -1470,7 +1496,7 @@ named_zone_configure(const cfg_obj_t *config, const cfg_obj_t *vconfig,
 		dns_zone_setrequestixfrmaxdiffs(zone, cfg_obj_asuint32(obj));
 
 		obj = NULL;
-		checknames(ztype, maps, &obj);
+		get_checknames(ztype, maps, &obj);
 		INSIST(obj != NULL);
 		if (strcasecmp(cfg_obj_asstring(obj), "warn") == 0) {
 			fail = false;
@@ -1579,10 +1605,63 @@ named_zone_configure(const cfg_obj_t *config, const cfg_obj_t *vconfig,
 			}
 		}
 
+		obj = NULL;
+		get_zonemd(ztype, maps, CFG_CLAUSE_CHECK_ZONEMD, &obj);
+		if (obj != NULL) {
+			const char *mode = cfg_obj_asstring(obj);
+			fail = check = dnssec = false;
+			if (strcasecmp(mode, "fail") == 0) {
+				fail = check = true;
+			} else if (strcasecmp(mode, "fail-dnssec") == 0) {
+				fail = check = dnssec = true;
+			} else if (strcasecmp(mode, "warn") == 0) {
+				check = true;
+			} else if (strcasecmp(mode, "warn-dnssec") == 0) {
+				check = dnssec = true;
+			} else if (strcasecmp(mode, "ignore") != 0) {
+				UNREACHABLE();
+			}
+			if (check && ztype == dns_zone_mirror) {
+				dnssec = true;
+			}
+		}
+
+		obj = NULL;
+		get_zonemd(ztype, maps, CFG_CLAUSE_REQUIRE_ZONEMD, &obj);
+		INSIST(obj != NULL);
+		required = cfg_obj_asboolean(obj);
+
+		if (required && !check) {
+			cfg_obj_log(obj, ISC_LOG_WARNING,
+				    "require-zonemd will be ignored for zone "
+				    "'%s' because check-zonemd is not enabled",
+				    zname);
+		}
+		if (raw != NULL) {
+			/*
+			 * when inline-signing is in use, we expect
+			 * the incoming zone *not* to be signed. we don't
+			 * want to reject it just because it has a ZONEMD.
+			 */
+			dnssec = false;
+
+			if (required) {
+				cfg_obj_log(obj, ISC_LOG_ERROR,
+					    "using require-zonemd for the "
+					    "input of an inline-signing zone "
+					    "may cause load failure");
+			}
+		}
+
+		dns_zone_setoption(mayberaw, DNS_ZONEOPT_ZONEMD_CHECK, check);
+		dns_zone_setoption(mayberaw, DNS_ZONEOPT_ZONEMD_FATAL, fail);
+		dns_zone_setoption(mayberaw, DNS_ZONEOPT_ZONEMD_DNSSEC, dnssec);
+		dns_zone_setoption(mayberaw, DNS_ZONEOPT_ZONEMD_REQUIRED,
+				   required);
+
 		process_notify_options(dns_rdatatype_soa, maps, zone, raw,
 				       false);
 		CHECK(process_notify_cfg(maps, zone, raw));
-
 	} else if (ztype == dns_zone_redirect) {
 		dns_zone_setnotifytype(zone, dns_rdatatype_soa,
 				       dns_notifytype_no);

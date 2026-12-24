@@ -691,6 +691,8 @@ dns_diff_load(const dns_diff_t *diff, dns_rdatacallbacks_t *callbacks) {
 	isc_result_t result;
 
 	REQUIRE(DNS_DIFF_VALID(diff));
+	REQUIRE(callbacks != NULL);
+	REQUIRE(callbacks->update != NULL);
 
 	if (callbacks->setup != NULL) {
 		callbacks->setup(callbacks->add_private);

@@ -48,3 +48,27 @@ $SIGNER -A -3 - -P -o $zone -k $keyname1 $zonefile $keyname2 >/dev/null
 
 # Just copy multisigner.db.in because it is signed with dnssec-policy.
 cp multisigner.test.db.in multisigner.test.db
+
+# test an NSEC signed zone with ZONEMD being added.
+zone=zonemd-nsec.test.
+infile=zonemd.test.db.in
+zonefile=zonemd.test.db
+
+keyname1=$($KEYGEN -q -a ${DEFAULT_ALGORITHM} -b 1024 -f KSK $zone)
+keyname2=$($KEYGEN -q -a ${DEFAULT_ALGORITHM} -b 1024 $zone)
+
+cat $infile >$zonefile
+
+$SIGNER -z -S -o $zone $zonefile >/dev/null
+
+# test a NSEC3 signed zone with ZONEMD being added.
+zone=zonemd-nsec3.test.
+infile=zonemd-nsec3.test.db.in
+zonefile=zonemd-nsec3.test.db
+
+keyname1=$($KEYGEN -q -a ${DEFAULT_ALGORITHM} -b 1024 -f KSK $zone)
+keyname2=$($KEYGEN -q -a ${DEFAULT_ALGORITHM} -b 1024 $zone)
+
+cat $infile >$zonefile
+
+$SIGNER -S -3 - -z -o $zone $zonefile >/dev/null

@@ -30,6 +30,7 @@ dnssec-policy <string> {
 	signatures-validity <duration>;
 	signatures-validity-dnskey <duration>;
 	zone-propagation-delay <duration>;
+	zonemd ( simple | <boolean> ) [ ( sha384 | sha512 ) ]; // may occur multiple times
 }; // may occur multiple times
 
 dyndb <string> <quoted_string> { <unspecified-text> }; // may occur multiple times
@@ -93,6 +94,7 @@ options {
 	check-srv-cname ( fail | warn | ignore );
 	check-svcb <boolean>;
 	check-wildcard <boolean>;
+	check-zonemd ( primary | secondary | mirror ) ( fail | warn | ignore | fail-dnssec | warn-dnssec ); // may occur multiple times
 	clients-per-query <integer>;
 	cookie-algorithm ( siphash24 );
 	cookie-secret <string>; // may occur multiple times
@@ -265,6 +267,7 @@ options {
 	request-nsid <boolean>;
 	request-zoneversion <boolean>;
 	require-server-cookie <boolean>;
+	require-zonemd ( primary | secondary | mirror ) <boolean>; // may occur multiple times
 	resolver-query-timeout <integer>;
 	resolver-use-dns64 <boolean>;
 	response-padding { <address_match_element>; ... } block-size <integer>;
@@ -386,6 +389,7 @@ template <string> {
 	check-srv-cname ( fail | warn | ignore );
 	check-svcb <boolean>;
 	check-wildcard <boolean>;
+	check-zonemd ( fail | warn | ignore | fail-dnssec | warn-dnssec );
 	checkds ( explicit | <boolean> );
 	database <string>;
 	dlz <string>;
@@ -445,6 +449,7 @@ template <string> {
 	request-expire <boolean>;
 	request-ixfr <boolean>;
 	request-ixfr-max-diffs <integer>;
+	require-zonemd <boolean>;
 	send-report-channel <string>;
 	serial-update-method ( date | increment | unixtime );
 	server-addresses { ( <ipv4_address> | <ipv6_address> ); ... };
@@ -503,6 +508,7 @@ view <string> [ <class> ] {
 	check-srv-cname ( fail | warn | ignore );
 	check-svcb <boolean>;
 	check-wildcard <boolean>;
+	check-zonemd ( primary | secondary | mirror ) ( fail | warn | ignore | fail-dnssec | warn-dnssec ); // may occur multiple times
 	clients-per-query <integer>;
 	deny-answer-addresses { <address_match_element>; ... } [ except-from { <string>; ... } ];
 	deny-answer-aliases { <string>; ... } [ except-from { <string>; ... } ];
@@ -651,6 +657,7 @@ view <string> [ <class> ] {
 	request-nsid <boolean>;
 	request-zoneversion <boolean>;
 	require-server-cookie <boolean>;
+	require-zonemd ( primary | secondary | mirror ) <boolean>; // may occur multiple times
 	resolver-query-timeout <integer>;
 	resolver-use-dns64 <boolean>;
 	response-padding { <address_match_element>; ... } block-size <integer>;

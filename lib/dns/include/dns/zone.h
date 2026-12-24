@@ -36,6 +36,7 @@
 #include <dns/skr.h>
 #include <dns/types.h>
 #include <dns/xfrin.h>
+#include <dns/zonefetch.h>
 #include <dns/zt.h>
 
 /*
@@ -118,15 +119,20 @@ typedef enum {
 	DNS_ZONEOPT_LOGREPORTS = 1 << 22,    /* Log error-reporting queries */
 	DNS_ZONEOPT_DNSKEYKSKONLY = 1 << 23, /*%< dnssec-dnskey-kskonly */
 	DNS_ZONEOPT_CHECKDUPRR = 1 << 24,    /*%< check-dup-records */
-	DNS_ZONEOPT_CHECKDUPRRFAIL = 1 << 25, /*%< fatal check-dup-records
-					       * failures */
-	DNS_ZONEOPT_CHECKSPF = 1 << 26,	      /*%< check SPF records */
-	DNS_ZONEOPT_CHECKTTL = 1 << 27,	      /*%< check max-zone-ttl */
-	DNS_ZONEOPT_AUTOEMPTY = 1 << 28,      /*%< automatic empty zone */
-	DNS_ZONEOPT_CHECKSVCB = 1 << 29,      /*%< check SVBC records */
-	DNS_ZONEOPT_ZONEVERSION = 1U << 30,   /*%< enable zoneversion */
-	DNS_ZONEOPT_FULLSIGN = 1ULL << 31,    /*%< fully sign zone */
-	DNS_ZONEOPT_FORCEKEYMGR = 1ULL << 32, /*%< force keymgr step */
+	DNS_ZONEOPT_CHECKDUPRRFAIL = 1 << 25,	  /*%< fatal check-dup-records
+						   * failures */
+	DNS_ZONEOPT_CHECKSPF = 1 << 26,		  /*%< check SPF records */
+	DNS_ZONEOPT_CHECKTTL = 1 << 27,		  /*%< check max-zone-ttl */
+	DNS_ZONEOPT_AUTOEMPTY = 1 << 28,	  /*%< automatic empty zone */
+	DNS_ZONEOPT_CHECKSVCB = 1 << 29,	  /*%< check SVBC records */
+	DNS_ZONEOPT_ZONEVERSION = 1U << 30,	  /*%< enable zoneversion */
+	DNS_ZONEOPT_FULLSIGN = 1ULL << 31,	  /*%< fully sign zone */
+	DNS_ZONEOPT_FORCEKEYMGR = 1ULL << 32,	  /*%< force keymgr step */
+	DNS_ZONEOPT_ZONEMD_CHECK = 1ULL << 33,	  /*%< check-zonemd warn */
+	DNS_ZONEOPT_ZONEMD_FATAL = 1ULL << 34,	  /*%< check-zonemd fail */
+	DNS_ZONEOPT_ZONEMD_DNSSEC = 1ULL << 35,	  /*%< zonemd DNSSEC only */
+	DNS_ZONEOPT_ZONEMD_REQUIRED = 1ULL << 36, /*%< zonemd required */
+
 	DNS_ZONEOPT___MAX = UINT64_MAX, /* trick to make the ENUM 64-bit wide */
 } dns_zoneopt_t;
 
@@ -945,6 +951,61 @@ dns_zone_isloaded(dns_zone_t *zone);
  */
 
 isc_result_t
+dns_zone_validatezonemd(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *ver,
+			dns_rdataset_t *dsset);
+/*%<
+ * Check that version 'ver' of a zone's database 'db' either contains a
+ * validly signed ZONEMD record, or is not required to contain one.
+ * 'dsset' is either a trust anchor matching the zone's origin name,
+ * or a DS RRset retrieved from the zone's parent.
+ *
+ * Returns:
+ *
+ * \li	#ISC_R_SUCCESS		a ZONEMD is present at the zone apex,
+ * 				which is validly signed by a trusted key
+ *
+ * \li	#ISC_R_NOTFOUND		a ZONEMD record is not present at the
+ * 				zone apex, but is not required
+ *
+ * \li	#DNS_R_BADZONE		a ZONEMD record was required but
+ * 				was not present, was not validly
+ * 				signed, was not signed by a trusted
+ * 				key, etc.
+ */
+
+isc_result_t
+dns_zone_checkzonemd(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *ver);
+/*%<
+ * Check that, if version 'ver' of a zone's database 'db' contains a
+ * ZONEMD record, it is a valid hash of contents of the database.
+ *
+ * Returns:
+ *
+ * \li	#ISC_R_SUCCESS		a ZONEMD is present at the zone apex,
+ * 				and matches the zone contents.
+ *
+ * \li	#ISC_R_NOTFOUND		a ZONEMD record was not found at
+ * 				the zone apex.
+ *
+ * \li	#DNS_R_BADZONE		a ZONEMD record is required but
+ * 				is not present, is not a valid hash
+ * 				of the zone contents, etc.
+ */
+
+bool
+dns_zone_zonemd_check(dns_zone_t *zone);
+/*%<
+ * Returns true if 'zone' is configured with either "check-zonemd warn"
+ * or "check-zonemd fail".
+ */
+
+bool
+dns_zone_zonemd_fatal(dns_zone_t *zone);
+/*%<
+ * Returns true if 'zone' is configured with "check-zonemd fail".
+ */
+
+isc_result_t
 dns_zone_verifydb(dns_view_t *view, dns_db_t *db, dns_dbversion_t *ver);
 /*%<
  * Perform DNSSEC validation of version 'ver' of database 'db'.  Ensure that
@@ -953,9 +1014,13 @@ dns_zone_verifydb(dns_view_t *view, dns_db_t *db, dns_dbversion_t *ver);
  * The caller must keep 'view' alive (a weak reference suffices) throughout
  * the call, and is responsible for deciding whether validation is required.
  *
+ * This is meant to be used for mirror zones.
+ *
  * Returns:
  *
- * \li	#ISC_R_SUCCESS		all DNSSEC checks succeeded
+ * \li	#ISC_R_SUCCESS		all DNSSEC checks succeeded, and the DNSKEY
+ *				RRset at zone apex is signed by a trusted key
+ *
  * \li	#DNS_R_VERIFYFAILURE	any other case
  */
 
@@ -1051,7 +1116,30 @@ dns_zone_isexpired(dns_zone_t *zone);
  * Return true if a (secondary, mirror, etc.) zone is expired
  *
  * Requires:
- * \li  'zone\ to be a valid zone.
+ * \li  'zone` to be a valid zone.
+ */
+
+void
+dns_zone_schedulefetch(dns_zone_t *zone, dns_zonefetch_t *fetch,
+		       dns_name_t *name);
+/*%<
+ * Schedules a zonefetch 'fetch' for zone 'zone', and increments the
+ * count of pending fetches of type 'fetch->type'.
+ *
+ * Requires:
+ * \li  'zone` to be a valid zone.
+ * \li  'fetch` and 'name' are valid arguments to * `dns_zonefetch_schedule()`
+ * \li  'fetch->fetchtype` is set to a valid fetch type.
+ */
+
+void
+dns_zone_fetchdone(dns_zone_t *zone, dns_zonefetch_t *fetch);
+/*%<
+ * Decrements the count of pending fetches for 'fetch->fetchtype'.
+ *
+ * Requires:
+ * \li  'zone` to be a valid zone.
+ * \li  'fetch->fetchtype` is set to a valid fetch type.
  */
 
 #if DNS_ZONE_TRACE

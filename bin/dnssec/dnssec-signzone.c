@@ -88,6 +88,7 @@
 #include <dns/soa.h>
 #include <dns/time.h>
 #include <dns/update.h>
+#include <dns/zonemd.h>
 #include <dns/zoneverify.h>
 
 #include <dst/dst.h>
@@ -183,6 +184,10 @@ static dns_ttl_t maxttl = 0;
 static bool no_max_check = false;
 static const char *sync_records = "cdnskey,cds:sha-256";
 static bool have_adt = false;
+static uint8_t zonemd_scheme[2] = { 0 }, zonemd_digest[2] = { 0 };
+static bool add_zonemd = false;
+static bool del_zonemd = false;
+static bool ignore_zonemd = false;
 
 #define INCSTAT(counter)                               \
 	if (printstats) {                              \
@@ -203,10 +208,42 @@ savezonecut(dns_fixedname_t *fzonecut, dns_name_t *name) {
 }
 
 static void
+dumprdataset(dns_name_t *name, dns_rdataset_t *set) {
+	isc_result_t result;
+	isc_buffer_t *buffer = NULL;
+	unsigned int bufsize = 4096;
+	isc_region_t r;
+
+	if (!output_dnssec_only) {
+		return;
+	}
+
+	isc_buffer_allocate(isc_g_mctx, &buffer, bufsize);
+
+	do {
+		result = dns_master_rdatasettotext(name, set, masterstyle, NULL,
+						   buffer);
+		if (result == ISC_R_NOSPACE) {
+			bufsize <<= 1;
+			isc_buffer_free(&buffer);
+			isc_buffer_allocate(isc_g_mctx, &buffer, bufsize);
+			continue;
+		}
+
+		check_result(result, "dns_master_rdatasettotext");
+	} while (result != ISC_R_SUCCESS);
+
+	isc_buffer_usedregion(buffer, &r);
+	result = isc_stdio_write(r.base, 1, r.length, outfp, NULL);
+	check_result(result, "isc_stdio_write");
+	isc_buffer_clear(buffer);
+	isc_buffer_free(&buffer);
+}
+
+static void
 dumpnode(dns_name_t *name, dns_dbnode_t *node) {
 	dns_rdatasetiter_t *iter = NULL;
 	isc_buffer_t *buffer = NULL;
-	isc_region_t r;
 	isc_result_t result;
 	unsigned int bufsize = 4096;
 
@@ -232,24 +269,7 @@ dumpnode(dns_name_t *name, dns_dbnode_t *node) {
 			continue;
 		}
 
-		for (;;) {
-			result = dns_master_rdatasettotext(
-				name, &rds, masterstyle, NULL, buffer);
-			if (result != ISC_R_NOSPACE) {
-				break;
-			}
-
-			bufsize <<= 1;
-			isc_buffer_free(&buffer);
-			isc_buffer_allocate(isc_g_mctx, &buffer, bufsize);
-		}
-		check_result(result, "dns_master_rdatasettotext");
-
-		isc_buffer_usedregion(buffer, &r);
-		result = isc_stdio_write(r.base, 1, r.length, outfp, NULL);
-		check_result(result, "isc_stdio_write");
-		isc_buffer_clear(buffer);
-
+		dumprdataset(name, &rds);
 		dns_rdataset_disassociate(&rds);
 	}
 
@@ -1301,6 +1321,21 @@ signname(dns_dbnode_t *node, bool apex, dns_name_t *name) {
 			char namebuf[DNS_NAME_FORMATSIZE];
 			dns_name_format(name, namebuf, sizeof(namebuf));
 			fatal("'%s': Non-apex DNSKEY RRset\n", namebuf);
+		} else if (rdataset.type == dns_rdatatype_zonemd && apex) {
+			/*
+			 * Normally, we skip signing ZONEMD records.
+			 * The hash is generated and the ZONEMD record is
+			 * created and signed after everything else has
+			 * been done.
+			 *
+			 * However, if "-U ignore_zonemd" was used,
+			 * then this is a test zone containing a
+			 * hand-crafted ZONEMD. In that case we sign it
+			 * as if it were a normal RRset.
+			 */
+			if (!ignore_zonemd) {
+				goto skip;
+			}
 		}
 
 		signset(&del, &add, node, name, &rdataset);
@@ -1552,10 +1587,55 @@ presign(void) {
 
 /*%
  * Clean up the iterator and global state after the tasks complete.
+ *
+ * Update ZONEMD if present.
  */
 static void
 postsign(void) {
+	isc_result_t result;
+	dns_diff_t diff;
+	dns_dbnode_t *node = NULL;
+	dns_rdataset_t rdataset = DNS_RDATASET_INIT;
+	dns_rdataset_t sigset = DNS_RDATASET_INIT;
+
 	dns_dbiterator_destroy(&gdbiter);
+
+	if (ignore_zonemd) {
+		return;
+	}
+
+	dns_diff_init(isc_g_mctx, &diff);
+
+	result = dns_update_zonemd(gdb, gversion, &diff);
+	check_result(result, "dns_update_zonemd");
+	dns_diff_clear(&diff);
+
+	result = dns_db_getoriginnode(gdb, &node);
+	check_result(result, "dns_db_findnode");
+
+	result = dns_db_findrdataset(gdb, node, gversion, dns_rdatatype_zonemd,
+				     0, (isc_stdtime_t)0, &rdataset, NULL);
+	if (result == ISC_R_SUCCESS) {
+		signset(&diff, &diff, node, gorigin, &rdataset);
+
+		result = dns_diff_applysilently(&diff, gdb, gversion);
+		check_result(result, "dns_diff_applysilently");
+
+		dumprdataset(gorigin, &rdataset);
+
+		result = dns_db_findrdataset(
+			gdb, node, gversion, dns_rdatatype_rrsig,
+			dns_rdatatype_zonemd, 0, &sigset, NULL);
+		if (result == ISC_R_SUCCESS) {
+			dumprdataset(gorigin, &sigset);
+		}
+	}
+
+	dns_rdataset_cleanup(&rdataset);
+	dns_rdataset_cleanup(&sigset);
+
+	dns_db_detachnode(&node);
+	dns_diff_clear(&diff);
 }
 
 /*%
@@ -2014,7 +2094,7 @@ addnsec3param(const unsigned char *salt, size_t salt_len,
 	if (result == DNS_R_UNCHANGED) {
 		result = ISC_R_SUCCESS;
 	}
-	check_result(result, "dddnsec3param: dns_db_deleterdataset()");
+	check_result(result, "addnsec3param: dns_db_deleterdataset()");
 
 	result = dns_db_addrdataset(gdb, node, gversion, 0, &rdataset,
 				    DNS_DBADD_MERGE, NULL);
@@ -2182,6 +2262,163 @@ nsec3clean(dns_name_t *name, dns_dbnode_t *node, unsigned int hashalg,
 				       dns_rdatatype_nsec3);
 	if (result != ISC_R_SUCCESS && result != DNS_R_UNCHANGED) {
 		check_result(result, "dns_db_deleterdataset(RRSIG(NSEC3))");
+	}
+}
+
+static void
+delete_unsupported_zonemd(void) {
+	dns_dbnode_t *node = NULL;
+	dns_rdataset_t rdataset = DNS_RDATASET_INIT;
+	dns_diff_t diff;
+	dns_difftuple_t *tuple = NULL;
+	isc_result_t result;
+
+	/* Is there already a ZONEMD? */
+	result = dns_db_getoriginnode(gdb, &node);
+	check_result(result, "dns_db_getoriginnode()");
+	result = dns_db_findrdataset(gdb, node, gversion, dns_rdatatype_zonemd,
+				     0, 0, &rdataset, NULL);
+	dns_db_detachnode(&node);
+	if (result == ISC_R_NOTFOUND) {
+		return;
+	}
+	check_result(result, "dns_db_findrdataset(ZONEMD)");
+
+	dns_diff_init(isc_g_mctx, &diff);
+
+	DNS_RDATASET_FOREACH(&rdataset) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		dns_rdataset_current(&rdataset, &rdata);
+		if (dns_zonemd_supported(&rdata)) {
+			continue;
+		}
+		dns_difftuple_create(isc_g_mctx, DNS_DIFFOP_DEL,
+				     dns_db_origin(gdb), rdataset.ttl, &rdata,
+				     &tuple);
+		dns_diff_append(&diff, &tuple);
+	}
+	dns_rdataset_disassociate(&rdataset);
+
+	result = dns_diff_applysilently(&diff, gdb, gversion);
+	check_result(result, "dns_diff_applysilently");
+
+	dns_diff_clear(&diff);
+}
+
+static void
+addzonemd(uint8_t scheme, uint8_t digest_type) {
+	dns_dbnode_t *node = NULL;
+	dns_rdata_zonemd_t zonemd;
+	dns_rdatalist_t zmlist;
+	dns_rdataset_t zmset = DNS_RDATASET_INIT;
+	dns_rdata_t rdata = DNS_RDATA_INIT;
+	unsigned char digest[64] = { 0 };
+	unsigned char zmbuf[6 + sizeof(digest)];
+	isc_buffer_t b;
+	isc_result_t result;
+	dns_ttl_t ttl = soa_ttl;
+
+	/* Is there already a ZONEMD? */
+	result = dns_db_getoriginnode(gdb, &node);
+	check_result(result, "dns_db_getoriginnode()");
+	result = dns_db_findrdataset(gdb, node, gversion, dns_rdatatype_zonemd,
+				     0, 0, &zmset, NULL);
+	if (result == ISC_R_SUCCESS) {
+		DNS_RDATASET_FOREACH(&zmset) {
+			dns_rdataset_current(&zmset, &rdata);
+			(void)dns_rdata_tostruct(&rdata, &zonemd);
+			/*
+			 * Does the scheme/digest_type pair already exist?
+			 */
+			if (zonemd.scheme == scheme &&
+			    zonemd.digest_type == digest_type)
+			{
+				dns_rdataset_disassociate(&zmset);
+				dns_db_detachnode(&node);
+				return;
+			}
+			dns_rdata_init(&rdata);
+		}
+		/*
+		 * Remember the rdataset's ttl.
+		 */
+		ttl = zmset.ttl;
+		dns_rdataset_disassociate(&zmset);
+	}
+
+	/* No, so add a dummy */
+	zonemd.common.rdclass = gclass;
+	zonemd.common.rdtype = dns_rdatatype_zonemd;
+	zonemd.serial = 0;
+	zonemd.scheme = scheme;
+	zonemd.digest_type = digest_type;
+	zonemd.digest = digest;
+
+	switch (digest_type) {
+	case DNS_ZONEMD_DIGEST_SHA384:
+		zonemd.length = ISC_SHA384_DIGESTLENGTH;
+		break;
+	case DNS_ZONEMD_DIGEST_SHA512:
+		zonemd.length = ISC_SHA512_DIGESTLENGTH;
+		break;
+	default:
+		UNREACHABLE();
+	}
+
+	isc_buffer_init(&b, zmbuf, sizeof(zmbuf));
+	result = dns_rdata_fromstruct(&rdata, gclass, dns_rdatatype_zonemd,
+				      &zonemd, &b);
+	check_result(result, "dns_rdata_fromstruct()");
+
+	dns_rdatalist_init(&zmlist);
+	zmlist.rdclass = rdata.rdclass;
+	zmlist.type = rdata.type;
+	zmlist.ttl = ttl;
+	ISC_LIST_APPEND(zmlist.rdata, &rdata, link);
+	dns_rdatalist_tordataset(&zmlist, &zmset);
+
+	result = dns_db_addrdataset(gdb, node, gversion, 0, &zmset,
+				    DNS_DBADD_MERGE, NULL);
+	if (result == DNS_R_UNCHANGED) {
+		result = ISC_R_SUCCESS;
+	}
+	dns_rdataset_disassociate(&zmset);
+	check_result(result, "addzonemd: dns_db_addrdataset()");
+	dns_db_detachnode(&node);
+}
+
+static void
+setup_zonemd(void) {
+	if (ignore_zonemd) {
+		return;
+	}
+
+	if (del_zonemd) {
+		/* Delete any current ZONEMD records.*/
+		isc_result_t result;
+		dns_dbnode_t *node = NULL;
+
+		result = dns_db_getoriginnode(gdb, &node);
+		check_result(result, "dns_db_getoriginnode()");
+
+		result = dns_db_deleterdataset(gdb, node, gversion,
+					       dns_rdatatype_zonemd, 0);
+		dns_db_detachnode(&node);
+
+		if (result == DNS_R_UNCHANGED) {
+			result = ISC_R_SUCCESS;
+		}
+		check_result(result, "dns_db_deleterdataset()");
+	} else {
+		delete_unsupported_zonemd();
+	}
+
+	if (add_zonemd) {
+		for (size_t i = 0; i < ARRAY_SIZE(zonemd_scheme); i++) {
+			if (zonemd_scheme[i] != 0) {
+				addzonemd(zonemd_scheme[i], zonemd_digest[i]);
+			}
+		}
 	}
 }
 
@@ -3262,6 +3499,8 @@ usage(int ret) {
 	fprintf(stderr, "\t-3 NSEC3 salt\n");
 	fprintf(stderr, "\t-H NSEC3 additional iterations (%d)\n", nsec3iter);
 	fprintf(stderr, "\t-A NSEC3 optout\n");
+	fprintf(stderr, "\t-Z [none | sha384 | sha512]:\n");
+	fprintf(stderr, "\t\tgenerate a ZONEMD for the signed zone\n");
 
 	fprintf(stderr, "\n");
 
@@ -3349,8 +3588,8 @@ main(int argc, char *argv[]) {
 	 * Unused letters: Bb G J l q Yy (and F is reserved).
 	 * l was previously used for DLV lookaside.
 	 */
-#define CMDLINE_FLAGS                                                        \
-	"3:AaCc:Dd:E:e:f:FgG:hH:i:I:j:J:K:k:L:m:M:n:N:o:O:PpQqRr:s:ST:tuUv:" \
+#define CMDLINE_FLAGS                                                         \
+	"3:AaCc:Dd:E:e:f:FgG:hH:i:I:j:J:K:k:L:m:M:n:N:o:O:PpQqRr:s:ST:tuU:v:" \
 	"VX:xzZ:"
 
 	/*
@@ -3596,8 +3835,17 @@ main(int argc, char *argv[]) {
 			printstats = true;
 			break;
 
-		case 'U': /* Undocumented for testing only. */
-			unknownalg = true;
+		case 'U': /* Undocumented test options */
+			if (!strcmp(isc_commandline_argument, "nonsecify")) {
+				nonsecify = true;
+			}
+			if (!strcmp(isc_commandline_argument, "unknownalg")) {
+				unknownalg = true;
+			}
+			if (!strcmp(isc_commandline_argument, "ignore_zonemd"))
+			{
+				ignore_zonemd = true;
+			}
 			break;
 
 		case 'u':
@@ -3628,6 +3876,64 @@ main(int argc, char *argv[]) {
 			ignore_kskflag = true;
 			break;
 
+		case 'Z':
+			if (strcasecmp(isc_commandline_argument, "none") == 0) {
+				del_zonemd = true;
+				memset(zonemd_scheme, 0, sizeof(zonemd_scheme));
+				memset(zonemd_digest, 0, sizeof(zonemd_digest));
+			} else if (strcasecmp(isc_commandline_argument,
+					      "simple-sha384") == 0 ||
+				   strcasecmp(isc_commandline_argument,
+					      "sha384") == 0 ||
+				   strcmp(isc_commandline_argument, "-") == 0)
+			{
+				add_zonemd = true;
+				for (size_t i = 0;
+				     i < ARRAY_SIZE(zonemd_scheme); i++)
+				{
+					if (zonemd_scheme[i] ==
+						    DNS_ZONEMD_SCHEME_SIMPLE &&
+					    zonemd_digest[i] ==
+						    DNS_ZONEMD_DIGEST_SHA384)
+					{
+						break;
+					} else if (zonemd_scheme[i] == 0) {
+						zonemd_scheme[i] =
+							DNS_ZONEMD_SCHEME_SIMPLE;
+						zonemd_digest[i] =
+							DNS_ZONEMD_DIGEST_SHA384;
+						break;
+					}
+				}
+			} else if (strcasecmp(isc_commandline_argument,
+					      "simple-sha512") == 0 ||
+				   strcasecmp(isc_commandline_argument,
+					      "sha512") == 0)
+			{
+				add_zonemd = true;
+				for (size_t i = 0;
+				     i < ARRAY_SIZE(zonemd_scheme); i++)
+				{
+					if (zonemd_scheme[i] ==
+						    DNS_ZONEMD_SCHEME_SIMPLE &&
+					    zonemd_digest[i] ==
+						    DNS_ZONEMD_DIGEST_SHA512)
+					{
+						break;
+					} else if (zonemd_scheme[i] == 0) {
+						zonemd_scheme[i] =
+							DNS_ZONEMD_SCHEME_SIMPLE;
+						zonemd_digest[i] =
+							DNS_ZONEMD_DIGEST_SHA512;
+						break;
+					}
+				}
+			} else {
+				fatal("unknown ZONEMD scheme/digest");
+			}
+
+			break;
+
 		case 'F':
 			if (isc_crypto_fips_enable() != ISC_R_SUCCESS) {
 				fatal("setting FIPS mode failed");
@@ -3650,12 +3956,6 @@ main(int argc, char *argv[]) {
 		case 'V':
 			/* Does not return. */
 			version(isc_commandline_progname);
-
-		case 'Z': /* Undocumented test options */
-			if (!strcmp(isc_commandline_argument, "nonsecify")) {
-				nonsecify = true;
-			}
-			break;
 
 		default:
 			fprintf(stderr, "%s: unhandled option -%c\n",
@@ -3941,6 +4241,9 @@ main(int argc, char *argv[]) {
 
 	/* Remove duplicates and cap TTLs at maxttl */
 	cleanup_zone();
+
+	/* Set up ZONEMD records */
+	setup_zonemd();
 
 	if (!nonsecify) {
 		if (IS_NSEC3) {

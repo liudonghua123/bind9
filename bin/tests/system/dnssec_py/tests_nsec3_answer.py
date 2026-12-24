@@ -20,7 +20,7 @@ from pathlib import Path
 import os
 import time
 
-from hypothesis import assume, given
+from hypothesis import assume, given, settings
 
 import dns.message
 import dns.name
@@ -101,6 +101,7 @@ def do_test_query(
         sorted(ZONE.reachable - ZONE.get_names_with_type(dns.rdatatype.CNAME))
     )
 )
+@settings(deadline=None)
 def test_nodata(server: str, qname: dns.name.Name, named_port: int) -> None:
     """
     An existing name, no wildcards, but a query type for RRset which does not exist
@@ -191,6 +192,7 @@ def test_cname_nxdomain(server: str, qname: dns.name.Name, named_port: int) -> N
     "server", [pytest.param(AUTH, id="ns2"), pytest.param(RESOLVER, id="ns9")]
 )
 @given(qname=dns_names(suffix=ZONE.get_names_with_type(dns.rdatatype.DNAME)))
+@settings(deadline=None)
 def test_dname_nxdomain(server: str, qname: dns.name.Name, named_port: int) -> None:
     """
     DNAME which terminates by NXDOMAIN, no wildcards involved
@@ -231,6 +233,7 @@ def test_ents(server: str, qname: dns.name.Name, named_port: int) -> None:
     "server", [pytest.param(AUTH, id="ns2"), pytest.param(RESOLVER, id="ns9")]
 )
 @given(qname=dns_names(suffix=ZONE.reachable_wildcard_parents))
+@settings(deadline=None)
 def test_wildcard_synthesis(server: str, qname: dns.name.Name, named_port: int) -> None:
     assume(qname not in ZONE.all_existing_names)
 

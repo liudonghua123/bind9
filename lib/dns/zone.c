@@ -95,6 +95,7 @@
 #include <dns/xfrin.h>
 #include <dns/zone.h>
 #include <dns/zonefetch.h>
+#include <dns/zonemd.h>
 #include <dns/zonemgr.h>
 #include <dns/zoneproperties.h>
 #include <dns/zoneverify.h>
@@ -351,6 +352,9 @@ zone_journal_compact(dns_zone_t *zone, dns_db_t *db, uint32_t serial);
 static isc_result_t
 zone_journal_rollforward(dns_zone_t *zone, dns_db_t *db, bool *needdump,
 			 bool *fixjournal);
+static void
+zone_schedulefetch(dns_zone_t *zone, dns_zonefetch_t *fetch, dns_name_t *name);
+
 #define ENTER zone_debuglog(zone, __func__, 1, "enter")
 
 static const unsigned int dbargc_default = 1;
@@ -4032,6 +4036,679 @@ cleanup:
 	return result;
 }
 
+static bool
+signed_by_dnskey(dns_zone_t *zone, dns_name_t *name, dns_rdataset_t *dnskeyset,
+		 dns_rdataset_t *rdataset, dns_rdataset_t *sigrdataset) {
+	bool answer = false;
+	bool ignoretime = (zone->type == dns_zone_primary);
+
+	/*
+	 * If rdataset is not associated there is nothing to verify.
+	 */
+	if (!dns_rdataset_isassociated(rdataset)) {
+		return false;
+	}
+
+	if (dns_rdataset_isassociated(dnskeyset) &&
+	    dns_rdataset_isassociated(sigrdataset))
+	{
+		DNS_RDATASET_FOREACH(dnskeyset) {
+			dns_rdata_t rdata = DNS_RDATA_INIT;
+			dns_rdata_dnskey_t dnskey;
+
+			dns_rdataset_current(dnskeyset, &rdata);
+
+			dns_rdata_tostruct(&rdata, &dnskey);
+			if (zone->view != NULL &&
+			    zone->view->resolver != NULL &&
+			    !dns_resolver_algorithm_supported(
+				    zone->view->resolver, name,
+				    dnskey.algorithm, dnskey.data,
+				    dnskey.datalen))
+			{
+				continue;
+			}
+
+			if (dns_dnssec_signs(&rdata, name, rdataset,
+					     sigrdataset, ignoretime,
+					     zone->mctx))
+			{
+				answer = true;
+				break;
+			}
+		}
+	}
+
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "signed_by_dnskey(%u) -> %s",
+		     rdataset->type, answer ? "true" : "false");
+	return answer;
+}
+
+static bool
+self_signed(dns_zone_t *zone, dns_name_t *name, dns_rdataset_t *dsset,
+	    dns_rdataset_t *dnskeyset, dns_rdataset_t *sigrdataset) {
+	isc_result_t result = ISC_R_NOTFOUND;
+	dns_rdataset_t *rdataset = dnskeyset;
+	bool answer = false;
+	bool ignoretime = (zone->type == dns_zone_primary);
+	dst_key_t *key = NULL;
+
+	if (!dns_rdataset_isassociated(dnskeyset) ||
+	    !dns_rdataset_isassociated(sigrdataset))
+	{
+		goto cleanup;
+	}
+
+	DNS_RDATASET_FOREACH(dnskeyset) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		dns_rdata_dnskey_t dnskey;
+
+		dns_rdataset_current(dnskeyset, &rdata);
+		dns_rdata_tostruct(&rdata, &dnskey);
+		if (zone->view != NULL && zone->view->resolver != NULL &&
+		    !dns_resolver_algorithm_supported(
+			    zone->view->resolver, name, dnskey.algorithm,
+			    dnskey.data, dnskey.datalen))
+		{
+			continue;
+		}
+
+		if (dns_dnssec_signs(&rdata, name, rdataset, sigrdataset,
+				     ignoretime, zone->mctx))
+		{
+			if (dsset == NULL) {
+				/*
+				 * There isn't a trust anchor to
+				 * check against so we are done.
+				 */
+				answer = true;
+				goto cleanup;
+			}
+
+			CHECK(dns_dnssec_keyfromrdata(name, &rdata, zone->mctx,
+						      &key));
+
+			DNS_RDATASET_FOREACH(dsset) {
+				dns_rdata_t dsrdata = DNS_RDATA_INIT;
+				dns_rdata_t newdsrdata = DNS_RDATA_INIT;
+				unsigned char buf[DNS_DS_BUFFERSIZE];
+				dns_rdata_ds_t ds;
+
+				dns_rdata_reset(&dsrdata);
+				dns_rdataset_current(dsset, &dsrdata);
+				(void)dns_rdata_tostruct(&dsrdata, &ds);
+
+				if (ds.key_tag != dst_key_id(key) ||
+				    ds.algorithm != dst_algorithm_tosecalg(
+							    dst_key_alg(key)))
+				{
+					continue;
+				}
+
+				if (zone->view != NULL &&
+				    zone->view->resolver != NULL &&
+				    !dns_resolver_ds_digest_supported(
+					    zone->view->resolver, &zone->origin,
+					    ds.digest_type))
+				{
+					continue;
+				}
+
+				result = dns_ds_buildrdata(
+					name, &rdata, ds.digest_type, buf,
+					sizeof(buf), &newdsrdata);
+				if (result != ISC_R_SUCCESS) {
+					continue;
+				}
+
+				if (dns_rdata_compare(&dsrdata, &newdsrdata) ==
+				    0)
+				{
+					dst_key_free(&key);
+					answer = true;
+					goto cleanup;
+				}
+			}
+
+			dst_key_free(&key);
+		}
+	}
+
+cleanup:
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "self_signed(%u) -> %s",
+		     rdataset->type, answer ? "true" : "false");
+	return answer;
+}
+
+static bool
+havezonemdbit(dns_rdataset_t *set) {
+	isc_result_t result;
+	dns_rdata_t rdata = DNS_RDATA_INIT;
+
+	REQUIRE(set != NULL);
+	REQUIRE(dns_rdatatype_isnsec(set->type));
+
+	result = dns_rdataset_first(set);
+	INSIST(result == ISC_R_SUCCESS);
+
+	dns_rdataset_current(set, &rdata);
+	if (set->type == dns_rdatatype_nsec) {
+		return dns_nsec_typepresent(&rdata, dns_rdatatype_zonemd);
+	} else {
+		return dns_nsec3_typepresent(&rdata, dns_rdatatype_zonemd);
+	}
+}
+
+static isc_result_t
+find_origin_nsec3(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *version,
+		  bool *nsec3paramflagsok, dns_rdataset_t *nsec3param,
+		  dns_fixedname_t *fnsec3name, dns_rdataset_t *nsec3set,
+		  dns_rdataset_t *signsec3set) {
+	isc_result_t result;
+	unsigned char hash[NSEC3_MAX_HASH_LENGTH];
+	size_t hashlen = sizeof(hash);
+	dns_rdata_nsec3param_t params;
+	dns_dbnode_t *node = NULL;
+	bool flagsok = false;
+
+	DNS_RDATASET_FOREACH(nsec3param) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		dns_rdataset_current(nsec3param, &rdata);
+		CHECK(dns_rdata_tostruct(&rdata, &params));
+		if (params.flags == 0) {
+			flagsok = true;
+			break;
+		}
+	}
+	if (!flagsok) {
+		return ISC_R_NOTFOUND;
+	}
+
+	CHECK(dns_nsec3_hashname(fnsec3name, hash, &hashlen, &zone->origin,
+				 &zone->origin, params.hash, params.iterations,
+				 params.salt.base, params.salt.length));
+	CHECK(dns_db_findnsec3node(db, dns_fixedname_name(fnsec3name), false,
+				   &node));
+	/* lookup NSEC3 record */
+	result = dns_db_findrdataset(db, node, version, dns_rdatatype_nsec3,
+				     dns_rdatatype_none, 0, nsec3set,
+				     signsec3set);
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_db_findrdataset(%u) -> %s",
+		     dns_rdatatype_nsec3, isc_result_totext(result));
+
+cleanup:
+	if (node != NULL) {
+		dns_db_detachnode(&node);
+	}
+	*nsec3paramflagsok = flagsok;
+	return result;
+}
+
+static bool
+version_secure(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *ver,
+	       bool *zonemd) {
+	isc_result_t result;
+	dns_dbnode_t *node = NULL;
+	dns_rdataset_t dset = DNS_RDATASET_INIT, dsig = DNS_RDATASET_INIT;
+	dns_rdataset_t pset = DNS_RDATASET_INIT, psig = DNS_RDATASET_INIT;
+	dns_rdataset_t nset = DNS_RDATASET_INIT, nsig = DNS_RDATASET_INIT;
+	dns_name_t *origin = &zone->origin;
+	bool secure = false;
+
+	CHECK(dns_db_getoriginnode(db, &node));
+	CHECK(dns_db_findrdataset(db, node, ver, dns_rdatatype_dnskey,
+				  dns_rdatatype_none, 0, &dset, &dsig));
+	if (!dns_rdataset_isassociated(&dsig)) {
+		/* no DNSKEY signature */
+		goto cleanup;
+	}
+
+	result = dns_db_findrdataset(db, node, ver, dns_rdatatype_nsec3param,
+				     dns_rdatatype_none, 0, &pset, &psig);
+	if (result == ISC_R_SUCCESS) {
+		dns_fixedname_t n3name;
+		bool flagsok;
+
+		if (!signed_by_dnskey(zone, origin, &dset, &pset, &psig)) {
+			/* NSEC3PARAM not signed by DNSKEY. */
+			goto cleanup;
+		}
+
+		dns_fixedname_init(&n3name);
+		result = find_origin_nsec3(zone, db, ver, &flagsok, &pset,
+					   &n3name, &nset, &nsig);
+
+		if (result != ISC_R_SUCCESS || !flagsok ||
+		    !signed_by_dnskey(zone, dns_fixedname_name(&n3name), &dset,
+				      &nset, &nsig))
+		{
+			/* NSEC3 not found, not signed, or chain incomplete */
+			goto cleanup;
+		}
+	} else {
+		/* NSEC3PARAM not found; try NSEC */
+		CHECK(dns_db_findrdataset(db, node, ver, dns_rdatatype_nsec,
+					  dns_rdatatype_none, 0, &nset, &nsig));
+		if (!signed_by_dnskey(zone, origin, &dset, &nset, &nsig)) {
+			/* NSEC not signed */
+			goto cleanup;
+		}
+	}
+
+	secure = true;
+	SET_IF_NOT_NULL(zonemd, havezonemdbit(&nset));
+
+cleanup:
+	dns_rdataset_cleanup(&dset);
+	dns_rdataset_cleanup(&dsig);
+	dns_rdataset_cleanup(&pset);
+	dns_rdataset_cleanup(&psig);
+	dns_rdataset_cleanup(&nset);
+	dns_rdataset_cleanup(&nsig);
+	if (node != NULL) {
+		dns_db_detachnode(&node);
+	}
+	return secure;
+}
+
+isc_result_t
+dns_zone_validatezonemd(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *ver,
+			dns_rdataset_t *dsset) {
+	isc_result_t result;
+	dns_dbnode_t *node = NULL;
+	dns_rdataset_t dnskeyset = DNS_RDATASET_INIT,
+		       sigdnskeyset = DNS_RDATASET_INIT;
+	dns_rdataset_t soaset = DNS_RDATASET_INIT,
+		       sigsoaset = DNS_RDATASET_INIT;
+	dns_rdataset_t zonemdset = DNS_RDATASET_INIT,
+		       sigzonemdset = DNS_RDATASET_INIT;
+	bool expect_ds = (dsset != NULL);
+	bool zonemdbit;
+
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(db != NULL);
+
+	dns_name_t *origin = &zone->origin;
+	bool check = dns_zone_zonemd_check(zone);
+	bool fatal = dns_zone_zonemd_fatal(zone);
+	bool mirror = dns_zone_gettype(zone) == dns_zone_mirror;
+	int level = fatal ? ISC_LOG_ERROR : ISC_LOG_WARNING;
+
+	if (!check && !fatal) {
+		return ISC_R_NOTFOUND;
+	}
+
+	/* ZONEMD failures should always cause errors in mirror zones */
+	fatal = fatal || mirror;
+
+	/*
+	 * If the RRset isn't associated, treat it as NULL.
+	 */
+	if (dsset != NULL && !dns_rdataset_isassociated(dsset)) {
+		dsset = NULL;
+	}
+
+	/*
+	 * Does the dsset have any supported algorithms?
+	 */
+	if (dsset != NULL) {
+		bool match = false;
+		DNS_RDATASET_FOREACH(dsset) {
+			dns_rdata_t rdata = DNS_RDATA_INIT;
+			dns_rdata_ds_t ds;
+			dns_rdataset_current(dsset, &rdata);
+			dns_rdata_tostruct(&rdata, &ds);
+			unsigned char *data = NULL;
+			unsigned int datalen = 0;
+
+			if (zone->view != NULL &&
+			    zone->view->resolver != NULL &&
+			    !dns_resolver_ds_digest_supported(
+				    zone->view->resolver, origin,
+				    ds.digest_type))
+			{
+				continue;
+			}
+#if defined(DNS_DSDIGEST_SHA256PRIVATE) && defined(DNS_DSDIGEST_SHA384PRIVATE)
+			switch (ds.digest_type) {
+			case DNS_DSDIGEST_SHA256PRIVATE:
+			case DNS_DSDIGEST_SHA384PRIVATE:
+				data = ds.digest;
+				datalen = ds.length;
+				break;
+			default:
+				break;
+			}
+#endif
+			if (zone->view != NULL &&
+			    zone->view->resolver != NULL &&
+			    !dns_resolver_algorithm_supported(
+				    zone->view->resolver, origin, ds.algorithm,
+				    data, datalen))
+			{
+				continue;
+			}
+			match = true;
+		}
+		if (!match) {
+			dsset = NULL;
+		}
+	}
+
+	if (expect_ds && dsset == NULL) {
+		dns_zone_log(zone, level,
+			     "ZONEMD signature cannot be validated: "
+			     "no chain of trust is available");
+		if (fatal) {
+			CLEANUP(DNS_R_BADZONE);
+		}
+	}
+
+	CHECK(dns_db_getoriginnode(db, &node));
+
+	result = dns_db_findrdataset(db, node, ver, dns_rdatatype_soa,
+				     dns_rdatatype_none, 0, &soaset,
+				     &sigsoaset);
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_db_findrdataset(%u) -> %s",
+		     dns_rdatatype_soa, isc_result_totext(result));
+	CHECK((result == ISC_R_NOTFOUND) ? DNS_R_BADZONE : result);
+
+	result = dns_db_findrdataset(db, node, ver, dns_rdatatype_dnskey,
+				     dns_rdatatype_none, 0, &dnskeyset,
+				     &sigdnskeyset);
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_db_findrdataset(%u) -> %s",
+		     dns_rdatatype_dnskey, isc_result_totext(result));
+	if (result != ISC_R_NOTFOUND) {
+		CHECK(result);
+	}
+
+	result = dns_db_findrdataset(db, node, ver, dns_rdatatype_zonemd,
+				     dns_rdatatype_none, 0, &zonemdset,
+				     &sigzonemdset);
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_db_findrdataset(%u) -> %s",
+		     dns_rdatatype_zonemd, isc_result_totext(result));
+	if (result == ISC_R_NOTFOUND) {
+		if (DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_REQUIRED)) {
+			CLEANUP(DNS_R_BADZONE);
+		}
+	} else {
+		CHECK(result);
+	}
+
+	/*
+	 * If the zone is signed, check that zonemdset is correctly signed,
+	 * or that it doesn't exist and that its nonexistence is not an
+	 * error.
+	 *
+	 * (For a zone to be deemed signed, DNSKEY and either a signed NSEC
+	 * or a signed NSEC3PARAM with 0 flags need to exist. This is
+	 * checked in version_secure() above.)
+	 */
+	if (version_secure(zone, db, ver, &zonemdbit)) {
+		if (!self_signed(zone, origin, dsset, &dnskeyset,
+				 &sigdnskeyset))
+		{
+			dns_zone_log(zone, level,
+				     "ZONEMD: self validation failure DNSKEY");
+			if (fatal) {
+				CLEANUP(DNS_R_BADZONE);
+			}
+		}
+
+		if (!signed_by_dnskey(zone, origin, &dnskeyset, &soaset,
+				      &sigsoaset))
+		{
+			dns_zone_log(zone, level,
+				     "ZONEMD: self validation failure SOA");
+			if (fatal) {
+				CLEANUP(DNS_R_BADZONE);
+			}
+		}
+
+		if (!dns_rdataset_isassociated(&zonemdset)) {
+			if (!zonemdbit) {
+				CLEANUP(ISC_R_NOTFOUND);
+			}
+
+			/*
+			 * A validly signed NSEC/NSEC3 indicated that
+			 * ZONEMD should be here, but it isn't.
+			 */
+			dns_zone_log(zone, level,
+				     "ZONEMD missing, but NSEC/NSEC3 "
+				     "indicates it should be present");
+			if (fatal) {
+				CLEANUP(DNS_R_BADZONE);
+			}
+		} else if (!signed_by_dnskey(zone, origin, &dnskeyset,
+					     &zonemdset, &sigzonemdset))
+		{
+			dns_zone_log(zone, level, "ZONEMD validation failed");
+			if (fatal) {
+				CLEANUP(DNS_R_BADZONE);
+			}
+		}
+	} else if (dns_rdataset_isassociated(&zonemdset)) {
+		/*
+		 * Should be unreachable, except if there was a race and
+		 * the signatures expired since calling dns_zone_checkzonemd()
+		 */
+		if (DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_DNSSEC) && fatal) {
+			CLEANUP(DNS_R_BADZONE);
+		}
+	}
+
+	if (!fatal) {
+		result = ISC_R_SUCCESS;
+	}
+
+cleanup:
+	dns_rdataset_cleanup(&dnskeyset);
+	dns_rdataset_cleanup(&sigdnskeyset);
+	dns_rdataset_cleanup(&soaset);
+	dns_rdataset_cleanup(&sigsoaset);
+	dns_rdataset_cleanup(&zonemdset);
+	dns_rdataset_cleanup(&sigzonemdset);
+
+	if (node != NULL) {
+		dns_db_detachnode(&node);
+	}
+
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_zone_validatezonemd -> %s",
+		     isc_result_totext(result));
+	return result;
+}
+
+isc_result_t
+dns_zone_checkzonemd(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *ver) {
+	isc_result_t result;
+	dns_rdataset_t zonemdset = DNS_RDATASET_INIT;
+	dns_rdataset_t sigzonemdset = DNS_RDATASET_INIT;
+	dns_rdataset_t soaset = DNS_RDATASET_INIT;
+	dns_rdata_t soa = DNS_RDATA_INIT;
+	dns_dbnode_t *node = NULL;
+	dns_fixedname_t fn;
+	dns_name_t *fname = dns_fixedname_initname(&fn);
+	enum {
+		unknown = 0,
+		good = 1,
+		bad = 2,
+	} found[DNS_ZONEMD_DIGEST_MAX] = { unknown };
+	uint32_t serial;
+
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(db != NULL);
+
+	bool check = dns_zone_zonemd_check(zone);
+	bool fatal = dns_zone_zonemd_fatal(zone);
+	bool mirror = dns_zone_gettype(zone) == dns_zone_mirror;
+
+	if (!check && !fatal) {
+		return ISC_R_NOTFOUND;
+	}
+
+	/* ZONEMD failures should always cause errors in mirror zones */
+	fatal = fatal || mirror;
+
+	int level = fatal ? ISC_LOG_ERROR : ISC_LOG_WARNING;
+
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "in zone_checkzonemd");
+
+	/*
+	 * Check the ZONEMD records.
+	 */
+	CHECK(dns_db_getoriginnode(db, &node));
+	result = dns_db_find(db, &zone->origin, ver, dns_rdatatype_zonemd, 0, 0,
+			     fname, &zonemdset, &sigzonemdset);
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_db_find(zonemd) -> %s",
+		     isc_result_totext(result));
+	if (result != ISC_R_SUCCESS) {
+		if (DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_REQUIRED)) {
+			/* require-zonemd is always fatal */
+			dns_zone_log(zone, ISC_LOG_ERROR,
+				     "ZONEMD required but not present");
+			CLEANUP(DNS_R_BADZONE);
+		}
+		CLEANUP(ISC_R_NOTFOUND);
+	}
+
+	if ((DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_DNSSEC) || mirror) &&
+	    (!dns_rdataset_isassociated(&sigzonemdset) ||
+	     !version_secure(zone, db, ver, NULL)))
+	{
+		if (mirror) {
+			level = ISC_LOG_ERROR;
+		}
+		dns_zone_log(zone, level, "ZONEMD found but zone unsigned");
+		if (fatal) {
+			CLEANUP(DNS_R_BADZONE);
+		}
+	}
+
+	CHECK(dns_db_findrdataset(db, node, ver, dns_rdatatype_soa,
+				  dns_rdatatype_none, 0, &soaset, NULL));
+	CHECK(dns_rdataset_first(&soaset));
+	dns_rdataset_current(&soaset, &soa);
+	serial = dns_soa_getserial(&soa);
+
+	uint32_t max_digest = 0;
+	DNS_RDATASET_FOREACH(&zonemdset) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		dns_rdata_zonemd_t zonemd;
+		dns_rdata_t zmd = DNS_RDATA_INIT;
+		unsigned char buf[DNS_ZONEMD_BUFFERSIZE];
+
+		dns_rdataset_current(&zonemdset, &rdata);
+		(void)dns_rdata_tostruct(&rdata, &zonemd);
+
+		if (!dns_zonemd_supported(&rdata)) {
+			dns_zone_log(zone, ISC_LOG_INFO,
+				     "unsupported ZONEMD scheme/digest %d/%d",
+				     zonemd.scheme, zonemd.digest_type);
+			continue;
+		}
+
+		if (zonemd.digest_type > max_digest) {
+			max_digest = zonemd.digest_type;
+		}
+
+		if (serial != zonemd.serial) {
+			dns_zone_log(zone, ISC_LOG_DEBUG(3),
+				     "zonemd serial mismatch: soa=%u "
+				     "zonemd=%u",
+				     serial, zonemd.serial);
+			found[zonemd.digest_type] = bad;
+			continue;
+		}
+
+		if (found[zonemd.digest_type] != unknown) {
+			if (found[zonemd.digest_type] == good) {
+				dns_zone_log(zone, ISC_LOG_DEBUG(3),
+					     "zonemd duplicate: digest "
+					     "type=%u",
+					     zonemd.digest_type);
+				found[zonemd.digest_type] = bad;
+			}
+		} else {
+			CHECK(dns_zonemd_buildrdata(
+				&zmd, db, ver, zonemd.scheme,
+				zonemd.digest_type, zone->mctx, buf,
+				sizeof(buf)));
+			if (dns_rdata_compare(&zmd, &rdata) != 0) {
+				char tbuf[256];
+				isc_buffer_t b;
+				dns_zone_log(zone, ISC_LOG_DEBUG(3),
+					     "zonemd digest type=%u "
+					     "dns_rdata_compare != 0",
+					     zonemd.digest_type);
+				found[zonemd.digest_type] = bad;
+				if (!isc_log_wouldlog(ISC_LOG_DEBUG(99))) {
+					continue;
+				}
+				isc_buffer_init(&b, tbuf, sizeof(tbuf));
+				(void)dns_rdata_totext(&zmd, NULL, &b);
+				dns_zone_log(zone, ISC_LOG_DEBUG(99),
+					     "zonemd built: %.*s",
+					     (int)isc_buffer_usedlength(&b),
+					     tbuf);
+				isc_buffer_init(&b, tbuf, sizeof(tbuf));
+				(void)dns_rdata_totext(&rdata, NULL, &b);
+				dns_zone_log(zone, ISC_LOG_DEBUG(99),
+					     "zonemd found: %.*s",
+					     (int)isc_buffer_usedlength(&b),
+					     tbuf);
+			} else {
+				found[zonemd.digest_type] = good;
+			}
+		}
+	}
+
+	if (max_digest == 0) {
+		dns_zone_log(zone, level, "no supported ZONEMD found");
+		CLEANUP(ISC_R_NOTFOUND);
+	}
+
+	result = DNS_R_BADZONE;
+	for (size_t i = 0; i <= max_digest; i++) {
+		if (found[i] == good) {
+			result = ISC_R_SUCCESS;
+		}
+	}
+
+	if (result != ISC_R_SUCCESS) {
+		dns_zone_log(zone, level, "ZONEMD does not match");
+		if (!fatal) {
+			CLEANUP(ISC_R_NOTFOUND);
+		}
+	}
+
+cleanup:
+	dns_rdataset_cleanup(&soaset);
+	dns_rdataset_cleanup(&zonemdset);
+	dns_rdataset_cleanup(&sigzonemdset);
+	if (node != NULL) {
+		dns_db_detachnode(&node);
+	}
+	dns_zone_log(zone, ISC_LOG_DEBUG(3), "dns_zone_checkzonemd -> %s",
+		     isc_result_totext(result));
+	return result;
+}
+
+bool
+dns_zone_zonemd_check(dns_zone_t *zone) {
+	REQUIRE(DNS_ZONE_VALID(zone));
+
+	return DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_CHECK) ||
+	       DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_FATAL);
+}
+
+bool
+dns_zone_zonemd_fatal(dns_zone_t *zone) {
+	REQUIRE(DNS_ZONE_VALID(zone));
+
+	return DNS_ZONE_OPTION(zone, DNS_ZONEOPT_ZONEMD_FATAL);
+}
+
 /*
  * The zone is presumed to be locked.
  * If this is a inline_raw zone the secure version is also locked.
@@ -4050,6 +4727,7 @@ zone_postload(dns_zone_t *zone, dns_db_t *db, isc_time_t loadtime,
 	bool noprimary = false;
 	bool had_db = false;
 	bool is_dynamic = false;
+	dns_rdataset_t dsset = DNS_RDATASET_INIT, *ds = NULL;
 
 	INSIST(LOCKED_ZONE(zone));
 	if (dns__zone_inline_raw(zone)) {
@@ -4204,10 +4882,10 @@ zone_postload(dns_zone_t *zone, dns_db_t *db, isc_time_t loadtime,
 	 */
 
 	switch (zone->type) {
+	case dns_zone_mirror:
 	case dns_zone_dlz:
 	case dns_zone_primary:
 	case dns_zone_secondary:
-	case dns_zone_mirror:
 	case dns_zone_stub:
 	case dns_zone_redirect:
 		if (soacount != 1) {
@@ -4263,8 +4941,62 @@ zone_postload(dns_zone_t *zone, dns_db_t *db, isc_time_t loadtime,
 			CLEANUP(DNS_R_BADZONE);
 		}
 
+		/*
+		 * A result of ISC_R_NOTFOUND from the function
+		 * below means a usable ZONEMD was not found, or that
+		 * we're not checking for it.
+		 */
+		result = dns_zone_checkzonemd(zone, db, NULL);
+		if (result != ISC_R_NOTFOUND) {
+			CHECK(result);
+		}
+
+		/*
+		 * If the zone has a trust anchor and a signed ZONEMD,
+		 * then we check the ZONEMD against the trust anchor.
+		 *
+		 * If not, we still verify the zone is self-consistent
+		 * (including checking that the ZONEMD is validly absent
+		 * if there's a signed NSEC/NSEC3), but we don't try to
+		 * fetch the parent DS RRset to check the chain of trust.
+		 * We do that in the xfrin case, but not when loading
+		 * from disk, which is regarded as a more reliable source
+		 * of data.
+		 */
+		if (dns_zonemd_present(db, NULL)) {
+			if (zone->view != NULL) {
+				dns_view_trustanchor(zone->view, &zone->origin,
+						     &dsset);
+				if (dns_rdataset_isassociated(&dsset)) {
+					ds = &dsset;
+				}
+			}
+		}
+
+		/*
+		 * An ISC_R_NOTFOUND here means that the ZONEMD's absence
+		 * was provably correct, or that we aren't checking for it.
+		 */
+		result = dns_zone_validatezonemd(zone, db, NULL, ds);
+		dns_rdataset_cleanup(&dsset);
+		if (result != ISC_R_NOTFOUND) {
+			CHECK(result);
+		}
+
+		/*
+		 * Mirror zones must be verified, unless ZONEMD is
+		 * both present and valid. (Note that 'check-zonemd warn'
+		 * only logs warnings, so we can't rely on it to protect
+		 * zone contents unless it's set to fatal.)
+		 */
 		if (zone->type == dns_zone_mirror) {
-			CHECK(dns_zone_verifydb(zone->view, db, NULL));
+			if (result == ISC_R_SUCCESS &&
+			    dns_zone_zonemd_fatal(zone))
+			{
+				dns_db_settrust(db, dns_trust_secure);
+			} else {
+				CHECK(dns_zone_verifydb(zone->view, db, NULL));
+			}
 		}
 
 		if (zone->db != NULL) {
@@ -5967,6 +6699,75 @@ cleanup:
 	return result;
 }
 
+/*
+ * Update and sign the SOA and ZONEMD records.
+ *
+ * If we are incrementally signing the zone 'incremental' should be 'true'
+ * otherwise it should be 'false'.
+ */
+static isc_result_t
+zone_update_soa_and_zonemd(dns_zone_t *zone, const char *caller, dns_db_t *db,
+			   dns_dbversion_t *version, dns__zonediff_t *zonediff,
+			   dst_key_t *keys[], unsigned int nkeys,
+			   isc_stdtime_t now, isc_stdtime_t inception,
+			   isc_stdtime_t expire, bool incremental) {
+	isc_result_t result;
+	result = del_sigs(zone, db, version, &zone->origin, dns_rdatatype_soa,
+			  zonediff, keys, nkeys, now, incremental);
+	if (result != ISC_R_SUCCESS) {
+		dnssec_log(zone, ISC_LOG_ERROR, "%s:del_sigs -> %s", caller,
+			   isc_result_totext(result));
+		return result;
+	}
+
+	result = update_soa_serial(zone, db, version, zonediff->diff,
+				   zone->mctx, zone->updatemethod);
+	if (result != ISC_R_SUCCESS) {
+		dnssec_log(zone, ISC_LOG_ERROR, "%s:update_soa_serial -> %s",
+			   caller, isc_result_totext(result));
+		return result;
+	}
+
+	result = add_sigs(db, version, &zone->origin, zone, dns_rdatatype_soa,
+			  zonediff->diff, keys, nkeys, zone->mctx, now,
+			  inception, expire);
+	if (result != ISC_R_SUCCESS) {
+		dnssec_log(zone, ISC_LOG_ERROR, "%s:add_sigs -> %s", caller,
+			   isc_result_totext(result));
+		return result;
+	}
+
+	/*
+	 * Update and sign ZONEMD.
+	 */
+	result = del_sigs(zone, db, version, &zone->origin,
+			  dns_rdatatype_zonemd, zonediff, keys, nkeys, now,
+			  incremental);
+	if (result != ISC_R_SUCCESS) {
+		dnssec_log(zone, ISC_LOG_ERROR, "%s:del_sigs -> %s", caller,
+			   isc_result_totext(result));
+		return result;
+	}
+
+	result = dns_update_zonemd(db, version, zonediff->diff);
+	if (result != ISC_R_SUCCESS) {
+		dnssec_log(zone, ISC_LOG_ERROR, "%s:dns_update_zonemd -> %s",
+			   caller, isc_result_totext(result));
+		return result;
+	}
+
+	result = add_sigs(db, version, &zone->origin, zone,
+			  dns_rdatatype_zonemd, zonediff->diff, keys, nkeys,
+			  zone->mctx, now, inception, expire);
+	if (result != ISC_R_SUCCESS) {
+		dnssec_log(zone, ISC_LOG_ERROR, "%s:add_sigs -> %s", caller,
+			   isc_result_totext(result));
+		return result;
+	}
+
+	return result;
+}
+
 static void
 calculate_rrsig_validity(dns_zone_t *zone, isc_stdtime_t now,
 			 isc_stdtime_t *inception, isc_stdtime_t *soaexpire,
@@ -6166,29 +6967,12 @@ zone_resigninc(dns_zone_t *zone) {
 		goto cleanup;
 	}
 
-	/* Increment SOA serial if we have made changes */
-	result = update_soa_serial(zone, db, version, zonediff.diff, zone->mctx,
-				   zone->updatemethod);
-	if (result != ISC_R_SUCCESS) {
-		dns_zone_log(zone, ISC_LOG_ERROR,
-			     "zone_resigninc:update_soa_serial -> %s",
-			     isc_result_totext(result));
-		goto cleanup;
-	}
-
 	/*
-	 * Generate maximum life time signatures so that the above loop
-	 * termination is sensible.
+	 * Update the SOA and ZONEMD records and sign them.
 	 */
-	result = add_sigs(db, version, &zone->origin, zone, dns_rdatatype_soa,
-			  zonediff.diff, zone_keys, nkeys, zone->mctx, now,
-			  inception, soaexpire);
-	if (result != ISC_R_SUCCESS) {
-		dns_zone_log(zone, ISC_LOG_ERROR,
-			     "zone_resigninc:add_sigs -> %s",
-			     isc_result_totext(result));
-		goto cleanup;
-	}
+	CHECK(zone_update_soa_and_zonemd(zone, __func__, db, version, &zonediff,
+					 zone_keys, nkeys, now, inception,
+					 soaexpire, true));
 
 	/* Write changes to journal file. */
 	CHECK(zone_journal(zone, zonediff.diff, NULL, "zone_resigninc"));
@@ -7858,33 +8642,12 @@ skip_removals:
 		goto closeversion;
 	}
 
-	result = del_sigs(zone, db, version, &zone->origin, dns_rdatatype_soa,
-			  &zonediff, zone_keys, nkeys, now, false);
-	if (result != ISC_R_SUCCESS) {
-		dnssec_log(zone, ISC_LOG_ERROR,
-			   "zone_nsec3chain:del_sigs -> %s",
-			   isc_result_totext(result));
-		goto cleanup;
-	}
-
-	result = update_soa_serial(zone, db, version, zonediff.diff, zone->mctx,
-				   zone->updatemethod);
-	if (result != ISC_R_SUCCESS) {
-		dnssec_log(zone, ISC_LOG_ERROR,
-			   "zone_nsec3chain:update_soa_serial -> %s",
-			   isc_result_totext(result));
-		goto cleanup;
-	}
-
-	result = add_sigs(db, version, &zone->origin, zone, dns_rdatatype_soa,
-			  zonediff.diff, zone_keys, nkeys, zone->mctx, now,
-			  inception, soaexpire);
-	if (result != ISC_R_SUCCESS) {
-		dnssec_log(zone, ISC_LOG_ERROR,
-			   "zone_nsec3chain:add_sigs -> %s",
-			   isc_result_totext(result));
-		goto cleanup;
-	}
+	/*
+	 * Update the SOA and ZONEMD records and sign them.
+	 */
+	CHECK(zone_update_soa_and_zonemd(zone, __func__, db, version, &zonediff,
+					 zone_keys, nkeys, now, inception,
+					 soaexpire, false));
 
 	/* Write changes to journal file. */
 	CHECK(zone_journal(zone, zonediff.diff, NULL, "zone_nsec3chain"));
@@ -8200,6 +8963,164 @@ cleanup:
 	return false;
 }
 
+static isc_result_t
+dummy_zonemd(dns_rdata_t *rdata, dns_rdataclass_t rdclass, unsigned char scheme,
+	     unsigned char digest_type, unsigned char *buf, size_t length) {
+	dns_rdata_zonemd_t zonemd;
+	unsigned char digest[ISC_SHA512_DIGESTLENGTH] = { 0 };
+	isc_buffer_t b;
+
+	zonemd.common.rdclass = rdclass;
+	zonemd.common.rdtype = dns_rdatatype_zonemd;
+	zonemd.serial = 0;
+	zonemd.scheme = scheme;
+	zonemd.digest_type = digest_type;
+	zonemd.digest = digest;
+
+	switch (digest_type) {
+	case DNS_ZONEMD_DIGEST_SHA384:
+		zonemd.length = ISC_SHA384_DIGESTLENGTH;
+		break;
+	case DNS_ZONEMD_DIGEST_SHA512:
+		zonemd.length = ISC_SHA512_DIGESTLENGTH;
+		break;
+	default:
+		UNREACHABLE();
+	}
+
+	isc_buffer_init(&b, buf, length);
+	return dns_rdata_fromstruct(rdata, rdclass, dns_rdatatype_zonemd,
+				    &zonemd, &b);
+}
+
+static isc_result_t
+setup_zonemd(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *version,
+	     dns_diff_t *diff) {
+	isc_result_t result;
+	dns_dbnode_t *node = NULL;
+	dns_rdata_zonemd_t zonemd;
+	dns_rdataset_t zmset = DNS_RDATASET_INIT;
+	unsigned char zmbuf[DNS_ZONEMD_BUFFERSIZE];
+	bool present[DNS_ZONEMD_DIGEST_MAX] = { 0 };
+	dns_ttl_t ttl = 0;
+
+	uint8_t *scheme = dns_kasp_zonemd_scheme(zone->kasp);
+	uint8_t *digest_type = dns_kasp_zonemd_digest(zone->kasp);
+
+	/*
+	 * No zonemd processing specified.
+	 */
+	if (scheme[0] == 0) {
+		return ISC_R_SUCCESS;
+	}
+
+	CHECK(dns_db_getoriginnode(db, &node));
+
+	/* Is there already a ZONEMD? */
+	result = dns_db_findrdataset(db, node, version, dns_rdatatype_zonemd, 0,
+				     0, &zmset, NULL);
+	if (result == ISC_R_SUCCESS) {
+		ttl = zmset.ttl;
+	}
+
+	/*
+	 * Delete existing ZONEMD records that don't meet policy.
+	 */
+	if (result == ISC_R_SUCCESS && scheme[0] != 0) {
+		DNS_RDATASET_FOREACH(&zmset) {
+			dns_rdata_t zr = DNS_RDATA_INIT;
+			bool found = false;
+
+			dns_rdataset_current(&zmset, &zr);
+
+			/*
+			 * DNS_ZONEMD_SCHEME_MAX => delete everything.
+			 */
+			if (scheme[0] != DNS_ZONEMD_SCHEME_MAX) {
+				(void)dns_rdata_tostruct(&zr, &zonemd);
+
+				for (size_t i = 0; scheme[i] != 0; i++) {
+					if (zonemd.scheme == scheme[i] &&
+					    zonemd.digest_type ==
+						    digest_type[i])
+					{
+						present[i] = true;
+						found = true;
+					}
+				}
+
+				if (found) {
+					continue;
+				}
+			}
+
+			/*
+			 * Either there's a scheme/digest_type mismatch,
+			 * or ZONEMD is being removed.
+			 */
+			CHECK(update_one_rr(db, version, diff, DNS_DIFFOP_DEL,
+					    &zone->origin, ttl, &zr));
+		}
+	} else if (result == ISC_R_NOTFOUND) {
+		result = ISC_R_SUCCESS;
+	}
+
+	if (result != ISC_R_SUCCESS || scheme[0] == DNS_ZONEMD_SCHEME_MAX) {
+		CLEANUP(result);
+	}
+
+	if (!dns_rdataset_isassociated(&zmset)) {
+		/* Get the SOA TTL */
+		dns_rdataset_t soaset = DNS_RDATASET_INIT;
+		CHECK(dns_db_findrdataset(db, node, version, dns_rdatatype_soa,
+					  0, 0, &soaset, NULL));
+		ttl = soaset.ttl;
+		dns_rdataset_disassociate(&soaset);
+	}
+
+	/* ZONEMD was either not present or has been deleted: add a dummy */
+	for (size_t i = 0; scheme[i] != 0; i++) {
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+
+		if (present[i]) {
+			continue;
+		}
+
+		CHECK(dummy_zonemd(&rdata, zone->rdclass, scheme[i],
+				   digest_type[i], zmbuf, sizeof(zmbuf)));
+		CHECK(update_one_rr(db, version, diff, DNS_DIFFOP_ADD,
+				    &zone->origin, ttl, &rdata));
+	}
+
+cleanup:
+	dns_rdataset_cleanup(&zmset);
+	if (node != NULL) {
+		dns_db_detachnode(&node);
+	}
+
+	return result;
+}
+
+static isc_result_t
+add_chains(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *ver,
+	   dns_diff_t *diff) {
+	dns_name_t *origin;
+	bool build_nsec3;
+	isc_result_t result;
+
+	origin = dns_db_origin(db);
+	CHECK(dns_private_chains(db, ver, zone->privatetype, NULL,
+				 &build_nsec3));
+	if (build_nsec3) {
+		CHECK(dns_nsec3_addnsec3sx(db, ver, origin, zone_nsecttl(zone),
+					   false, zone->privatetype, diff));
+	}
+	CHECK(updatesecure(db, ver, origin, zone_nsecttl(zone), true, diff));
+
+cleanup:
+	return result;
+}
+
 /*
  * Incrementally sign the zone using the keys requested.
  * Builds the NSEC chain if required.
@@ -8280,6 +9201,17 @@ zone_sign(dns_zone_t *zone) {
 			   "zone_sign:dns_zone_findkeys -> %s",
 			   isc_result_totext(result));
 		goto done;
+	}
+
+	if (zone->kasp != NULL) {
+		result = setup_zonemd(zone, db, version, &_sig_diff);
+		if (result != ISC_R_SUCCESS) {
+			dnssec_log(zone, ISC_LOG_ERROR,
+				   "zone_sign:setup_zonemd -> %s",
+				   isc_result_totext(result));
+			goto cleanup;
+		}
+		CHECK(add_chains(zone, db, version, &post_diff));
 	}
 
 	kasp = zone->kasp;
@@ -8636,35 +9568,15 @@ zone_sign(dns_zone_t *zone) {
 
 	commit = true;
 
-	result = del_sigs(zone, db, version, &zone->origin, dns_rdatatype_soa,
-			  &zonediff, zone_keys, nkeys, now, false);
-	if (result != ISC_R_SUCCESS) {
-		dnssec_log(zone, ISC_LOG_ERROR, "zone_sign:del_sigs -> %s",
-			   isc_result_totext(result));
-		goto done;
-	}
-
-	result = update_soa_serial(zone, db, version, zonediff.diff, zone->mctx,
-				   zone->updatemethod);
-	if (result != ISC_R_SUCCESS) {
-		dnssec_log(zone, ISC_LOG_ERROR,
-			   "zone_sign:update_soa_serial -> %s",
-			   isc_result_totext(result));
-		goto done;
-	}
-
 	/*
+	 * Update the SOA and ZONEMD records and sign them.
+	 *
 	 * Generate maximum life time signatures so that the above loop
 	 * termination is sensible.
 	 */
-	result = add_sigs(db, version, &zone->origin, zone, dns_rdatatype_soa,
-			  zonediff.diff, zone_keys, nkeys, zone->mctx, now,
-			  inception, soaexpire);
-	if (result != ISC_R_SUCCESS) {
-		dnssec_log(zone, ISC_LOG_ERROR, "zone_sign:add_sigs -> %s",
-			   isc_result_totext(result));
-		goto done;
-	}
+	CHECK(zone_update_soa_and_zonemd(zone, __func__, db, version, &zonediff,
+					 zone_keys, nkeys, now, inception,
+					 soaexpire, false));
 
 	/*
 	 * Write changes to journal file.
@@ -8863,7 +9775,7 @@ refresh_time(dns_zonefetch_t *fetch, bool retry) {
 	dns_rdata_rrsig_t sig;
 	isc_stdtime_t now;
 
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_KEY);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_KEY);
 
 	now = isc_stdtime_now();
 
@@ -8937,7 +9849,7 @@ minimal_update(dns_zonefetch_t *fetch, dns_dbversion_t *ver, dns_diff_t *diff) {
 	dns_zone_t *zone;
 	isc_stdtime_t now;
 
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_KEY);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_KEY);
 
 	now = isc_stdtime_now();
 	zone = fetch->zone;
@@ -8995,7 +9907,7 @@ revocable(dns_zonefetch_t *fetch, dns_rdata_keydata_t *keydata) {
 	dst_algorithm_t algorithm;
 
 	REQUIRE(fetch != NULL && keydata != NULL);
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_KEY);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_KEY);
 	REQUIRE(dns_rdataset_isassociated(&fetch->sigset));
 
 	keyname = dns_name(&fetch->name);
@@ -9053,7 +9965,7 @@ revocable(dns_zonefetch_t *fetch, dns_rdata_keydata_t *keydata) {
  */
 static isc_result_t
 keyfetch_start(dns_zonefetch_t *fetch) {
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_KEY);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_KEY);
 
 	fetch->qname = dns_name(&fetch->name);
 	fetch->qtype = dns_rdatatype_dnskey;
@@ -9063,7 +9975,7 @@ keyfetch_start(dns_zonefetch_t *fetch) {
 
 static void
 keyfetch_continue(dns_zonefetch_t *fetch) {
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_KEY);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_KEY);
 	/* No continue path for keyfetch exists. */
 	REQUIRE(0);
 }
@@ -9072,7 +9984,7 @@ static void
 keyfetch_cleanup(dns_zonefetch_t *fetch) {
 	dns_keyfetch_t *kfetch = NULL;
 
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_KEY);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_KEY);
 
 	kfetch = &fetch->fetchdata.keyfetch;
 
@@ -9116,14 +10028,14 @@ keyfetch_done(dns_zonefetch_t *fetch, isc_result_t eresult) {
 	bool skipped[256] = { false };
 
 	REQUIRE(fetch != NULL);
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_KEY);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_KEY);
 	REQUIRE(DNS_ZONE_VALID(fetch->zone));
 	REQUIRE(LOCKED_ZONE(fetch->zone));
 
 	kfetch = &fetch->fetchdata.keyfetch;
 	zone = fetch->zone;
 
-	zone->fetchcount[ZONEFETCHTYPE_KEY]--;
+	zone->fetchcount[DNS_ZONEFETCHTYPE_KEY]--;
 
 	if (fetch->canceled) {
 		if (!DNS_ZONE_FLAG(zone, DNS_ZONEFLG_EXITING)) {
@@ -9160,7 +10072,7 @@ keyfetch_done(dns_zonefetch_t *fetch, isc_result_t eresult) {
 
 	CHECK(dns_db_newversion(kfetch->db, &ver));
 
-	alldone = (zone->fetchcount[ZONEFETCHTYPE_KEY] == 0);
+	alldone = (zone->fetchcount[DNS_ZONEFETCHTYPE_KEY] == 0);
 
 	if (alldone) {
 		DNS_ZONE_CLRFLAG(zone, DNS_ZONEFLG_REFRESHING);
@@ -9852,7 +10764,7 @@ zone_refreshkeys(dns_zone_t *zone) {
 				.options = DNS_FETCHOPT_NOVALIDATE |
 					   DNS_FETCHOPT_UNSHARED |
 					   DNS_FETCHOPT_NOCACHED,
-				.fetchtype = ZONEFETCHTYPE_KEY,
+				.fetchtype = DNS_ZONEFETCHTYPE_KEY,
 				.fetchmethods =
 					(dns_zonefetch_methods_t){
 						.start_fetch = keyfetch_start,
@@ -9865,14 +10777,12 @@ zone_refreshkeys(dns_zone_t *zone) {
 			};
 			isc_mem_attach(zone->mctx, &fetch->mctx);
 
-			zone->fetchcount[ZONEFETCHTYPE_KEY]++;
-
 			kfetch = &fetch->fetchdata.keyfetch;
 			dns_rdataset_init(&kfetch->keydataset);
 			dns_rdataset_clone(kdset, &kfetch->keydataset);
 			dns_db_attach(db, &kfetch->db);
 
-			dns_zonefetch_schedule(fetch, name);
+			zone_schedulefetch(zone, fetch, name);
 
 			if (isc_log_wouldlog(ISC_LOG_DEBUG(3))) {
 				char namebuf[DNS_NAME_FORMATSIZE];
@@ -14064,12 +14974,19 @@ dns_zone_dnskey_inuse(dns_zone_t *zone, dns_rdata_t *rdata, bool *inuse) {
 static isc_result_t
 sync_secure_journal(dns_zone_t *zone, dns_zone_t *raw, dns_journal_t *journal,
 		    uint32_t start, uint32_t end, dns_difftuple_t **soatuplep,
-		    dns_diff_t *diff) {
+		    dns_diff_t *diff, dns_db_t *db, dns_dbversion_t *version) {
 	isc_result_t result;
 	dns_diff_t pending;
 	dns_difftuple_t *tuple = NULL;
+	dns_difftuple_t *soatuple = NULL;
 	dns_diffop_t op = DNS_DIFFOP_ADD;
+	dns_rdataset_t rdataset = DNS_RDATASET_INIT;
 	int n_soa = 0;
+	bool add_zonemd[DNS_ZONEMD_DIGEST_MAX] = { 0 };
+	bool delete_zonemd[DNS_ZONEMD_DIGEST_MAX] = { 0 };
+	bool zonemd_ttl_set = false;
+	uint32_t zonemd_ttl = 0;
+	dns_dbnode_t *node = NULL;
 
 	REQUIRE(soatuplep != NULL);
 
@@ -14094,12 +15011,12 @@ sync_secure_journal(dns_zone_t *zone, dns_zone_t *raw, dns_journal_t *journal,
 				/*
 				 * Save the latest raw SOA record.
 				 */
-				if (*soatuplep != NULL) {
-					dns_difftuple_free(soatuplep);
+				if (soatuple != NULL) {
+					dns_difftuple_free(&soatuple);
 				}
 				dns_difftuple_create(diff->mctx, DNS_DIFFOP_ADD,
 						     name, ttl, rdata,
-						     soatuplep);
+						     &soatuple);
 			}
 			if (n_soa == 3) {
 				n_soa = 1;
@@ -14130,6 +15047,41 @@ sync_secure_journal(dns_zone_t *zone, dns_zone_t *raw, dns_journal_t *journal,
 		{
 			continue;
 		}
+
+		/*
+		 * Filter unsupported ZONEMD records that named cannot
+		 * regenerate.  Also track if we should add/delete supported
+		 * ZONEMD records.
+		 */
+		if (rdata->type == dns_rdatatype_zonemd &&
+		    dns_name_equal(name, &zone->origin))
+		{
+			if (dns_zonemd_supported(rdata)) {
+				dns_rdata_zonemd_t zonemd;
+				dns_rdata_tostruct(rdata, &zonemd);
+				switch (zonemd.scheme) {
+				case DNS_ZONEMD_SCHEME_SIMPLE:
+					delete_zonemd[zonemd.digest_type] =
+						n_soa == 1;
+					add_zonemd[zonemd.digest_type] =
+						n_soa == 2;
+					if (n_soa == 2) {
+						zonemd_ttl = ttl;
+						zonemd_ttl_set = true;
+					}
+					break;
+				default:
+					dns_zone_log(raw, ISC_LOG_ERROR,
+						     "Unsuppported ZONEMD "
+						     "scheme: %u",
+						     zonemd.scheme);
+					CLEANUP(ISC_R_NOTIMPLEMENTED);
+					break;
+				}
+			}
+			continue;
+		}
+
 		/*
 		 * Allow DNSKEY, CDNSKEY, CDS because users should be able to
 		 * update the zone with these records from a different provider,
@@ -14137,9 +15089,8 @@ sync_secure_journal(dns_zone_t *zone, dns_zone_t *raw, dns_journal_t *journal,
 		 */
 		if (dns_rdatatype_iskeymaterial(rdata->type)) {
 			bool inuse = false;
-			isc_result_t r = dns_zone_dnskey_inuse(zone, rdata,
-							       &inuse);
-			if (r == ISC_R_SUCCESS && inuse) {
+			result = dns_zone_dnskey_inuse(zone, rdata, &inuse);
+			if (result == ISC_R_SUCCESS && inuse) {
 				continue;
 			}
 		}
@@ -14149,12 +15100,103 @@ sync_secure_journal(dns_zone_t *zone, dns_zone_t *raw, dns_journal_t *journal,
 		dns_difftuple_create(diff->mctx, op, name, ttl, rdata, &tuple);
 		dns_diff_append(&pending, &tuple);
 	}
-	if (result == ISC_R_NOMORE) {
-		result = ISC_R_SUCCESS;
+
+	if (result != ISC_R_NOMORE) {
+		CHECK(result);
 	}
 
-cleanup:
+	/*
+	 * If the ZONEMD TTL is changing update it othewise find the current TTL
+	 * if there isn't one the SOA's TTL.
+	 */
+	CHECK(dns_db_getoriginnode(db, &node));
+	result = dns_db_findrdataset(db, node, version, dns_rdatatype_zonemd, 0,
+				     0, &rdataset, NULL);
+	if (result == ISC_R_SUCCESS) {
+		if (zonemd_ttl_set && zonemd_ttl != rdataset.ttl) {
+			DNS_RDATASET_FOREACH(&rdataset) {
+				dns_rdata_t rdata = DNS_RDATA_INIT;
+				dns_rdataset_current(&rdataset, &rdata);
+				dns_difftuple_create(diff->mctx, DNS_DIFFOP_DEL,
+						     &zone->origin,
+						     rdataset.ttl, &rdata,
+						     &tuple);
+				dns_diff_append(&pending, &tuple);
+				dns_difftuple_create(diff->mctx, DNS_DIFFOP_DEL,
+						     &zone->origin, zonemd_ttl,
+						     &rdata, &tuple);
+				dns_diff_append(&pending, &tuple);
+			}
+		} else {
+			zonemd_ttl = rdataset.ttl;
+		}
+	} else {
+		dns_rdataset_cleanup(&rdataset);
+		result = dns_db_findrdataset(db, node, version,
+					     dns_rdatatype_soa, 0, 0, &rdataset,
+					     NULL);
+		if (result == ISC_R_SUCCESS) {
+			zonemd_ttl = rdataset.ttl;
+		}
+	}
+	dns_rdataset_cleanup(&rdataset);
+	dns_db_detachnode(&node);
+
+	for (size_t i = 0; i < ARRAY_SIZE(add_zonemd); i++) {
+		if (add_zonemd[i] && delete_zonemd[i]) {
+			/* ZONEMD for this digest type is unchanged */
+		} else if (delete_zonemd[i]) {
+			/* Delete matching current ZONEMD */
+			CHECK(dns_db_getoriginnode(db, &node));
+			result = dns_db_findrdataset(db, node, version,
+						     dns_rdatatype_zonemd, 0, 0,
+						     &rdataset, NULL);
+			if (result != ISC_R_SUCCESS) {
+				/* There's already no ZONEMD */
+				dns_rdataset_cleanup(&rdataset);
+				dns_db_detachnode(&node);
+				continue;
+			}
+			DNS_RDATASET_FOREACH(&rdataset) {
+				dns_rdata_zonemd_t zonemd;
+				dns_rdata_t rdata = DNS_RDATA_INIT;
+				dns_rdataset_current(&rdataset, &rdata);
+				dns_rdata_tostruct(&rdata, &zonemd);
+				if (zonemd.scheme != DNS_ZONEMD_SCHEME_SIMPLE ||
+				    zonemd.digest_type != i)
+				{
+					continue;
+				}
+				dns_difftuple_create(diff->mctx, DNS_DIFFOP_DEL,
+						     &zone->origin, zonemd_ttl,
+						     &rdata, &tuple);
+				dns_diff_append(&pending, &tuple);
+			}
+			dns_rdataset_disassociate(&rdataset);
+			dns_db_detachnode(&node);
+		} else if (add_zonemd[i]) {
+			/* Add dummy ZONEMD */
+			dns_rdata_t rdata = DNS_RDATA_INIT;
+			unsigned char zmbuf[DNS_ZONEMD_BUFFERSIZE];
+			CHECK(dummy_zonemd(&rdata, zone->rdclass,
+					   DNS_ZONEMD_SCHEME_SIMPLE, i, zmbuf,
+					   sizeof(zmbuf)));
+			dns_difftuple_create(diff->mctx, DNS_DIFFOP_ADD,
+					     &zone->origin, zonemd_ttl, &rdata,
+					     &tuple);
+			dns_diff_append(&pending, &tuple);
+		}
+	}
+
 	dns_diff_appendlistminimal(diff, &pending);
+	*soatuplep = MOVE_OWNERSHIP(soatuple);
+	result = ISC_R_SUCCESS;
+
+cleanup:
+	dns_diff_clear(&pending);
+	if (soatuple != NULL) {
+		dns_difftuple_free(&soatuple);
+	}
 	return result;
 }
 
@@ -14322,6 +15364,19 @@ sync_secure_db(dns_zone_t *seczone, dns_zone_t *raw, dns_db_t *secdb,
 		    tuple->rdata.type == dns_rdatatype_rrsig ||
 		    tuple->rdata.type == dns_rdatatype_nsec3 ||
 		    tuple->rdata.type == dns_rdatatype_nsec3param)
+		{
+			dns_diff_unlink(diff, tuple);
+			dns_difftuple_free(&tuple);
+			continue;
+		}
+
+		/*
+		 * Filter unsupported ZONEMD records that named cannot
+		 * regenerate.
+		 */
+		if (tuple->rdata.type == dns_rdatatype_zonemd &&
+		    dns_name_equal(&tuple->name, &seczone->origin) &&
+		    !dns_zonemd_supported(&tuple->rdata))
 		{
 			dns_diff_unlink(diff, tuple);
 			dns_difftuple_free(&tuple);
@@ -14625,7 +15680,7 @@ inline_secure_bootstrap(dns_zone_t *zone) {
 	if (DNS_ZONE_FLAG(zone, DNS_ZONEFLG_EXITING) ||
 	    !dns__zone_inline_secure(zone))
 	{
-		CHECK(ISC_R_SHUTTINGDOWN);
+		CLEANUP(ISC_R_SHUTTINGDOWN);
 	}
 
 	ZONEDB_LOCK(&zone->raw->dblock, isc_rwlocktype_read);
@@ -14794,7 +15849,8 @@ inline_sync_run(dns_zone_t *zone) {
 	 * that fails, we recover by syncing up the databases directly.
 	 */
 	result = sync_secure_journal(zone, iss->raw, rjournal, start, end,
-				     &soatuple, &iss->diff);
+				     &soatuple, &iss->diff, iss->db,
+				     iss->newver);
 	if (result == DNS_R_UNCHANGED) {
 		LOCK_ZONE(zone);
 		zone->sourceserial = end;
@@ -14817,6 +15873,11 @@ inline_sync_run(dns_zone_t *zone) {
 	}
 
 	CHECK(dns_diff_apply(&iss->diff, iss->db, iss->newver));
+
+	/*
+	 * Set up the ZONEMD as specified in the policy.
+	 */
+	CHECK(setup_zonemd(zone, iss->db, iss->newver, &iss->diff));
 
 	if (soatuple != NULL) {
 		uint32_t oldserial;
@@ -15151,18 +16212,16 @@ restore_nsec3param(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *version,
 }
 
 static isc_result_t
-copy_non_dnssec_records(dns_db_t *db, dns_dbversion_t *version, dns_db_t *rawdb,
-			dns_dbiterator_t *dbiterator, unsigned int *oldserial) {
+copy_non_dnssec_records(isc_mem_t *mctx, dns_db_t *db, dns_dbversion_t *version,
+			dns_db_t *rawdb, dns_dbiterator_t *dbiterator,
+			unsigned int *oldserial) {
 	dns_dbnode_t *rawnode = NULL, *node = NULL;
 	dns_fixedname_t fixed;
 	dns_name_t *name = dns_fixedname_initname(&fixed);
 	dns_rdatasetiter_t *rdsit = NULL;
 	isc_result_t result;
 
-	result = dns_dbiterator_current(dbiterator, &rawnode, name);
-	if (result != ISC_R_SUCCESS) {
-		return ISC_R_SUCCESS;
-	}
+	CHECK(dns_dbiterator_current(dbiterator, &rawnode, name));
 
 	dns_dbiterator_pause(dbiterator);
 
@@ -15181,6 +16240,7 @@ copy_non_dnssec_records(dns_db_t *db, dns_dbversion_t *version, dns_db_t *rawdb,
 			dns_rdataset_disassociate(&rdataset);
 			continue;
 		}
+
 		/*
 		 * Allow DNSKEY, CDNSKEY, CDS because users should be able to
 		 * update the zone with these records from a different provider,
@@ -15190,14 +16250,74 @@ copy_non_dnssec_records(dns_db_t *db, dns_dbversion_t *version, dns_db_t *rawdb,
 		if (rdataset.type == dns_rdatatype_soa && oldserial != NULL) {
 			result = checkandaddsoa(db, node, version, name,
 						&rdataset, *oldserial);
+		} else if (rdataset.type == dns_rdatatype_zonemd &&
+			   dns_name_equal(name, dns_db_origin(db)))
+		{
+			dns_rdataset_t trdataset = DNS_RDATASET_INIT;
+			dns_rdatalist_t rdatalist;
+			size_t size = sizeof(dns_rdata_t) +
+				      DNS_ZONEMD_BUFFERSIZE;
+			bool found = false;
+
+			dns_rdatalist_init(&rdatalist);
+			rdatalist.rdclass = rdataset.rdclass;
+			rdatalist.type = rdataset.type;
+			rdatalist.ttl = rdataset.ttl;
+
+			/*
+			 * Create dummy records for all supported ZONEMD
+			 * digests, and filter out any unsupported ones.
+			 */
+			result = ISC_R_SUCCESS;
+			DNS_RDATASET_FOREACH(&rdataset) {
+				dns_rdata_t rdata = DNS_RDATA_INIT;
+				dns_rdata_zonemd_t zonemd;
+				dns_rdata_t *zmd = NULL;
+				unsigned char *zmbuf = NULL;
+
+				dns_rdataset_current(&rdataset, &rdata);
+				if (!dns_zonemd_supported(&rdata)) {
+					continue;
+				}
+
+				zmd = isc_mem_get(mctx, size);
+				zmbuf = (unsigned char *)(zmd + 1);
+
+				dns_rdata_tostruct(&rdata, &zonemd);
+				dns_rdata_init(zmd);
+				result = dummy_zonemd(zmd, rdata.rdclass,
+						      zonemd.scheme,
+						      zonemd.digest_type, zmbuf,
+						      DNS_ZONEMD_BUFFERSIZE);
+				if (result != ISC_R_SUCCESS) {
+					if (zmd != NULL) {
+						isc_mem_put(mctx, zmd, size);
+					}
+					break;
+				}
+
+				ISC_LIST_APPEND(rdatalist.rdata, zmd, link);
+				found = true;
+			}
+
+			if (found) {
+				dns_rdatalist_tordataset(&rdatalist,
+							 &trdataset);
+				result = dns_db_addrdataset(db, node, version,
+							    0, &trdataset, 0,
+							    NULL);
+				dns_rdataset_disassociate(&trdataset);
+			}
+			ISC_LIST_FOREACH(rdatalist.rdata, rdata, link) {
+				ISC_LIST_UNLINK(rdatalist.rdata, rdata, link);
+				isc_mem_put(mctx, rdata, size);
+			}
 		} else {
 			result = dns_db_addrdataset(db, node, version, 0,
 						    &rdataset, 0, NULL);
 		}
 		dns_rdataset_disassociate(&rdataset);
-		if (result != ISC_R_SUCCESS) {
-			break;
-		}
+		CHECK(result);
 	}
 
 cleanup:
@@ -15259,8 +16379,8 @@ secure_db_create_from_raw(dns_zone_t *zone, dns_db_t *rawdb, dns_db_t **dbp) {
 	CHECK(dns_db_createiterator(rawdb, DNS_DB_NONSEC3, &dbiterator));
 
 	DNS_DBITERATOR_FOREACH(dbiterator) {
-		CHECK(copy_non_dnssec_records(db, version, rawdb, dbiterator,
-					      oldserialp));
+		CHECK(copy_non_dnssec_records(zone->mctx, db, version, rawdb,
+					      dbiterator, oldserialp));
 	}
 	dns_dbiterator_destroy(&dbiterator);
 
@@ -16941,7 +18061,15 @@ sign_apex(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *ver,
 		dnssec_log(zone, ISC_LOG_ERROR,
 			   "sign_apex:dns__zone_updatesigs -> %s",
 			   isc_result_totext(result));
+		CLEANUP(result);
 	}
+
+	/*
+	 * Update the SOA and ZONEMD records and sign them.
+	 */
+	CHECK(zone_update_soa_and_zonemd(zone, __func__, db, ver, zonediff,
+					 zone_keys, nkeys, now, inception,
+					 soaexpire, false));
 
 cleanup:
 	for (i = 0; i < nkeys; i++) {
@@ -17003,26 +18131,6 @@ signed_with_alg(dns_rdataset_t *rdataset, dst_algorithm_t alg) {
 	}
 
 	return false;
-}
-
-static isc_result_t
-add_chains(dns_zone_t *zone, dns_db_t *db, dns_dbversion_t *ver,
-	   dns_diff_t *diff) {
-	dns_name_t *origin;
-	bool build_nsec3;
-	isc_result_t result;
-
-	origin = dns_db_origin(db);
-	CHECK(dns_private_chains(db, ver, zone->privatetype, NULL,
-				 &build_nsec3));
-	if (build_nsec3) {
-		CHECK(dns_nsec3_addnsec3sx(db, ver, origin, zone_nsecttl(zone),
-					   false, zone->privatetype, diff));
-	}
-	CHECK(updatesecure(db, ver, origin, zone_nsecttl(zone), true, diff));
-
-cleanup:
-	return result;
 }
 
 static void
@@ -17902,7 +19010,7 @@ static isc_result_t
 nsfetch_start(dns_zonefetch_t *fetch) {
 	dns_nsfetch_t *nsfetch;
 
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_NS);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_NS);
 
 	nsfetch = &fetch->fetchdata.nsfetch;
 
@@ -17930,13 +19038,13 @@ static void
 nsfetch_continue(dns_zonefetch_t *fetch) {
 	dns_zone_t *zone = fetch->zone;
 
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_NS);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_NS);
 
 #ifdef ENABLE_AFL
 	if (!dns_fuzzing_resolver) {
 #endif /* ifdef ENABLE_AFL */
 		LOCK_ZONE(zone);
-		zone->fetchcount[ZONEFETCHTYPE_NS]++;
+		zone->fetchcount[DNS_ZONEFETCHTYPE_NS]++;
 
 		dns_zonefetch_reschedule(fetch);
 
@@ -17953,7 +19061,7 @@ nsfetch_continue(dns_zonefetch_t *fetch) {
 
 static void
 nsfetch_cleanup(dns_zonefetch_t *fetch) {
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_NS);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_NS);
 }
 
 /*
@@ -17971,7 +19079,7 @@ nsfetch_checkds(dns_zonefetch_t *fetch, isc_result_t eresult) {
 	dns_rdataset_t *nsrrset = NULL;
 
 	REQUIRE(fetch != NULL);
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_NS);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_NS);
 	REQUIRE(DNS_ZONE_VALID(fetch->zone));
 	REQUIRE(LOCKED_ZONE(fetch->zone));
 
@@ -17980,7 +19088,7 @@ nsfetch_checkds(dns_zonefetch_t *fetch, isc_result_t eresult) {
 	nsrrset = &fetch->rrset;
 	pname = &nsfetch->pname;
 
-	zone->fetchcount[ZONEFETCHTYPE_NS]--;
+	zone->fetchcount[DNS_ZONEFETCHTYPE_NS]--;
 
 	if (fetch->canceled) {
 		return eresult;
@@ -18114,7 +19222,7 @@ zone_checkds(dns_zone_t *zone) {
 		fetch = isc_mem_get(zone->mctx, sizeof(dns_zonefetch_t));
 		*fetch = (dns_zonefetch_t){
 			.zone = zone,
-			.fetchtype = ZONEFETCHTYPE_NS,
+			.fetchtype = DNS_ZONEFETCHTYPE_NS,
 			.fetchmethods =
 				(dns_zonefetch_methods_t){
 					.start_fetch = nsfetch_start,
@@ -18125,21 +19233,17 @@ zone_checkds(dns_zone_t *zone) {
 		};
 		isc_mem_attach(zone->mctx, &fetch->mctx);
 
-		LOCK_ZONE(zone);
-		zone->fetchcount[ZONEFETCHTYPE_NS]++;
-
 		nsfetch = &fetch->fetchdata.nsfetch;
 		dns_name_init(&nsfetch->pname);
 		dns_name_clone(&zone->origin, &nsfetch->pname);
 
-		dns_zonefetch_schedule(fetch, &zone->origin);
+		dns_zone_schedulefetch(zone, fetch, &zone->origin);
 
 		if (isc_log_wouldlog(ISC_LOG_DEBUG(3))) {
 			dnssec_log(
 				zone, ISC_LOG_DEBUG(3),
 				"Creating parent NS fetch in zone_checkds()");
 		}
-		UNLOCK_ZONE(zone);
 #ifdef ENABLE_AFL
 	}
 #endif /* ifdef ENABLE_AFL */
@@ -18156,7 +19260,7 @@ dsyncfetch_start(dns_zonefetch_t *fetch) {
 	unsigned int nlabels;
 	isc_result_t result;
 
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_DSYNC);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_DSYNC);
 	REQUIRE(DNS_ZONE_VALID(zone));
 
 	dsyncfetch = &fetch->fetchdata.dsyncfetch;
@@ -18204,7 +19308,7 @@ static void
 dsyncfetch_continue(dns_zonefetch_t *fetch) {
 	dns_zone_t *zone;
 
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_DSYNC);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_DSYNC);
 	REQUIRE(DNS_ZONE_VALID(fetch->zone));
 
 	zone = fetch->zone;
@@ -18213,7 +19317,7 @@ dsyncfetch_continue(dns_zonefetch_t *fetch) {
 	if (!dns_fuzzing_resolver) {
 #endif /* ifdef ENABLE_AFL */
 		LOCK_ZONE(zone);
-		zone->fetchcount[ZONEFETCHTYPE_DSYNC]++;
+		zone->fetchcount[DNS_ZONEFETCHTYPE_DSYNC]++;
 
 		dns_zonefetch_reschedule(fetch);
 
@@ -18230,7 +19334,7 @@ dsyncfetch_continue(dns_zonefetch_t *fetch) {
 
 static void
 dsyncfetch_cleanup(dns_zonefetch_t *fetch) {
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_DSYNC);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_DSYNC);
 }
 
 /*
@@ -18251,7 +19355,7 @@ dsyncfetch_done(dns_zonefetch_t *fetch, isc_result_t eresult) {
 	dns_name_t *target = dns_fixedname_initname(&fixed);
 
 	REQUIRE(fetch != NULL);
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_DSYNC);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_DSYNC);
 	REQUIRE(DNS_ZONE_VALID(fetch->zone));
 	REQUIRE(LOCKED_ZONE(fetch->zone));
 
@@ -18260,7 +19364,7 @@ dsyncfetch_done(dns_zonefetch_t *fetch, isc_result_t eresult) {
 	rrset = &fetch->rrset;
 	dsyncname = dns_name(&dsyncfetch->dsyncname);
 
-	zone->fetchcount[ZONEFETCHTYPE_DSYNC]--;
+	zone->fetchcount[DNS_ZONEFETCHTYPE_DSYNC]--;
 
 	if (fetch->canceled) {
 		return eresult;
@@ -18401,7 +19505,7 @@ nsfetch_dsync(dns_zonefetch_t *fetch, isc_result_t eresult) {
 	char pnamebuf[DNS_NAME_FORMATSIZE];
 
 	REQUIRE(fetch != NULL);
-	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_NS);
+	REQUIRE(fetch->fetchtype == DNS_ZONEFETCHTYPE_NS);
 	REQUIRE(DNS_ZONE_VALID(fetch->zone));
 	REQUIRE(LOCKED_ZONE(fetch->zone));
 
@@ -18409,7 +19513,7 @@ nsfetch_dsync(dns_zonefetch_t *fetch, isc_result_t eresult) {
 	zone = fetch->zone;
 	pname = &nsfetch->pname;
 
-	zone->fetchcount[ZONEFETCHTYPE_NS]--;
+	zone->fetchcount[DNS_ZONEFETCHTYPE_NS]--;
 
 	if (fetch->canceled) {
 		return eresult;
@@ -18440,7 +19544,7 @@ nsfetch_dsync(dns_zonefetch_t *fetch, isc_result_t eresult) {
 		zfetch = isc_mem_get(zone->mctx, sizeof(dns_zonefetch_t));
 		*zfetch = (dns_zonefetch_t){
 			.zone = zone,
-			.fetchtype = ZONEFETCHTYPE_DSYNC,
+			.fetchtype = DNS_ZONEFETCHTYPE_DSYNC,
 			.fetchmethods =
 				(dns_zonefetch_methods_t){
 					.start_fetch = dsyncfetch_start,
@@ -18451,13 +19555,11 @@ nsfetch_dsync(dns_zonefetch_t *fetch, isc_result_t eresult) {
 		};
 		isc_mem_attach(zone->mctx, &zfetch->mctx);
 
-		zone->fetchcount[ZONEFETCHTYPE_DSYNC]++;
-
 		dsyncfetch = &zfetch->fetchdata.dsyncfetch;
 		dns_name_init(&dsyncfetch->pname);
 		dns_name_clone(pname, &dsyncfetch->pname);
 
-		dns_zonefetch_schedule(zfetch, &zone->origin);
+		zone_schedulefetch(zone, zfetch, &zone->origin);
 
 		if (isc_log_wouldlog(ISC_LOG_DEBUG(3))) {
 			dnssec_log(zone, ISC_LOG_DEBUG(3),
@@ -18508,7 +19610,7 @@ zone_notifycds(dns_zone_t *zone, isc_time_t *now) {
 		fetch = isc_mem_get(zone->mctx, sizeof(dns_zonefetch_t));
 		*fetch = (dns_zonefetch_t){
 			.zone = zone,
-			.fetchtype = ZONEFETCHTYPE_NS,
+			.fetchtype = DNS_ZONEFETCHTYPE_NS,
 			.fetchmethods =
 				(dns_zonefetch_methods_t){
 					.start_fetch = nsfetch_start,
@@ -18519,21 +19621,17 @@ zone_notifycds(dns_zone_t *zone, isc_time_t *now) {
 		};
 		isc_mem_attach(zone->mctx, &fetch->mctx);
 
-		LOCK_ZONE(zone);
-		zone->fetchcount[ZONEFETCHTYPE_NS]++;
-
 		nsfetch = &fetch->fetchdata.nsfetch;
 		dns_name_init(&nsfetch->pname);
 		dns_name_clone(&zone->origin, &nsfetch->pname);
 
-		dns_zonefetch_schedule(fetch, &zone->origin);
+		dns_zone_schedulefetch(zone, fetch, &zone->origin);
 
 		if (isc_log_wouldlog(ISC_LOG_DEBUG(3))) {
 			dnssec_log(
 				zone, ISC_LOG_DEBUG(3),
 				"Creating parent NS fetch in zone_notifycds()");
 		}
-		UNLOCK_ZONE(zone);
 #ifdef ENABLE_AFL
 	}
 #endif /* ifdef ENABLE_AFL */
@@ -18697,7 +19795,7 @@ zone_rekey(dns_zone_t *zone) {
 	bool notifycds = false;
 	bool offlineksk = false;
 	bool keymgr_done = false;
-	bool kasp_change = false;
+	bool kasp_change = false, zonemd_change = false;
 	uint8_t options = 0;
 	uint32_t sigval = 0;
 	dns_ttl_t ttl = 3600;
@@ -18967,6 +20065,10 @@ zone_rekey(dns_zone_t *zone) {
 		}
 	}
 
+	/* See if the ZONEMD policy has changed */
+	if (kasp != NULL) {
+		zonemd_change = dns_kasp_zonemd_changed(kasp, db, ver);
+	}
 	KASP_UNLOCK(kasp);
 
 	/*
@@ -19162,14 +20264,16 @@ zone_rekey(dns_zone_t *zone) {
 				   "allowed");
 		}
 
-		if (newactive || fullsign || sane_diff || kasp_change) {
+		if (newactive || fullsign || sane_diff || kasp_change ||
+		    zonemd_change)
+		{
 			CHECK(dns_diff_apply(&diff, db, ver));
 			CHECK(clean_nsec3param(zone, db, ver, &diff));
 			CHECK(add_signing_records(db, zone->privatetype, ver,
 						  &diff, newalg || fullsign));
-			CHECK(update_soa_serial(zone, db, ver, &diff, mctx,
-						zone->updatemethod));
+			CHECK(setup_zonemd(zone, db, ver, &diff));
 			CHECK(add_chains(zone, db, ver, &diff));
+			/* sign_apex also updates the soa and zonemd records */
 			CHECK(sign_apex(zone, db, ver, now, &diff, &zonediff));
 			CHECK(zone_journal(zone, zonediff.diff, NULL,
 					   "zone_rekey"));
@@ -20002,6 +21106,14 @@ zone_process_keydone(dns_zone_t *zone,
 		result = dns_update_signatures(&log, zone, db, oldver, newver,
 					       &diff,
 					       zone->sigvalidityinterval);
+		if (result == ISC_R_NOTFOUND) {
+			/* If signature update fails, update ZONEMD anyway */
+			isc_result_t tresult = dns_update_zonemd(db, newver,
+								 &diff);
+			if (tresult != ISC_R_NOTFOUND) {
+				CHECK(tresult);
+			}
+		}
 		if (!clear_pending) {
 			CHECK(result);
 		}
@@ -20315,6 +21427,16 @@ rss_post(dns_zone_t *zone, nsec3param_t *np) {
 					       zone->sigvalidityinterval);
 		if (result != ISC_R_NOTFOUND) {
 			CHECK(result);
+		} else {
+			/*
+			 * If dns_update_signatures() failed (e.g.,
+			 * because there are no zone keys) we still
+			 * try to update the ZONEMD.
+			 */
+			result = dns_update_zonemd(db, newver, &diff);
+			if (result != ISC_R_NOTFOUND) {
+				CHECK(result);
+			}
 		}
 		CHECK(zone_journal(zone, &diff, NULL, "setnsec3param"));
 		commit = true;
@@ -20731,6 +21853,15 @@ zone_process_setserial(dns_zone_t *zone,
 				       zone->sigvalidityinterval);
 	if (result != ISC_R_NOTFOUND) {
 		CHECK(result);
+	} else {
+		/*
+		 * If dns_update_signatures() failed (e.g., because there
+		 * are no zone keys) we still need to update the ZONEMD.
+		 */
+		result = dns_update_zonemd(db, newver, &diff);
+		if (result != ISC_R_NOTFOUND) {
+			CHECK(result);
+		}
 	}
 
 	/* Write changes to journal file. */
@@ -21041,4 +22172,29 @@ dns_zone_isexpired(dns_zone_t *zone) {
 	REQUIRE(DNS_ZONE_VALID(zone));
 
 	return DNS_ZONE_FLAG(zone, DNS_ZONEFLG_EXPIRED);
+}
+
+static void
+zone_schedulefetch(dns_zone_t *zone, dns_zonefetch_t *fetch, dns_name_t *name) {
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(fetch != NULL && fetch->fetchtype < DNS_ZONEFETCHTYPE_COUNT);
+
+	zone->fetchcount[fetch->fetchtype]++;
+	dns_zonefetch_schedule(fetch, name);
+}
+
+void
+dns_zone_schedulefetch(dns_zone_t *zone, dns_zonefetch_t *fetch,
+		       dns_name_t *name) {
+	LOCK_ZONE(zone);
+	zone_schedulefetch(zone, fetch, name);
+	UNLOCK_ZONE(zone);
+}
+
+void
+dns_zone_fetchdone(dns_zone_t *zone, dns_zonefetch_t *fetch) {
+	REQUIRE(DNS_ZONE_VALID(zone));
+	REQUIRE(fetch != NULL && fetch->fetchtype < DNS_ZONEFETCHTYPE_COUNT);
+
+	zone->fetchcount[fetch->fetchtype]--;
 }

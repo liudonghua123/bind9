@@ -611,7 +611,9 @@ setup_logging(FILE *errout) {
 		logconfig, "default_stderr", ISC_LOG_TOFILEDESC,
 		ISC_LOG_DYNAMIC, ISC_LOGDESTINATION_FILE(errout), 0,
 		ISC_LOGCATEGORY_DEFAULT, ISC_LOGMODULE_DEFAULT);
-
+	if (debug > 1) {
+		isc_log_setdebuglevel(debug - 1);
+	}
 	return ISC_R_SUCCESS;
 }
 

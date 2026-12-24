@@ -82,6 +82,8 @@ pytestmark = pytest.mark.extra_artifacts(
         "ns1/managed-keys.*",
         "ns3/legacy-keys.*",
         "ns3/dynamic-signed-inline-signing.kasp.db.signed.signed",
+        "ns3/template.db",
+        "ns3/zonemd.kasp.db",
         "ns4/purgekeys.conf",
         "ns4/purgekeys2.conf",
     ]
@@ -1955,3 +1957,153 @@ def test_root_case(ns1):
     expected = isctest.kasp.policy_to_properties(ttl=ttl, keys=keyprops)
     keys = isctest.kasp.keydir_to_keylist(zone, keydir)
     isctest.kasp.check_keys(zone, keys, expected)
+
+
+def test_kasp_zonemd(templates, ns3):
+    def soa_serial():
+        msg = isctest.query.create("zonemd.kasp", "soa")
+        res = isctest.query.tcp(msg, ns3.ip)
+        try:
+            isctest.check.noerror(res)
+            soa = res.get_rrset(res.answer, "zonemd.kasp", "in", "soa")
+        except Exception:  # pylint: disable=broad-except
+            return None
+        return soa[0].serial
+
+    # return the ZONEMD serial, and also check that the expected
+    # number of records are in the answer section.
+    def zonemd_serial(expected):
+        msg = isctest.query.create("zonemd.kasp", "zonemd")
+        res = isctest.query.tcp(msg, ns3.ip)
+        try:
+            isctest.check.noerror(res)
+            isctest.check.rr_count_eq(res.answer, expected)
+        except Exception:  # pylint: disable=broad-except
+            return None
+        zonemd = res.get_rrset(res.answer, "zonemd.kasp", "in", "zonemd")
+        return zonemd[0].serial
+
+    def zonemd_hash():
+        msg = isctest.query.create("zonemd.kasp", "zonemd")
+        res = isctest.query.tcp(msg, ns3.ip)
+        try:
+            isctest.check.noerror(res)
+            zonemd = res.get_rrset(res.answer, "zonemd.kasp", "in", "zonemd")
+        except Exception:  # pylint: disable=broad-except
+            return None
+        return zonemd[0].hash_algorithm
+
+    def check_serials():
+        return soa_serial() == zonemd_serial(3)
+
+    def check_zonemd(zone):
+        msg = isctest.query.create(zone, "zonemd")
+        res = isctest.query.tcp(msg, ns3.ip)
+        try:
+            isctest.check.noerror(res)
+            isctest.check.has_answer(res)
+        except Exception:  # pylint: disable=broad-except
+            return False
+        return True
+
+    def check_no_zonemd(zone):
+        msg = isctest.query.create(zone, "zonemd")
+        res = isctest.query.tcp(msg, ns3.ip)
+        try:
+            isctest.check.noerror(res)
+            isctest.check.empty_answer(res)
+        except Exception:  # pylint: disable=broad-except
+            return False
+        return True
+
+    with ns3.watch_log_from_start() as watcher:
+        watcher.wait_for_line("all zones loaded")
+
+    # we expect no ZONEMD records here
+    assert check_no_zonemd("zonemd.kasp")
+    assert check_no_zonemd("dynamic-zonemd.kasp")
+
+    # but we started out with one here
+    assert check_zonemd("maybe-zonemd.kasp")
+
+    # update the zone to use two hash algorithms...
+    templates.render("ns3/named-fips.conf", {"hashes": 2})
+    templates.render("ns3/zonemd.kasp.db", {"serial": 2}, newer=True)
+
+    # ZONEMD ought to be present in the dynamic zone after reload
+    with ns3.watch_log_from_here() as watcher:
+        ns3.reload()
+        watcher.wait_for_line("dynamic-zonemd.kasp/IN: zone_rekey done")
+
+    assert check_zonemd("dynamic-zonemd.kasp")
+
+    # and now the SOA and ZONEMD serial numbers should match, and
+    # there should be three records in the answer section (two ZONEMD,
+    # one for each algorithm, and one RRSIG)
+    isctest.run.retry_with_timeout(check_serials, timeout=5)
+
+    # update the zone and change the dnssec-policy to use only
+    # the default scheme/hash ("zonemd yes").
+    templates.render("ns3/named-fips.conf", {"hashes": 1})
+    templates.render("ns3/zonemd.kasp.db", {"serial": 3}, newer=True)
+    with ns3.watch_log_from_here() as watcher:
+        ns3.reload()
+        watcher.wait_for_line("all zones loaded")
+
+    # we now expect only two records: one ZONEMD, one RRSIG
+    def recheck_serials():
+        return soa_serial() == zonemd_serial(2)
+
+    isctest.run.retry_with_timeout(recheck_serials, timeout=5)
+
+    def check_sha384():
+        return zonemd_hash() == 1
+
+    def check_sha512():
+        return zonemd_hash() == 2
+
+    isctest.run.retry_with_timeout(check_sha384, timeout=5)
+
+    # update the zone again to use a specific hash ("zonemd simple sha512")
+    templates.render("ns3/named-fips.conf", {"hashes": 512})
+    templates.render("ns3/zonemd.kasp.db", {"serial": 4}, newer=True)
+    with ns3.watch_log_from_here() as watcher:
+        ns3.reload()
+        watcher.wait_for_line("all zones loaded")
+
+    # we still expect two records...
+    isctest.run.retry_with_timeout(recheck_serials, timeout=5)
+
+    # and hash SHA512
+    isctest.run.retry_with_timeout(check_sha512, timeout=5)
+
+    # update the zone and change the dnssec-policy to "zonemd no"
+    templates.render("ns3/named-fips.conf", {"hashes": 0})
+    templates.render("ns3/zonemd.kasp.db", {"serial": 5}, newer=True)
+    with ns3.watch_log_from_here() as watcher:
+        ns3.reload()
+        watcher.wait_for_all(
+            [
+                "zone zonemd.kasp/IN (signed): zone_rekey done",
+                "zone_needdump: zone dynamic-zonemd.kasp/IN: enter",
+            ]
+        )
+
+    # we now expect no ZONEMD records
+    assert check_no_zonemd("zonemd.kasp")
+    assert check_no_zonemd("dynamic-zonemd.kasp")
+
+    # during the reloads, this should have been changed to have no
+    # zonemd policy, which means the existing ZONEMD records should have
+    # been left in place.
+    assert check_zonemd("maybe-zonemd.kasp")
+
+    # refresh the keys a few times, nothing should happen
+    msg = isctest.query.create("maybe-zonemd.kasp", "zonemd")
+    res1 = isctest.query.tcp(msg, ns3.ip)
+
+    ns3.rndc("loadkeys maybe-zonemd.kasp")
+    ns3.rndc("loadkeys maybe-zonemd.kasp")
+
+    res2 = isctest.query.tcp(msg, ns3.ip)
+    isctest.check.same_answer(res1, res2)

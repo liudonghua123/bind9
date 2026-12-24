@@ -253,6 +253,97 @@ n=$((n + 1))
 test "$ret" -eq 0 || echo_i "failed"
 status=$((status + ret))
 
+echo_ic "check that dnssec-signzone updates a ZONEMD record ($n)"
+ret=0
+(
+  cd signer/general || exit 1
+  rm -f signed.zone.$n
+  $SIGNER -f signed.zone.$n -o example.com. test14.db >signer.out.$n
+  # serial field is now 90000
+  count=$(grep -c "ZONEMD.90000 1 1 " signed.zone.$n)
+  test $count -eq 1 || exit 1
+  count=$(grep -c "RRSIG.ZONEMD" signed.zone.$n)
+  test $count -eq 1 || exit 1
+  test -f signed.zone.$n
+) || ret=1
+n=$((n + 1))
+test "$ret" -eq 0 || echo_i "failed"
+status=$((status + ret))
+
+echo_ic "check that dnssec-signzone updates both ZONEMD records ($n)"
+ret=0
+(
+  cd signer/general || exit 1
+  rm -f signed.zone.$n
+  $SIGNER -f signed.zone.$n -o example.com. test15.db >signer.out.$n
+  # serial field is now 90000
+  count=$(grep -c "ZONEMD.90000 1 1 " signed.zone.$n)
+  test $count -eq 1 || exit 1
+  # serial field is now 90000
+  count=$(grep -c "ZONEMD.90000 1 2 " signed.zone.$n)
+  test $count -eq 1 || exit 1
+  count=$(grep -c "RRSIG.ZONEMD" signed.zone.$n)
+  test $count -eq 1 || exit 1
+  test -f signed.zone.$n
+) || ret=1
+n=$((n + 1))
+test "$ret" -eq 0 || echo_i "failed"
+status=$((status + ret))
+
+echo_ic "check that dnssec-signzone -Z none removes ZONEMD records ($n)"
+ret=0
+(
+  cd signer/general || exit 1
+  rm -f signed.zone.$n
+  $SIGNER -Z none -O full -f signed.zone.$n -o example.com. test14.db >signer.out.$n
+  count=$(grep -c 'example.com. SOA RRSIG NSEC DNSKEY$' signed.zone.$n) || exit 1
+  test $count -eq 1 || exit 1
+  count=$(grep -c "[[:space:]]IN[[:space:]]ZONEMD" signed.zone.$n)
+  test $count -eq 1 && exit 1
+  count=$(grep -c "[[:space:]]IN[[:space:]]RRSIG[[:space:]]ZONEMD" signed.zone.$n)
+  test $count -eq 1 && exit 1
+  test -f signed.zone.$n
+) || ret=1
+n=$((n + 1))
+test "$ret" -eq 0 || echo_i "failed"
+status=$((status + ret))
+
+echo_ic "check that dnssec-signzone -Z none -Z - keeps one ZONEMD record ($n)"
+ret=0
+(
+  cd signer/general || exit 1
+  rm -f signed.zone.$n
+  $SIGNER -Z none -Z - -O full -f signed.zone.$n -o example.com. test14.db >signer.out.$n
+  count=$(grep -c 'example\.com\. SOA RRSIG NSEC DNSKEY ZONEMD$' signed.zone.$n) || exit 1
+  test $count -eq 1 || exit 1
+  count=$(grep -c "ZONEMD.90000 1 1 " signed.zone.$n)
+  test $count -eq 1 || exit 1
+  count=$(grep -c "[[:space:]]IN[[:space:]]ZONEMD" signed.zone.$n)
+  test $count -eq 1 || exit 1
+  count=$(grep -c "RRSIG.ZONEMD" signed.zone.$n)
+  test $count -eq 1 || exit 1
+  test -f signed.zone.$n
+) || ret=1
+n=$((n + 1))
+test "$ret" -eq 0 || echo_i "failed"
+status=$((status + ret))
+
+echo_ic "check that dnssec-signzone correctly removes unsupported ZONEMD records ($n)"
+ret=0
+(
+  cd signer/general || exit 1
+  rm -f signed.zone.$n
+  $SIGNER -O full -f signed.zone.$n -o example.com. test16.db >signer.out.$n
+  count=$(grep -c 'example\.com\. SOA RRSIG NSEC DNSKEY$' signed.zone.$n) || exit 1
+  test $count -eq 1 || exit 1
+  count=$(grep -c "RRSIG.ZONEMD" signed.zone.$n)
+  test $count -eq 0 || exit 1
+  test -f signed.zone.$n
+) || ret=1
+n=$((n + 1))
+test "$ret" -eq 0 || echo_i "failed"
+status=$((status + ret))
+
 get_default_algorithm_key_ids_from_sigs() {
   zone=$1
 

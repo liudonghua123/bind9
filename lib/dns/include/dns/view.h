@@ -522,8 +522,7 @@ dns_view_find(dns_view_t *view, const dns_name_t *name, dns_rdatatype_t type,
 	      dns_db_t **dbp, dns_name_t *foundname, dns_rdataset_t *rdataset,
 	      dns_rdataset_t *sigrdataset);
 /*%<
- * Find an rdataset whose owner name is 'name', and whose type is
- * 'type'.
+ * Find an rdataset whose owner name is 'name', and whose type is 'type'.
  * In general, this function first searches view's zone and cache DBs for the
  * best match data against 'name'.  If nothing found there, and if 'use_hints'
  * is true, the view's hint DB (if configured) is searched.
@@ -617,7 +616,7 @@ dns_view_simplefind(dns_view_t *view, const dns_name_t *name,
  *
  *\li	If 'now' is zero, then the current time will be used.
  *
- *\li	If 'sigrdataset' is not NULL, and there is a SIG rdataset which
+ *\li	If 'sigrdataset' is not NULL, and there is an RRSIG rdataset which
  *	covers 'type', then 'sigrdataset' will be bound to it.
  *
  * Requires:
@@ -1247,4 +1246,18 @@ dns_view_setmaxdelegationservers(dns_view_t *view, uint32_t max_servers);
 /*%
  * Set the maximum number of delegation nameservers processed when looking up
  * their IP addresses.
+ */
+
+void
+dns_view_trustanchor(dns_view_t *view, const dns_name_t *name,
+		     dns_rdataset_t *dsset);
+/*%
+ * Get the trust anchor for name 'name', if any, and store it in a DS RRset
+ * in 'dsset'.  If no trust anchor is found, 'dsset' will be left
+ * unassociated.
+ *
+ * Requires:
+ *\li	'view' is valid;
+ *\li	'name' is non-NULL;
+ *\li	'dsset' is a valid, non-associated rdataset.
  */

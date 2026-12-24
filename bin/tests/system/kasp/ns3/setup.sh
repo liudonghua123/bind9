@@ -48,9 +48,9 @@ U="UNRETENTIVE"
 #
 for zn in adt crazy-flags default dnssec-keygen some-keys legacy-keys \
   pregenerated rumoured rsasha256 rsasha512 ecdsa256 ecdsa384 \
-  dynamic dynamic-inline-signing inline-signing \
-  checkds-ksk checkds-doubleksk checkds-csk inherit unlimited \
-  keystore cds-cdnskey; do
+  dynamic dynamic-inline-signing dynamic-zonemd maybe-zonemd \
+  inline-signing checkds-ksk checkds-doubleksk checkds-csk inherit \
+  unlimited keystore cds-cdnskey; do
   setup "${zn}.kasp"
   cp template.db.in "$zonefile"
 done

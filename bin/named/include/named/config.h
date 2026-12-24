@@ -34,8 +34,8 @@ named_config_get(cfg_obj_t const *const *maps, enum cfg_clause name,
 		 const cfg_obj_t **obj);
 
 isc_result_t
-named_checknames_get(const cfg_obj_t **maps, const char *const names[],
-		     const cfg_obj_t **obj);
+named_checkoption_get(const cfg_obj_t **maps, enum cfg_clause name,
+		      const char *const names[], const cfg_obj_t **obj);
 
 int
 named_config_listcount(const cfg_obj_t *list);

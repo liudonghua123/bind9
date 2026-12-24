@@ -1,0 +1,48 @@
+; File written on Fri Oct 30 21:29:51 2026
+; dnssec-signzone version 9.21.28-dev
+example.		300	IN SOA	ns1.example. hostmaster.example. (
+					1          ; serial
+					2000       ; refresh (33 minutes 20 seconds)
+					2000       ; retry (33 minutes 20 seconds)
+					1814400    ; expire (3 weeks)
+					3600       ; minimum (1 hour)
+					)
+			300	RRSIG	SOA 13 1 300 (
+					20261130032950 20261031032950 29079 example.
+					HxhFxtpE0nBjkuj0+zDUUzQsOte19q+gfSXE
+					Bt4qFob+7NAh1R5dJL5Mg4d7xsjBKm0bRSBF
+					3yi/BWuBVJJmdw== )
+			300	NS	ns1.example.
+			300	RRSIG	NS 13 1 300 (
+					20261130032950 20261031032950 29079 example.
+					zo01+L3q3pC3PAsvucjRkZuif9F9QO4FIh35
+					gkFS9kof3ZtddBFH+ASQI9lD8G3xEgSzxM4Z
+					wW7M+5uxR59wkQ== )
+			300	NSEC	ns1.example. NS SOA RRSIG NSEC DNSKEY ZONEMD
+			300	RRSIG	NSEC 13 1 300 (
+					20261130032950 20261031032950 29079 example.
+					VyrsWlsjmEFJ4MoLHk3N8GrCIGb6MbZ2Wt60
+					S/zLWa61uSnlxFlPm3vEmv1uTymo4DYjGYkd
+					cBApPjHXDaqSIg== )
+			300	DNSKEY	257 3 13 (
+					aP6dUkwrfb/RK8Y2D86BX35/NeSY0DE/2Blh
+					F5mTQm8F9zV+MvOS4HUAGi8pBeO2VaH0UEwS
+					rcpgq4DeiLuVzA==
+					) ; KSK; alg = ECDSAP256SHA256 ; key id = 29079
+			300	RRSIG	DNSKEY 13 1 300 (
+					20261130032950 20261031032950 29079 example.
+					5L7J/7A/A1fpgchRikcJdzPe3KflgawuSKxJ
+					jF27MTY6Ywq36Ea7FWpNqv0bFCYs4aP2gRCv
+					1DnZ+S6HsJhs5w== )
+ns1.example.		300	IN A	10.53.0.1
+			300	RRSIG	A 13 2 300 (
+					20261130032950 20261031032950 29079 example.
+					lI92ykugx/F9E1D7kchUvcQRo9qrd7/LQed7
+					3xcqUmrlewBMQo1udS8Buw6ap/dSobBzuxWr
+					bpQzmerDfNnoug== )
+			300	NSEC	example. A RRSIG NSEC
+			300	RRSIG	NSEC 13 2 300 (
+					20261130032950 20261031032950 29079 example.
+					VQ7Gu2a9xrRALRYUUPmhf8f6ycIlcwSGoxR1
+					v+CiKD2CF6V3PtX1cLelnd1PBlDCxDxTr8gv
+					a8+p4JCjPjIaRw== )

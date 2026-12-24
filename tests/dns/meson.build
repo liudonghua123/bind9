@@ -60,6 +60,7 @@ dns_tests = [
     'vecheader',
     'viewname',
     'zonefile',
+    'zonemd',
     'zonemgr',
     'zoneverify',
     'zt',

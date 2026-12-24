@@ -1218,6 +1218,47 @@ check_delegation_ttl(const cfg_obj_t *options) {
 }
 
 static isc_result_t
+check_zonemd_dups(const cfg_obj_t *obj, const enum cfg_clause clause,
+		  isc_result_t result) {
+	enum { PRI = 0x1, SCN = 0x2, MIR = 0x4 } values = 0;
+	const char *cmd = cfg_clause_as_string[clause];
+	CFG_LIST_FOREACH(obj, el) {
+		const cfg_obj_t *tuple = cfg_listelt_value(el);
+		const cfg_obj_t *type = cfg_tuple_get(tuple, "type");
+		const char *keyword = cfg_obj_asstring(type);
+		if (strcasecmp(keyword, "primary") == 0) {
+			if ((values & PRI) == PRI) {
+				cfg_obj_log(obj, ISC_LOG_ERROR,
+					    "'%s primary' duplicated", cmd);
+				if (result == ISC_R_SUCCESS) {
+					result = ISC_R_FAILURE;
+				}
+			}
+			values |= PRI;
+		} else if (strcasecmp(keyword, "secondary") == 0) {
+			if ((values & SCN) == SCN) {
+				cfg_obj_log(obj, ISC_LOG_ERROR,
+					    "'%s secondary' duplicated", cmd);
+				if (result == ISC_R_SUCCESS) {
+					result = ISC_R_FAILURE;
+				}
+			}
+			values |= SCN;
+		} else if (strcasecmp(keyword, "mirror") == 0) {
+			if ((values & MIR) == MIR) {
+				cfg_obj_log(obj, ISC_LOG_ERROR,
+					    "'%s mirror' duplicated", cmd);
+				if (result == ISC_R_SUCCESS) {
+					result = ISC_R_FAILURE;
+				}
+			}
+			values |= MIR;
+		}
+	}
+	return result;
+}
+
+static isc_result_t
 check_options(const cfg_obj_t *options, const cfg_obj_t *config,
 	      bool check_algorithms, isc_mem_t *mctx, optlevel_t optlevel) {
 	isc_result_t result = ISC_R_SUCCESS;
@@ -2022,6 +2063,20 @@ check_options(const cfg_obj_t *options, const cfg_obj_t *config,
 			if (result == ISC_R_SUCCESS) {
 				result = ISC_R_FAILURE;
 			}
+		}
+	}
+
+	static const enum cfg_clause zmopts[] = { CFG_CLAUSE_CHECK_ZONEMD,
+						  CFG_CLAUSE_REQUIRE_ZONEMD };
+
+	for (i = 0; i < ARRAY_SIZE(zmopts); i++) {
+		obj = NULL;
+		(void)cfg_map_get(options, zmopts[i], &obj);
+		if (obj != NULL && !cfg_obj_islist(obj)) {
+			obj = NULL;
+		}
+		if (obj != NULL) {
+			result = check_zonemd_dups(obj, zmopts[i], result);
 		}
 	}
 

@@ -1,0 +1,67 @@
+{% include "_common/controls.conf.j2" %}
+
+dnssec-policy zonemd {
+	zonemd yes;
+};
+
+dnssec-policy zonemd-nsec3 {
+	zonemd yes;
+	nsec3param iterations 0 optout no salt-length 0;
+};
+
+options {
+	{% include_indented "_common/options.conf.j2" %}
+	recursion no;
+	dnssec-validation no;
+	allow-transfer { any; };
+};
+
+{% include "_common/zones.conf.j2" %}
+
+{% set zonemd_dnssec = zonemd_dnssec | default(True) %}
+zone "unsigned" {
+	type secondary;
+	primaries { 10.53.0.1 port @PORT@; };
+{% if not zonemd_dnssec %}
+	check-zonemd fail;
+{% else %}
+	check-zonemd fail-dnssec;
+{% endif %}
+};
+
+zone "broken-axfr" {
+	type secondary;
+	primaries { 10.53.0.1 port @PORT@; };
+	check-zonemd fail;
+};
+
+zone "broken-ixfr" {
+	type secondary;
+	primaries { 10.53.0.1 port @PORT@; };
+	request-ixfr yes;
+};
+
+zone "no-valid-nsec3param" {
+	type secondary;
+	primaries { 10.53.0.1 port @PORT@; };
+};
+
+/* should load the initial serial but then reject the IXFR update */
+zone "ixfr2" {
+	type secondary;
+	primaries { 10.53.0.1 port @PORT@; };
+	file "ixfr2.db";
+	masterfile-format text;
+	request-ixfr yes;
+};
+
+/* a bad IXFR delta sandwiched between two good ones */
+zone "ixfr3" {
+	type secondary;
+	primaries { 10.53.0.1 port @PORT@; };
+	file "ixfr3.db";
+	masterfile-format text;
+	request-ixfr yes;
+};
+
+include "trusted.conf";

@@ -3999,7 +3999,8 @@ configure_view(dns_view_t *view, dns_viewlist_t *viewlist, cfg_obj_t *config,
 
 	/* Check-names. */
 	obj = NULL;
-	result = named_checknames_get(maps, response_synonyms, &obj);
+	result = named_checkoption_get(maps, CFG_CLAUSE_CHECK_NAMES,
+				       response_synonyms, &obj);
 	INSIST(result == ISC_R_SUCCESS);
 
 	str = cfg_obj_asstring(obj);

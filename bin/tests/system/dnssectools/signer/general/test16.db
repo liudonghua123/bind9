@@ -1,0 +1,10 @@
+;	This is a zone which has two DNSKEY records, both of which have
+; existing private key files available.  They should be loaded automatically
+; and the zone correctly signed.
+;
+$TTL 3600
+example.com.	IN	SOA ns hostmaster 00090000 1200 3600 604800 300
+example.com.	IN	ZONEMD 0 1 4 000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+example.com.	IN	RRSIG ZONEMD 8 0 3600 20261230220000 20261217210000 8763 . AxWjjgHR+167vjkwy/DuGMGm56k3/yLfubISFNYzyZx9c1hQkbUvkFfP 9ECCYQMXFcuNL1BHa2rr1v/0sQkdlStIxDebcK4fIYfDkUiqzUZM6a8/ nh84wQjb4bfCJw1k9TRxCDIIGZzcMAF6IYsKr8jdrmeLlNE3FFO7sBV2 msl4gO5OENewzXqY1ZAYe2gObYEjNqDq6lBkh7VzjN6bNHBkpUhgt+Vy nDzF4g89MAMH4MRAjYFXKtTaPIOUxedHTmJZzqw8/7kMJRaSJxLtOiNe Sp+Pv86XOaF85zCbGrSa68qFCO0aKuZ7pdNy+vWfOlSkpkE0Dilo9lRT zAJJZA==
+$include Kexample.com.+010+18240.key
+$include Kexample.com.+010+28633.key

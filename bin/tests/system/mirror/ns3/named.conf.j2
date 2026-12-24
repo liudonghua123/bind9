@@ -41,6 +41,13 @@ zone "verify-ixfr" {
 	masterfile-format text;
 };
 
+zone "verify-nozonemd-ixfr" {
+	type mirror;
+	primaries { 10.53.0.2; };
+	file "verify-nozonemd-ixfr.db.mirror";
+	masterfile-format text;
+};
+
 zone "verify-load" {
 	type mirror;
 	primaries { 10.53.0.2; };
@@ -53,6 +60,11 @@ zone "verify-reconfig" {
 	primaries { 10.53.0.2; };
 	file "verify-reconfig.db.mirror";
 	masterfile-format text;
+
+	# this zone changes from mirror to secondary and back; set
+	# the zonemd mode explicitly so it doesn't change when the
+	# zone type does.
+	check-zonemd fail-dnssec;
 };
 
 zone "verify-unsigned" {
@@ -65,6 +77,31 @@ zone "verify-untrusted" {
 	type mirror;
 	primaries { 10.53.0.2; };
 	file "verify-untrusted.db.mirror";
+};
+
+{% set zonemd_mode = zonemd_mode | default("ignore") %}
+zone "zonemd-unsigned" {
+	type mirror;
+	primaries { 10.53.0.2; };
+	check-zonemd @zonemd_mode@;
+};
+
+zone "zonemd-badhash" {
+	type mirror;
+	primaries { 10.53.0.2; };
+	check-zonemd @zonemd_mode@;
+};
+
+zone "zonemd-badsig" {
+	type mirror;
+	primaries { 10.53.0.2; };
+	check-zonemd @zonemd_mode@;
+};
+
+zone "zonemd-nochain" {
+	type mirror;
+	primaries { 10.53.0.2; };
+	check-zonemd @zonemd_mode@;
 };
 
 include "../ns1/trusted.conf";

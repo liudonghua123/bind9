@@ -305,3 +305,32 @@ zone "zsk-retired.autosign" {
 	file "zsk-retired.autosign.db";
 	dnssec-policy "autosign";
 };
+
+/*
+ * Zone that might use ZONEMD.
+ */
+{% set hashes = hashes | default(0) %}
+zone "zonemd.kasp" {
+	type primary;
+	file "zonemd.kasp.db";
+	dnssec-policy "zonemd-@hashes@";
+};
+
+zone "dynamic-zonemd.kasp" {
+	type primary;
+	file "dynamic-zonemd.kasp.db";
+	allow-update { any; };
+{% if hashes == 0 %}
+	dnssec-policy "default-dynamic";
+{% else %}
+	dnssec-policy "zonemd-dynamic";
+{% endif %}
+};
+
+zone "maybe-zonemd.kasp" {
+	type primary;
+	file "maybe-zonemd.kasp.db";
+{% if hashes == 0 %}
+	dnssec-policy "zonemd-1";
+{% endif %}
+};

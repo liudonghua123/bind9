@@ -37,9 +37,12 @@
 #include <dns/masterdump.h>
 #include <dns/name.h>
 #include <dns/rdataclass.h>
+#include <dns/rdatalist.h>
 #include <dns/rdataset.h>
 #include <dns/types.h>
+#include <dns/update.h>
 #include <dns/zone.h>
+#include <dns/zoneproperties.h>
 
 #include "check-tool.h"
 
@@ -50,6 +53,8 @@ static int dumpzone = 0;
 static const char *output_filename;
 static const dns_master_style_t *outputstyle = NULL;
 static enum { progmode_check, progmode_compile } progmode;
+
+static uint8_t zonemd_scheme[2] = { 0 }, zonemd_digest[2] = { 0 };
 
 #define ERRRET(result, function)                                              \
 	do {                                                                  \
@@ -75,6 +80,8 @@ usage(int ret) {
 		"[-i (full|full-sibling|local|local-sibling|none)] "
 		"[-M (ignore|warn|fail)] [-R (ignore|fail)] "
 		"[-S (ignore|warn|fail)] [-W (ignore|warn)] "
+		"[-z (ignore|warn|fail|dnssec|require)] "
+		"[-Z (update|none|sha384|sha512|simple-sha384|simple-sha512)] "
 		"%s zonename [ (filename|-) ]\n",
 		isc_commandline_progname,
 		progmode == progmode_check ? "[-o filename]" : "-o filename");
@@ -86,6 +93,102 @@ destroy(void) {
 	if (zone != NULL) {
 		dns_zone_detach(&zone);
 	}
+}
+
+static void
+new_zonemd(uint8_t scheme, uint8_t digest) {
+	for (size_t i = 0; i < ARRAY_SIZE(zonemd_scheme); i++) {
+		/* Already requested? */
+		if (zonemd_scheme[i] == scheme && zonemd_digest[i] == digest) {
+			break;
+		}
+		/* Free slot? */
+		if (zonemd_scheme[i] == 0) {
+			zonemd_scheme[i] = scheme;
+			zonemd_digest[i] = digest;
+			break;
+		}
+	}
+}
+static isc_result_t
+addzonemd(uint8_t scheme, uint8_t digest_type, dns_db_t *db, dns_dbnode_t *node,
+	  dns_dbversion_t *version) {
+	isc_result_t result;
+	isc_buffer_t b;
+	dns_rdata_t rdata = DNS_RDATA_INIT;
+	dns_rdatalist_t rdatalist;
+	dns_rdataset_t rdataset = DNS_RDATASET_INIT;
+	dns_rdata_zonemd_t zonemd;
+	unsigned char digest[ISC_SHA512_DIGESTLENGTH] = { 0 };
+	unsigned char buf[6 + sizeof(digest)];
+	dns_ttl_t ttl = 0;
+
+	/* Get the SOA's TTL */
+	result = dns_db_findrdataset(db, node, version, dns_rdatatype_soa, 0, 0,
+				     &rdataset, NULL);
+	if (result == ISC_R_SUCCESS) {
+		ttl = rdataset.ttl;
+		dns_rdataset_disassociate(&rdataset);
+	}
+
+	/* Is there already a matching ZONEMD? */
+	result = dns_db_findrdataset(db, node, version, dns_rdatatype_zonemd, 0,
+				     0, &rdataset, NULL);
+
+	if (result == ISC_R_SUCCESS) {
+		DNS_RDATASET_FOREACH(&rdataset) {
+			dns_rdataset_current(&rdataset, &rdata);
+			(void)dns_rdata_tostruct(&rdata, &zonemd);
+			if (zonemd.scheme == scheme &&
+			    zonemd.digest_type == digest_type)
+			{
+				dns_rdataset_disassociate(&rdataset);
+				return ISC_R_SUCCESS;
+			}
+			dns_rdata_init(&rdata);
+		}
+		ttl = rdataset.ttl;
+		dns_rdataset_disassociate(&rdataset);
+	}
+
+	/* No, so add a dummy */
+	zonemd.common.rdclass = dns_db_class(db);
+	zonemd.common.rdtype = dns_rdatatype_zonemd;
+	zonemd.serial = 0;
+	zonemd.scheme = scheme;
+	zonemd.digest_type = digest_type;
+	zonemd.digest = digest;
+
+	switch (digest_type) {
+	case DNS_ZONEMD_DIGEST_SHA384:
+		zonemd.length = ISC_SHA384_DIGESTLENGTH;
+		break;
+	case DNS_ZONEMD_DIGEST_SHA512:
+		zonemd.length = ISC_SHA512_DIGESTLENGTH;
+		break;
+	default:
+		UNREACHABLE();
+	}
+
+	isc_buffer_init(&b, buf, sizeof(buf));
+	RETERR(dns_rdata_fromstruct(&rdata, zonemd.common.rdclass,
+				    dns_rdatatype_zonemd, &zonemd, &b));
+
+	dns_rdatalist_init(&rdatalist);
+	rdatalist.rdclass = rdata.rdclass;
+	rdatalist.type = rdata.type;
+	rdatalist.ttl = ttl;
+	ISC_LIST_APPEND(rdatalist.rdata, &rdata, link);
+	dns_rdatalist_tordataset(&rdatalist, &rdataset);
+
+	result = dns_db_addrdataset(db, node, version, 0, &rdataset,
+				    DNS_DBADD_MERGE, NULL);
+	if (result == DNS_R_UNCHANGED) {
+		result = ISC_R_SUCCESS;
+	}
+	dns_rdataset_disassociate(&rdataset);
+
+	return result;
 }
 
 /*% main processing routine */
@@ -108,6 +211,8 @@ main(int argc, char **argv) {
 	bool snset = false;
 	bool logdump = false;
 	FILE *errout = stdout;
+	bool add_zonemd = false;
+	bool del_zonemd = false;
 
 	outputstyle = &dns_master_style_full;
 
@@ -139,7 +244,7 @@ main(int argc, char **argv) {
 
 	while ((c = isc_commandline_parse(argc, argv,
 					  "c:df:hi:jJ:k:L:l:m:n:qr:s:t:o:vw:C:"
-					  "DF:M:PR:S:T:W:")) != EOF)
+					  "DF:M:PR:S:T:W:z:Z:")) != EOF)
 	{
 		switch (c) {
 		case 'c':
@@ -421,6 +526,58 @@ main(int argc, char **argv) {
 			}
 			break;
 
+		case 'z':
+			if (ARGCMP("fail")) {
+				zone_options |= DNS_ZONEOPT_ZONEMD_CHECK;
+				zone_options |= DNS_ZONEOPT_ZONEMD_FATAL;
+			} else if (ARGCMP("warn")) {
+				zone_options |= DNS_ZONEOPT_ZONEMD_CHECK;
+				zone_options &= ~DNS_ZONEOPT_ZONEMD_FATAL;
+			} else if (ARGCMP("require")) {
+				zone_options |= DNS_ZONEOPT_ZONEMD_REQUIRED;
+				zone_options |= DNS_ZONEOPT_ZONEMD_CHECK;
+				zone_options |= DNS_ZONEOPT_ZONEMD_FATAL;
+			} else if (ARGCMP("dnssec")) {
+				zone_options |= DNS_ZONEOPT_ZONEMD_DNSSEC;
+				zone_options |= DNS_ZONEOPT_ZONEMD_CHECK;
+				zone_options |= DNS_ZONEOPT_ZONEMD_FATAL;
+			} else if (ARGCMP("ignore")) {
+				zone_options &= ~DNS_ZONEOPT_ZONEMD_CHECK;
+				zone_options &= ~DNS_ZONEOPT_ZONEMD_FATAL;
+				zone_options &= ~DNS_ZONEOPT_ZONEMD_REQUIRED;
+				zone_options &= ~DNS_ZONEOPT_ZONEMD_DNSSEC;
+			} else {
+				fprintf(stderr, "invalid argument to -z: %s\n",
+					isc_commandline_argument);
+				exit(EXIT_FAILURE);
+			}
+			break;
+
+		case 'Z':
+			if (ARGCMP("update")) {
+				add_zonemd = true;
+			} else if (ARGCMP("none")) {
+				del_zonemd = true;
+				memset(zonemd_scheme, 0, sizeof(zonemd_scheme));
+				memset(zonemd_digest, 0, sizeof(zonemd_digest));
+			} else if (ARGCMP("simple-sha384") || ARGCMP("sha384"))
+			{
+				add_zonemd = true;
+				new_zonemd(DNS_ZONEMD_SCHEME_SIMPLE,
+					   DNS_ZONEMD_DIGEST_SHA384);
+
+			} else if (ARGCMP("simple-sha512") || ARGCMP("sha512"))
+			{
+				add_zonemd = true;
+				new_zonemd(DNS_ZONEMD_SCHEME_SIMPLE,
+					   DNS_ZONEMD_DIGEST_SHA512);
+			} else {
+				fprintf(stderr, "invalid argument to -Z: %s\n",
+					isc_commandline_argument);
+				exit(EXIT_FAILURE);
+			}
+			break;
+
 		case '?':
 			if (isc_commandline_option != '?') {
 				fprintf(stderr, "%s: invalid argument -%c\n",
@@ -546,6 +703,68 @@ main(int argc, char **argv) {
 	}
 
 	if (result == ISC_R_SUCCESS && dumpzone) {
+		if (del_zonemd || add_zonemd) {
+			dns_db_t *db = NULL;
+			dns_dbnode_t *node = NULL;
+			dns_dbversion_t *version = NULL;
+			dns_diff_t diff;
+
+			dns_diff_init(isc_g_mctx, &diff);
+
+			result = dns_zone_getdb(zone, &db);
+			if (result == ISC_R_SUCCESS) {
+				result = dns_db_getoriginnode(db, &node);
+			}
+			if (result == ISC_R_SUCCESS) {
+				result = dns_db_newversion(db, &version);
+			}
+			if (del_zonemd) {
+				/* Remove any existing zonemd records. */
+				if (result == ISC_R_SUCCESS) {
+					result = dns_db_deleterdataset(
+						db, node, version,
+						dns_rdatatype_zonemd, 0);
+					if (result == DNS_R_UNCHANGED) {
+						result = ISC_R_SUCCESS;
+					}
+				}
+			}
+			if (add_zonemd) {
+				for (size_t i = 0;
+				     i < ARRAY_SIZE(zonemd_scheme); i++)
+				{
+					if (zonemd_scheme[i] != 0) {
+						result = addzonemd(
+							zonemd_scheme[i],
+							zonemd_digest[i], db,
+							node, version);
+						if (result != ISC_R_SUCCESS) {
+							break;
+						}
+					}
+				}
+				if (result == ISC_R_SUCCESS) {
+					result = dns_update_zonemd(db, version,
+								   &diff);
+				}
+			}
+			if (version != NULL) {
+				dns_db_closeversion(db, &version,
+						    result == ISC_R_SUCCESS);
+			}
+			if (node != NULL) {
+				dns_db_detachnode(&node);
+			}
+			if (db != NULL) {
+				dns_db_detach(&db);
+			}
+			dns_diff_clear(&diff);
+			if (result != ISC_R_SUCCESS) {
+				fprintf(stderr, "Updating ZONEMD failed: %s\n",
+					isc_result_totext(result));
+				exit(EXIT_FAILURE);
+			}
+		}
 		if (logdump) {
 			fprintf(errout, "dump zone to %s...", output_filename);
 			fflush(errout);
