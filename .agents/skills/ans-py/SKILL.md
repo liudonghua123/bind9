@@ -1068,17 +1068,17 @@ class NodataOnceHandler(SingleResponseHandler):
 State that several handlers of a server share is one plain object,
 constructed in `main()` and handed to each of them through the
 `__init__()` of one base handler; it is neither a handler nor a
-module global.  Prefer a `dataclass` for it, or an `asyncio.Event`
-when the only state is that one thing has happened: whatever makes it
-happen sets it, and a handler that holds a response until then awaits
-it.  A class with a constructor is for state that also knows how its
-values are derived or reset.  A handler whose answer depends on the
-state does not test it in `get_responses()`: a server-local `Matcher`
-reads the state, and each value it tells apart gets a handler of its
-own.  A matcher only reads; the state changes in the `get_responses()`
-of the handler whose response changes it, or in the control command
-the test sends to change it.  A value that never changes after
-construction is not state: it is a module constant.
+module global.  Prefer a `dataclass` for it, or the framework's `Event`
+when the only state is that one thing has happened: `SetEventCommand`
+or `SetEventOnQuery` sets it, and a handler whose responses wait for it
+is wrapped in `HoldUntil`.  A class with a constructor is for state
+that also knows how its values are derived or reset.  A handler whose
+answer depends on the state does not test it in `get_responses()`: a
+server-local `Matcher` reads the state, and each value it tells apart
+gets a handler of its own.  A matcher only reads; the state changes in
+the `get_responses()` of the handler whose response changes it, or in
+the control command the test sends to change it.  A value that never
+changes after construction is not state: it is a module constant.
 
 #### Examples
 
@@ -3078,26 +3078,27 @@ a handler where it is installed.
 
 #### Examples
 
-A wrapper that holds the answer until a control command releases it,
-`ncache/ans1/ans.py` as of 415aef865f:
+A wrapper that changes every response to a query but the first,
+`xfer/ans5/ans.py` as of 415aef865f:
 
 ```python
-# ncache/ans1/ans.py:54-65 as of 415aef865f
-class UntilReleased(ResponseHandlerWrapper):
-    """
-    Hold the responses of the wrapped handler until the "release._control."
-    command has been received.
-    """
-
-    def __init__(self, inner: ResponseHandler, release: asyncio.Event) -> None:
+# xfer/ans5/ans.py:212-229 as of 415aef865f
+class Add50ToMessageIdFromSecondResponse(ResponseHandlerWrapper):
+    def __init__(self, inner: ResponseHandler) -> None:
         super().__init__(inner)
-        self._release = release
+        self._first_yielded = False
 
     async def on_query_received(self, qctx: QueryContext) -> None:
-        await self._release.wait()
+        self._first_yielded = False
 
-# ncache/ans1/ans.py:90 as of 415aef865f
-    server.install_response_handlers(UntilReleased(HeldAddressHandler(), release))
+    def modify_response(
+        self, qctx: QueryContext, response_action: ResponseAction
+    ) -> None:
+        if self._first_yielded:
+            ...
+            response_action.response.id = (response_action.response.id + 50) % 65536
+        else:
+            self._first_yielded = True
 ```
 
 Wrappers that change each response, nested where the handler is

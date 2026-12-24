@@ -507,14 +507,17 @@ branch a handler of its own, with its criterion in the matcher.
 A server whose behavior has to change while the test runs is a
 `ControllableAsyncDnsServer`.  It answers TXT queries for names under
 `_control.` by running the `ControlCommand` installed for the subdomain, with
-the labels in front of it as the arguments.  Two commands come with the
+the labels in front of it as the arguments.  Three commands come with the
 framework, in `isctest/asyncserver/commands.py`:
 `disable.send-responses._control.` makes the `ToggleResponsesCommand` ignore
-every query until `enable.send-responses._control.`, and
+every query until `enable.send-responses._control.`,
 `<key>.switch._control.` makes the `SwitchControlCommand` replace the whole
-handler set with the one registered under `<key>`.  A server may define its
-own: a command may install, uninstall or replace response handlers and returns
-the text of the TXT answer; see `chain/ans4/ans.py` for a practical example.
+handler set with the one registered under `<key>`, and `<event>._control.`
+makes the `SetEventCommand` set the `Event` of that name, for which the
+responses of a handler wrapped in `HoldUntil` wait; see `ncache/ans1/ans.py`
+for a practical example.  A server may define its own: a command may install,
+uninstall or replace response handlers and returns the text of the TXT answer;
+see `chain/ans4/ans.py` for a practical example.
 
 To act on a TCP connection before any query is read from it, install a
 connection handler with `install_connection_handler()`.  A server can have
