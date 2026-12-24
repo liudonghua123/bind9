@@ -1,6 +1,6 @@
 ---
 name: ans-py
-description: House rules for the custom mock DNS servers of the BIND 9 system tests (`ansN/ans.py` on `isctest.asyncserver`), each with the commit that applied it, and how to verify a server rewrite with ans_diff. Use whenever you create, edit, review or port an `ans.py`, a shared `<test>_ans.py`, or code under `bin/tests/system/isctest/asyncserver/`, including when reviewing a merge request or a system test that contains one.
+description: House rules for the custom mock DNS servers of the BIND 9 system tests (`ansN/ans.py` on `isctest.asyncserver`), each with the commit that applied it, and how to verify a server change with ans_diff. Use whenever you create, edit, review or port an `ans.py`, a shared `<test>_ans.py`, or code under `bin/tests/system/isctest/asyncserver/`, including when reviewing a merge request or a system test that contains one.
 ---
 
 # Custom servers (`ans.py`) in the BIND 9 system tests
@@ -83,9 +83,9 @@ MYPYPATH=bin/tests/system mypy --explicit-package-bases --namespace-packages \
     bin/tests/system/<test>/ans<N>/ans.py
 ```
 
-## Verifying a rewrite with ans_diff
+## Verifying a change with ans_diff
 
-A rewritten server passes its test whether or not it still sends the
+A changed server passes its test whether or not it still sends the
 same packets.  `ans_diff.py` (https://gitlab.isc.org/stepan/ans_diff.py,
 `main` at `9ae9e89` as of 2026-10-19) is the equivalence check: it
 builds two revisions of BIND, runs the system test on each with
@@ -115,6 +115,10 @@ documents the options; what the help does not say:
   reference: branch from the candidate, so the test wiring is
   identical, and put the old server's code into both the old and the
   new `ansN` directories.
+
+Run it before submitting a change to a server and when reviewing your
+own changes; it need not run after every edit.  When a change to the
+framework affects every response, run it on every server in the tree.
 
 Report a run with the tool revision, the exact command, one line per
 non-default option saying why it is there, and the verdict.  When the
@@ -419,7 +423,7 @@ def main() -> None:
 A split moves a delegation: the `nsN` zone files and configs that
 pointed at the old server point at the new address, and the
 comparison needs the scaffolding reference from
-[Verifying a rewrite with ans_diff](#verifying-a-rewrite-with-ans_diff),
+[Verifying a change with ans_diff](#verifying-a-change-with-ans_diff),
 because the reference revision has no server at that address.
 
 A server that is not to be made longer but split, one `ansN` per
