@@ -67,6 +67,7 @@ for checkds in explicit yes no; do
     bad.${checkds}.dspublish.ns6 \
     good.${checkds}.dspublish.ns2-4 \
     incomplete.${checkds}.dspublish.ns2-4-5 \
+    bogus.${checkds}.dspublish.ns2-via5 \
     bad.${checkds}.dspublish.ns2-4-6; do
     setup "${zn}"
     sign_dspublish
@@ -82,6 +83,7 @@ for checkds in explicit yes no; do
     bad.${checkds}.dsremoved.ns6 \
     good.${checkds}.dsremoved.ns5-7 \
     incomplete.${checkds}.dsremoved.ns2-5-7 \
+    bogus.${checkds}.dsremoved.ns5-via2 \
     bad.${checkds}.dsremoved.ns5-6-7; do
     setup "${zn}"
     sign_dsremoved

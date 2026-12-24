@@ -17,8 +17,8 @@
 echo_i "ns5/setup.sh"
 
 for zn in \
-  ns2 ns2-4 ns2-4-5 ns2-4-6 ns2-5-7 \
-  ns5 ns5-6-7 ns5-7 ns6; do
+  ns2 ns2-4 ns2-4-5 ns2-4-6 ns2-5-7 ns2-via5 \
+  ns5 ns5-6-7 ns5-7 ns5-via2 ns6; do
   zone="${zn}"
   infile="${zn}.db.infile"
   zonefile="${zn}.db"

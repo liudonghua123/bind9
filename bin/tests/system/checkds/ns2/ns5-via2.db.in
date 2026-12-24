@@ -1,0 +1,19 @@
+$TTL 300
+@			IN	SOA  secondary.example. hostmaster.example. (
+				1       ; serial
+				20      ; refresh (20 seconds)
+				20      ; retry (20 seconds)
+				1814400 ; expire (3 weeks)
+				3600    ; minimum (1 hour)
+				)
+
+				NS	ns5
+ns5				A	10.53.0.5
+
+$ORIGIN yes.dsremoved.ns5-via2.
+bogus				NS	ns9.bogus
+ns9.bogus			A	10.53.0.9
+
+$ORIGIN explicit.dsremoved.ns5-via2.
+bogus				NS	ns9.bogus
+ns9.bogus			A	10.53.0.9

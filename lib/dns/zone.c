@@ -488,6 +488,7 @@ dns_zone_create(dns_zone_t **zonep, isc_mem_t *mctx, isc_tid_t tid) {
 		.maxretry = DNS_ZONE_MAXRETRY,
 		.minretry = DNS_ZONE_MINRETRY,
 		.checkdstype = dns_checkdstype_yes,
+		.parent_ds = DNS_RDATASET_INIT,
 		.zero_no_soa_ttl = true,
 		.idlein = DNS_DEFAULT_IDLEIN,
 		.idleout = DNS_DEFAULT_IDLEOUT,
@@ -10964,6 +10965,13 @@ checkds_cancel(dns_zone_t *zone) {
 			dns_request_cancel(checkds->request);
 		}
 	}
+
+	/*
+	 * The validated DS RRset is only good for ongoing checkds
+	 * requests.
+	 */
+	dns_rdataset_cleanup(&zone->parent_ds);
+	zone->parent_ds_trust = dns_trust_none;
 }
 
 void
@@ -17163,22 +17171,56 @@ do_checkds(dns_zone_t *zone, dst_key_t *key, isc_stdtime_t now,
 	return true;
 }
 
-static isc_result_t
-validate_ds(dns_zone_t *zone, dns_message_t *message) {
-	UNUSED(zone);
-	UNUSED(message);
-
-	/* Get closest trust anchor */
-
-	/* Check that trust anchor is (grand)parent of zone. */
-
-	/* Find the DNSKEY signing the message. */
+/*
+ * Does 'ds_rrset' contain a DS record that matches 'key'?
+ */
+static bool
+checkds_haveds(dns_zone_t *zone, dst_key_t *key, dns_rdataset_t *ds_rrset) {
+	if (ds_rrset == NULL || !dns_rdataset_isassociated(ds_rrset)) {
+		return false;
+	}
 
 	/* Check that DNSKEY is in chain of trust. */
+	DNS_RDATASET_FOREACH(ds_rrset) {
+		dns_rdata_ds_t ds;
+		dns_rdata_t dnskey = DNS_RDATA_INIT;
+		dns_rdata_t dsrdata = DNS_RDATA_INIT;
+		dns_rdata_t rdata = DNS_RDATA_INIT;
+		isc_result_t r;
+		unsigned char dsbuf[DNS_DS_BUFFERSIZE];
+		unsigned char keybuf[DNS_RDATA_MAXLENGTH];
 
-	/* Validate DS RRset. */
+		/* Validate DS RRset. */
+		dns_rdataset_current(ds_rrset, &rdata);
+		r = dns_rdata_tostruct(&rdata, &ds);
+		if (r != ISC_R_SUCCESS) {
+			continue;
+		}
+		/* Check key tag and algorithm. */
+		if (dst_key_id(key) != ds.key_tag) {
+			continue;
+		}
+		if (dst_algorithm_tosecalg(dst_key_alg(key)) != ds.algorithm) {
+			continue;
+		}
+		/* Derive DS from DNSKEY, see if the rdata is equal. */
+		make_dnskey(key, keybuf, sizeof(keybuf), &dnskey);
+		r = dns_ds_buildrdata(&zone->origin, &dnskey, ds.digest_type,
+				      dsbuf, sizeof(dsbuf), &dsrdata);
+		if (r != ISC_R_SUCCESS) {
+			continue;
+		}
+		if (dns_rdata_compare(&rdata, &dsrdata) == 0) {
+			return true;
+		}
+	}
 
-	return ISC_R_SUCCESS;
+	return false;
+}
+
+static bool
+checkds_validds(dns_zone_t *zone) {
+	return zone->parent_ds_trust >= dns_trust_secure;
 }
 
 static void
@@ -17199,7 +17241,6 @@ checkds_done(void *arg) {
 	isc_stdtime_t now;
 	isc_time_t timenow;
 	bool rekey = false;
-	bool empty = false;
 
 	REQUIRE(DNS_CHECKDS_VALID(checkds));
 
@@ -17229,9 +17270,6 @@ checkds_done(void *arg) {
 		     "checkds: DS response from %s: %.*s", addrbuf,
 		     (int)buf.used, rcode);
 
-	/* Validate response. */
-	CHECK(validate_ds(zone, message));
-
 	/* Check RCODE. */
 	if (message->rcode != dns_rcode_noerror) {
 		dns_zone_log(zone, ISC_LOG_NOTICE,
@@ -17252,7 +17290,6 @@ checkds_done(void *arg) {
 	}
 
 	/* Lookup DS RRset. */
-
 	MSG_SECTION_FOREACH(message, DNS_SECTION_ANSWER, name) {
 		if (dns_name_compare(&zone->origin, name) != 0) {
 			continue;
@@ -17277,7 +17314,6 @@ checkds_done(void *arg) {
 	}
 
 	if (ds_rrset == NULL) {
-		empty = true;
 		dns_zone_log(zone, ISC_LOG_NOTICE,
 			     "checkds: empty DS response from %s", addrbuf);
 	}
@@ -17318,62 +17354,33 @@ checkds_done(void *arg) {
 			continue;
 		}
 
-		if (empty) {
-			goto dswithdrawn;
-		}
+		/* Either checkdspub or checkdsdel. Can't be both. */
+		INSIST(!(checkdspub && checkdsdel));
 
 		/* Find the appropriate DS record. */
-		DNS_RDATASET_FOREACH(ds_rrset) {
-			dns_rdata_ds_t ds;
-			dns_rdata_t dnskey = DNS_RDATA_INIT;
-			dns_rdata_t dsrdata = DNS_RDATA_INIT;
-			dns_rdata_t rdata = DNS_RDATA_INIT;
-			isc_result_t r;
-			unsigned char dsbuf[DNS_DS_BUFFERSIZE];
-			unsigned char keybuf[DNS_RDATA_MAXLENGTH];
+		found = checkds_haveds(zone, key->key, ds_rrset);
+		if (found != checkdspub) {
+			continue;
+		}
 
-			dns_rdataset_current(ds_rrset, &rdata);
-			r = dns_rdata_tostruct(&rdata, &ds);
-			if (r != ISC_R_SUCCESS) {
+		/* Validate response. */
+		if (zone->checkdstype == dns_checkdstype_yes) {
+			/* Only applicable for 'checkds yes;' */
+			if (!checkds_validds(zone)) {
 				continue;
 			}
-			/* Check key tag and algorithm. */
-			if (dst_key_id(key->key) != ds.key_tag) {
-				continue;
-			}
-			if (dst_algorithm_tosecalg(dst_key_alg(key->key)) !=
-			    ds.algorithm)
+			/* Must also be in the validated RRset. */
+			if (found !=
+			    checkds_haveds(zone, key->key, &zone->parent_ds))
 			{
 				continue;
 			}
-			/* Derive DS from DNSKEY, see if the rdata is equal. */
-			make_dnskey(key->key, keybuf, sizeof(keybuf), &dnskey);
-			r = dns_ds_buildrdata(&zone->origin, &dnskey,
-					      ds.digest_type, dsbuf,
-					      sizeof(dsbuf), &dsrdata);
-			if (r != ISC_R_SUCCESS) {
-				continue;
-			}
-			if (dns_rdata_compare(&rdata, &dsrdata) == 0) {
-				found = true;
-				if (checkdspub) {
-					/* DS Published. */
-					alldone = do_checkds(zone, key->key,
-							     now, true);
-					if (alldone) {
-						rekey = true;
-					}
-				}
-			}
 		}
 
-	dswithdrawn:
-		/* DS withdrawn. */
-		if (checkdsdel && !found) {
-			alldone = do_checkds(zone, key->key, now, false);
-			if (alldone) {
-				rekey = true;
-			}
+		/* DS published or withdrawn. */
+		alldone = do_checkds(zone, key->key, now, checkdspub);
+		if (alldone) {
+			rekey = true;
 		}
 	}
 	UNLOCK_ZONE(zone);
@@ -18055,6 +18062,137 @@ cleanup:
 	return result;
 }
 
+/*
+ * Fetch DS records from parent zone.
+ */
+static isc_result_t
+dsfetch_start(dns_zonefetch_t *fetch) {
+	dns_dsfetch_t *dsfetch;
+
+	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_DS);
+
+	dsfetch = &fetch->fetchdata.dsfetch;
+
+	fetch->qtype = dns_rdatatype_ds;
+	fetch->qname = &dsfetch->pname;
+
+	/* The root zone has no parent. */
+	if (!dns_name_belowroot(&dsfetch->pname)) {
+		return ISC_R_NOTFOUND;
+	}
+
+	return ISC_R_SUCCESS;
+}
+
+static void
+dsfetch_continue(dns_zonefetch_t *fetch) {
+	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_DS);
+	/* No continue path for keyfetch exists. */
+	REQUIRE(0);
+}
+
+static void
+dsfetch_cleanup(dns_zonefetch_t *fetch) {
+	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_DS);
+}
+
+/*
+ * The DS RRset has been fetched. If the answer is secure, save it so
+ * that the responses of the parental agents can be compared with it.
+ * Then look up the NS RRset of the parent zone to find those parental
+ * agents.
+ */
+static isc_result_t
+dsfetch_checkds(dns_zonefetch_t *fetch, isc_result_t eresult) {
+	isc_result_t result = ISC_R_SUCCESS;
+	dns_zone_t *zone = NULL;
+	dns_rdataset_t *dsrrset = NULL;
+
+	REQUIRE(fetch != NULL);
+	REQUIRE(fetch->fetchtype == ZONEFETCHTYPE_DS);
+	REQUIRE(DNS_ZONE_VALID(fetch->zone));
+	REQUIRE(LOCKED_ZONE(fetch->zone));
+
+	zone = fetch->zone;
+	dsrrset = &fetch->rrset;
+
+	zone->fetchcount[ZONEFETCHTYPE_DS]--;
+
+	if (fetch->canceled) {
+		return eresult;
+	}
+
+	dnssec_log(zone, ISC_LOG_DEBUG(3),
+		   "Returned from DS fetch in dsfetch_checkds(): %s",
+		   isc_result_totext(eresult));
+
+	/* Reset. */
+	dns_rdataset_cleanup(&zone->parent_ds);
+	zone->parent_ds_trust = dns_trust_none;
+
+	if (eresult == DNS_R_NCACHENXRRSET || eresult == DNS_R_NXRRSET) {
+		/* No DS RRset, that is fine if the denial is secure. */
+		if (!dns_rdataset_isassociated(dsrrset) ||
+		    dsrrset->trust < dns_trust_secure)
+		{
+			CLEANUP(DNS_R_NOVALIDSIG);
+		}
+		zone->parent_ds_trust = dsrrset->trust;
+	} else {
+		CHECK(dns_zonefetch_verify(fetch, eresult, dns_trust_secure));
+		dns_rdataset_clone(dsrrset, &zone->parent_ds);
+		zone->parent_ds_trust = dsrrset->trust;
+	}
+
+	/* Look up NS records. */
+#ifdef ENABLE_AFL
+	if (!dns_fuzzing_resolver) {
+#endif /* ifdef ENABLE_AFL */
+		dns_zonefetch_t *zfetch = NULL;
+		dns_nsfetch_t *nsfetch = NULL;
+
+		zfetch = isc_mem_get(zone->mctx, sizeof(dns_zonefetch_t));
+		*zfetch = (dns_zonefetch_t){
+			.zone = zone,
+			.fetchtype = ZONEFETCHTYPE_NS,
+			.fetchmethods =
+				(dns_zonefetch_methods_t){
+					.start_fetch = nsfetch_start,
+					.continue_fetch = nsfetch_continue,
+					.cleanup_fetch = nsfetch_cleanup,
+					.done_fetch = nsfetch_checkds,
+				},
+		};
+		isc_mem_attach(zone->mctx, &zfetch->mctx);
+
+		zone->fetchcount[ZONEFETCHTYPE_NS]++;
+
+		nsfetch = &zfetch->fetchdata.nsfetch;
+		dns_name_init(&nsfetch->pname);
+		dns_name_clone(&zone->origin, &nsfetch->pname);
+
+		dns_zonefetch_schedule(zfetch, &zone->origin);
+
+		if (isc_log_wouldlog(ISC_LOG_DEBUG(3))) {
+			dnssec_log(zone, ISC_LOG_DEBUG(3),
+				   "Creating parent NS fetch in "
+				   "dsfetch_checkds()");
+		}
+#ifdef ENABLE_AFL
+	}
+#endif /* ifdef ENABLE_AFL */
+
+cleanup:
+	if (result != ISC_R_SUCCESS) {
+		dnssec_log(zone, ISC_LOG_ERROR,
+			   "checkds: DS RRset could not be validated, not "
+			   "sending NS queries: %s",
+			   isc_result_totext(result));
+	}
+
+	return result;
+}
+
 static void
 zone_checkds(dns_zone_t *zone) {
 	bool cdscheck = false;
@@ -18109,35 +18247,34 @@ zone_checkds(dns_zone_t *zone) {
 	if (!dns_fuzzing_resolver) {
 #endif /* ifdef ENABLE_AFL */
 		dns_zonefetch_t *fetch = NULL;
-		dns_nsfetch_t *nsfetch = NULL;
+		dns_dsfetch_t *dsfetch = NULL;
 
 		fetch = isc_mem_get(zone->mctx, sizeof(dns_zonefetch_t));
 		*fetch = (dns_zonefetch_t){
 			.zone = zone,
-			.fetchtype = ZONEFETCHTYPE_NS,
+			.fetchtype = ZONEFETCHTYPE_DS,
 			.fetchmethods =
 				(dns_zonefetch_methods_t){
-					.start_fetch = nsfetch_start,
-					.continue_fetch = nsfetch_continue,
-					.cleanup_fetch = nsfetch_cleanup,
-					.done_fetch = nsfetch_checkds,
+					.start_fetch = dsfetch_start,
+					.continue_fetch = dsfetch_continue,
+					.cleanup_fetch = dsfetch_cleanup,
+					.done_fetch = dsfetch_checkds,
 				},
 		};
 		isc_mem_attach(zone->mctx, &fetch->mctx);
 
 		LOCK_ZONE(zone);
-		zone->fetchcount[ZONEFETCHTYPE_NS]++;
+		zone->fetchcount[ZONEFETCHTYPE_DS]++;
 
-		nsfetch = &fetch->fetchdata.nsfetch;
-		dns_name_init(&nsfetch->pname);
-		dns_name_clone(&zone->origin, &nsfetch->pname);
+		dsfetch = &fetch->fetchdata.dsfetch;
+		dns_name_init(&dsfetch->pname);
+		dns_name_clone(&zone->origin, &dsfetch->pname);
 
 		dns_zonefetch_schedule(fetch, &zone->origin);
 
 		if (isc_log_wouldlog(ISC_LOG_DEBUG(3))) {
-			dnssec_log(
-				zone, ISC_LOG_DEBUG(3),
-				"Creating parent NS fetch in zone_checkds()");
+			dnssec_log(zone, ISC_LOG_DEBUG(3),
+				   "Creating DS fetch in zone_checkds()");
 		}
 		UNLOCK_ZONE(zone);
 #ifdef ENABLE_AFL

@@ -258,16 +258,23 @@ def dspublished_tests(checkds, addr):
                 (
                     "bad DS response from 10.53.0.6"
                     if checkds == "explicit"
-                    else "error during parental-agents processing"
+                    else "DS RRset could not be validated"
                 ),
             ),
             expected_parent_state="!DSPublish",
         ),
         #
         # 1.1.4: DS is published, but has bogus signature.
+        # parental-agents: ns2
         #
-        # TBD
-        #
+        CheckDSTest(
+            zone=f"bogus.{checkds}.dspublish.ns2-via5",
+            logs_to_wait_for=("destroy DS query",),
+            # 'checkds explicit' trusts servers, 'checkds yes' validates.
+            expected_parent_state=(
+                "DSPublish" if checkds == "explicit" else "!DSPublish"
+            ),
+        ),
         # 1.2.1: DS is correctly published in all parents.
         # parental-agents: ns2, ns4
         #
@@ -342,16 +349,23 @@ def dswithdrawn_tests(checkds, addr):
                 (
                     "bad DS response from 10.53.0.6"
                     if checkds == "explicit"
-                    else "error during parental-agents processing"
+                    else "DS RRset could not be validated"
                 ),
             ),
             expected_parent_state="!DSRemoved",
         ),
         #
         # 2.1.4: DS is withdrawn, but has bogus signature.
+        # parental-agents: ns5
         #
-        # TBD
-        #
+        CheckDSTest(
+            zone=f"bogus.{checkds}.dsremoved.ns5-via2",
+            logs_to_wait_for=("destroy DS query",),
+            # 'checkds explicit' trusts servers, 'checkds yes' validates.
+            expected_parent_state=(
+                "DSRemoved" if checkds == "explicit" else "!DSRemoved"
+            ),
+        ),
         # 2.2.1: DS is correctly withdrawn from all parents.
         # parental-agents: ns5, ns7
         #

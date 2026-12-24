@@ -6817,11 +6817,6 @@ publish or withdraw the zone's DS records. BIND will query the parental
 agents to see if the new DS is actually published before withdrawing the
 old DNSSEC key.
 
-   .. note::
-      The DS response is not validated so it is recommended to set up a
-      trust relationship with the parental agent. For example, use TSIG to
-      authenticate the parental agent, or point to a validating resolver.
-
 .. namedconf:statement:: parental-agents
    :tags: dnssec
 
@@ -6843,18 +6838,23 @@ The following options apply to DS queries sent to :any:`parental-agents`:
    If set to ``yes``, DS queries are sent when a KSK rollover is in progress.
    The queries are sent to the servers listed in the parent zone's NS records.
    This is the default if there are no :any:`parental-agents` configured for
-   the zone.
+   the zone.  Responses to DS queries are validated, so :any:`dnssec-validation`
+   must be enabled for the server.
 
    If set to ``explicit``, DS queries are sent only to servers explicitly listed
    using :any:`parental-agents`. This is the default if there are parental
    agents configured.
 
+   .. note::
+      The DS response is of an explicitly configured parental agent is not
+      validated so it is recommended to set up a trust relationship with
+      the parental agent. For example, use TSIG to authenticate the parental
+      agent, or point to a validating resolver.
+
    If set to ``no``, no DS queries are sent. Users should manually run
    :option:`rndc dnssec -checkds <rndc dnssec>` with the appropriate parameters,
    to signal that specific DS records are published and/or withdrawn.
 
-   Responses to DS queries are validated, so :any:`dnssec-validation` must be
-   enabled for the server.
 
 .. namedconf:statement:: parental-source
    :tags: dnssec

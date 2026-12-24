@@ -91,3 +91,15 @@ zone "ns6" {
 	dnssec-policy default;
 	file "ns6.db";
 };
+
+zone "ns2-via5" {
+	type primary;
+	dnssec-policy default;
+	file "ns2-via5.db";
+};
+
+zone "ns5-via2" {
+	type primary;
+	dnssec-policy default;
+	file "ns5-via2.db";
+};
