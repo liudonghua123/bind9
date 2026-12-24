@@ -1706,7 +1706,7 @@ class NegativeSoaHandler(ResponseHandler):
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
-        qctx.response.use_edns(None)
+        ...
         qctx.response.authority.append(soa(qctx.qname))
         yield DnsResponseSend(qctx.response)
 ```
