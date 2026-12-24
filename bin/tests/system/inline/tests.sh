@@ -967,8 +967,6 @@ echo_i "testing adding external keys to a inline zone ($n)"
 ret=0
 $DIG $DIGOPTS @10.53.0.3 dnskey externalkey >dig.out.ns3.test$n || ret=1
 for alg in ${DEFAULT_ALGORITHM_NUMBER} ${ALTERNATIVE_ALGORITHM_NUMBER}; do
-  [ $alg = 13 -a ! -f checkecdsa ] && continue
-
   case $alg in
     7) echo_i "checking NSEC3RSASHA1" ;;
     8) echo_i "checking RSASHA256" ;;
