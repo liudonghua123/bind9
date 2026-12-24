@@ -299,7 +299,7 @@ class PythonZoneKey(ZoneKey):
     @property
     def dnskey(self) -> dns.rrset.RRset:
         rrset = dns.rrset.RRset(
-            self.zone.dname, dns.rdataclass.IN, dns.rdatatype.DNSKEY
+            self.zone.origin, dns.rdataclass.IN, dns.rdatatype.DNSKEY
         )
         rrset.update_ttl(self.ttl)
         rrset.add(self._dnskey_rdata)
@@ -312,7 +312,7 @@ class PythonZoneKey(ZoneKey):
     ) -> None:
         target = Path(target_dir)
         target.mkdir(parents=True, exist_ok=True)
-        ds = dns.dnssec.make_ds(self.zone.dname, self._dnskey_rdata, dsdigest)
+        ds = dns.dnssec.make_ds(self.zone.origin, self._dnskey_rdata, dsdigest)
         text = (
             f"{self.zone.name}. {self.ttl} IN DS"
             f" {ds.key_tag} {ds.algorithm} {ds.digest_type}"
@@ -500,12 +500,12 @@ class Zone:
         zone_type: str = "primary",
         options: list[str] | None = None,
     ) -> None:
-        self.dname: dns.name.Name = (
+        self.origin: dns.name.Name = (
             dns.name.from_text(name) if isinstance(name, str) else name
         )
-        raw = self.dname.to_text()
+        raw = self.origin.to_text()
         self.name: str = raw if raw == "." else raw.rstrip(".")
-        self.basename: str = "root" if self.dname == dns.name.root else self.name
+        self.basename: str = "root" if self.origin == dns.name.root else self.name
         self.ns = ns
         self.signed = signed
         self.subdir = subdir

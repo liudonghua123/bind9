@@ -21,8 +21,8 @@ import isctest
 
 
 def zone_key_tags(zone):
-    signed = dns.zone.from_file(zone.path_signed, zone.dname, relativize=False)
-    dnskeys = signed.get_rdataset(zone.dname, dns.rdatatype.DNSKEY)
+    signed = dns.zone.from_file(zone.path_signed, zone.origin, relativize=False)
+    dnskeys = signed.get_rdataset(zone.origin, dns.rdatatype.DNSKEY)
     assert dnskeys, zone.path_signed
     return {dns.dnssec.key_id(dnskey) for dnskey in dnskeys}
 
