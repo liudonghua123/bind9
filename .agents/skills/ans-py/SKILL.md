@@ -1,6 +1,6 @@
 ---
 name: ans-py
-description: House rules for the custom mock DNS servers of the BIND 9 system tests (`ansN/ans.py` on `isctest.asyncserver`), each with the commit that applied it, and how to verify a server rewrite with ans_diff. Use whenever you create, edit, review or port an `ans.py`, a shared `<test>_ans.py`, or code under `bin/tests/system/isctest/asyncserver/`.
+description: House rules for the custom mock DNS servers of the BIND 9 system tests (`ansN/ans.py` on `isctest.asyncserver`), each with the commit that applied it, and how to verify a server change with ans_diff. Use whenever you create, edit, review or port an `ans.py`, a shared `<test>_ans.py`, or code under `bin/tests/system/isctest/asyncserver/`, including when reviewing a merge request or a system test that contains one.
 ---
 
 # Custom servers (`ans.py`) in the BIND 9 system tests
@@ -19,6 +19,8 @@ How the framework works is documented elsewhere and not repeated here:
   the features combine; the README says how to grep for them.
 
 A non-trivial change to an `ans.py` is best reviewed by someone from QA.
+When reviewing a server, go through every section of this guide, as when
+writing one.
 
 Servers are referred to as `<test>/ansN`: `filters/ans6` is
 `bin/tests/system/filters/ans6/ans.py`.
@@ -81,9 +83,9 @@ MYPYPATH=bin/tests/system mypy --explicit-package-bases --namespace-packages \
     bin/tests/system/<test>/ans<N>/ans.py
 ```
 
-## Verifying a rewrite with ans_diff
+## Verifying a change with ans_diff
 
-A rewritten server passes its test whether or not it still sends the
+A changed server passes its test whether or not it still sends the
 same packets.  `ans_diff.py` (https://gitlab.isc.org/stepan/ans_diff.py,
 `main` at `9ae9e89` as of 2026-10-19) is the equivalence check: it
 builds two revisions of BIND, runs the system test on each with
@@ -114,6 +116,10 @@ documents the options; what the help does not say:
   identical, and put the old server's code into both the old and the
   new `ansN` directories.
 
+Run it before submitting a change to a server and when reviewing your
+own changes; it need not run after every edit.  When a change to the
+framework affects every response, run it on every server in the tree.
+
 Report a run with the tool revision, the exact command, one line per
 non-default option saying why it is there, and the verdict.  When the
 result is not clean, say what differs, packet by packet when they are
@@ -136,24 +142,38 @@ After a rewrite it must still fail for the same reason.
 Where a rule here and the tree on `main` disagree, the guide may be
 stale: report the disagreement rather than silently following either.
 
-An excerpt quotes the tree at the commit it cites, so it keeps matching
-its citation after the code moves on; what goes stale is the example.
-A change to the framework (`bin/tests/system/isctest/asyncserver/`) or
-to a server quoted here updates the guide in the same merge request:
+An excerpt shows its rule at the commit it cites, or at that commit's
+parent when it is headed `before`.  It stays when its server is
+rewritten or removed, as long as it still illustrates the rule.
 
-- A renamed or changed framework API is renamed or reworded in the
-  rule text, and the examples that use it are re-cited from the commit
-  that made the change, showing the code after it.
-- An example whose server no longer shows the rule is replaced by one
-  that does, or dropped.
-- A rule the change makes wrong is reworded or removed.  A practice the
-  change introduces gets a rule of its own: applied across the tree
-  first, then documented with the commit that applied it, placed where
-  it fits from general to specific.
+When choosing an excerpt, keep the code that teaches the rule and
+write `...` for details that could change independently:
 
-`git grep` over `.agents/skills/ans-py/` for the old names finds what
-to update.  A merge request cites its own commits by SHA and refreshes
-them after its final rebase.
+- arguments the rule is not about;
+- a value the reader needs only by name, keeping the name:
+  `soa_rrset = ...`;
+- a block the rule is not about, as a `...` on a line of its own.
+
+Leave enough code for a person to follow the example without opening
+the server.
+
+A change to a framework API updates the guide in the same merge
+request.  `git grep` over `.agents/skills/ans-py/` for the old names
+finds the rule text to reword and the examples to check:
+
+- An example that teaches the API shows the new call and cites the
+  commit that introduced it.
+- An example that only uses the API keeps its citation, with the
+  outdated expression replaced by `...`.  A new call never goes under
+  an old citation.
+- An example that no longer shows its rule without the old call is
+  replaced by another one, or dropped.
+
+A rule that no longer holds is reworded or removed.  A new practice is
+applied across the tree first, then documented with the commit that
+applied it, placed where it fits from general to specific.
+
+Right before merging, update the cited hashes that a rebase changed.
 
 ## Rules
 
@@ -223,7 +243,7 @@ class Ns5FooAHandler(AHandler):
 
 
 def main() -> None:
-    server = AsyncDnsServer(default_aa=True, default_rcode=dns.rcode.NOERROR)
+    server = AsyncDnsServer(...)
     server.install_response_handlers(
         FooChildDelegationHandler(),
         Ns5FooAHandler(),
@@ -372,8 +392,8 @@ which have nothing in common but the server:
 ```python
 # dnssec_nsec3/ans1/ans.py:16-21 before a417bade7f
 def main() -> None:
-    keys = common.load_keys()
-    server = AsyncDnsServer(default_aa=True)
+    keys = ...
+    server = AsyncDnsServer(...)
     server.install_response_handler(f025.F025Handler(keys))
     server.install_response_handler(f055.F055Handler(keys))
     server.run()
@@ -391,7 +411,7 @@ def main() -> None:
 
 # dnssec_nsec3/ans3/ans.py:89-96 at 6a4ba15807
 def main() -> None:
-    server = AsyncDnsServer(default_aa=True, default_rcode=dns.rcode.NOERROR)
+    server = AsyncDnsServer(...)
     server.install_response_handlers(
         ControlAHandler(),
         AttackAHandler(),
@@ -403,7 +423,7 @@ def main() -> None:
 A split moves a delegation: the `nsN` zone files and configs that
 pointed at the old server point at the new address, and the
 comparison needs the scaffolding reference from
-[Verifying a rewrite with ans_diff](#verifying-a-rewrite-with-ans_diff),
+[Verifying a change with ans_diff](#verifying-a-change-with-ans_diff),
 because the reference revision has no server at that address.
 
 A server that is not to be made longer but split, one `ansN` per
@@ -534,7 +554,7 @@ class IncrementARecordHandler(ResponseHandler):
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
         if qctx.qtype == dns.rdatatype.A:
-            a_rrset = rrset(qctx.qname, dns.rdatatype.A, str(self._ip_address), ttl=0)
+            a_rrset = ...
             qctx.response.answer.append(a_rrset)
             self._ip_address += 1
 
@@ -559,7 +579,7 @@ class IncrementARecordHandler(ResponseHandler):
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
-        a_rrset = rrset(qctx.qname, dns.rdatatype.A, str(self._ip_address), ttl=0)
+        a_rrset = ...
         qctx.response.answer.append(a_rrset)
         self._ip_address += 1
         yield DnsResponseSend(qctx.response)
@@ -576,9 +596,7 @@ class CountAndResetHandler(ReclimitHandler):
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
         if f"{qctx.qname}" == "count.":
-            count_rrset = rrset(
-                "count.", dns.rdatatype.TXT, f"{self._state.count}", ttl=0
-            )
+            count_rrset = ...
             qctx.response.answer.append(count_rrset)
             yield DnsResponseSend(qctx.response, authoritative=True)
         elif f"{qctx.qname}" == "reset.":
@@ -596,7 +614,7 @@ class CountHandler(ReclimitHandler):
     async def _get_counted_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
-        count_rrset = rrset("count.", dns.rdatatype.TXT, f"{self._state.count}", ttl=0)
+        count_rrset = ...
         qctx.response.answer.append(count_rrset)
         yield DnsResponseSend(qctx.response, authoritative=True)
 
@@ -845,7 +863,7 @@ Four stages of one server, same commit.  Before:
 ```python
 # dnssec_cname_response/ans2/ans.py:206-221 before e56a73a4ea
 def main() -> None:
-    server = AsyncDnsServer(default_rcode=dns.rcode.NOERROR, default_aa=True)
+    server = AsyncDnsServer(...)
     server.install_response_handlers(
         InsecureApexCnameHandler(),
         ExampleMetatypeCnameHandler(),
@@ -867,7 +885,7 @@ After:
 ```python
 # dnssec_cname_response/ans2/ans.py:206-227 at e56a73a4ea
 def main() -> None:
-    server = AsyncDnsServer(default_rcode=dns.rcode.NOERROR, default_aa=True)
+    server = AsyncDnsServer(...)
     server.install_response_handlers(
         ExampleMetatypeCnameHandler(),
         InsecureApexCnameHandler(),
@@ -995,11 +1013,11 @@ fails on the poisoned address this handler serves.
 # fwdfirst/ans3/ans.py:24-32 as of fbb2cf75de
 class PoisonedAHandler(SingleResponseHandler):
     matcher = Qname("victim.sibling.hack.") & Qtype(dns.rdatatype.A)
-    answer = [a(matcher.of(Qname).qname, POISON_ADDRESS)]
+    answer = [a(..., POISON_ADDRESS)]
 
 
 def main() -> None:
-    server = AsyncDnsServer(default_aa=True, default_rcode=dns.rcode.NOERROR)
+    server = AsyncDnsServer(...)
     server.install_response_handlers(PoisonedAHandler())
     server.run()
 ```
@@ -1050,17 +1068,17 @@ class NodataOnceHandler(SingleResponseHandler):
 State that several handlers of a server share is one plain object,
 constructed in `main()` and handed to each of them through the
 `__init__()` of one base handler; it is neither a handler nor a
-module global.  Prefer a `dataclass` for it, or an `asyncio.Event`
-when the only state is that one thing has happened: whatever makes it
-happen sets it, and a handler that holds a response until then awaits
-it.  A class with a constructor is for state that also knows how its
-values are derived or reset.  A handler whose answer depends on the
-state does not test it in `get_responses()`: a server-local `Matcher`
-reads the state, and each value it tells apart gets a handler of its
-own.  A matcher only reads; the state changes in the `get_responses()`
-of the handler whose response changes it, or in the control command
-the test sends to change it.  A value that never changes after
-construction is not state: it is a module constant.
+module global.  Prefer a `dataclass` for it, or the framework's `Event`
+when the only state is that one thing has happened: `SetEventCommand`
+or `SetEventOnQuery` sets it, and a handler whose responses wait for it
+is wrapped in `HoldUntil`.  A class with a constructor is for state
+that also knows how its values are derived or reset.  A handler whose
+answer depends on the state does not test it in `get_responses()`: a
+server-local `Matcher` reads the state, and each value it tells apart
+gets a handler of its own.  A matcher only reads; the state changes in
+the `get_responses()` of the handler whose response changes it, or in
+the control command the test sends to change it.  A value that never
+changes after construction is not state: it is a module constant.
 
 #### Examples
 
@@ -1088,7 +1106,7 @@ class ReclimitStateHandler(ResponseHandler):
     ) -> AsyncGenerator[DnsResponseSend, None]:
         if f"{qctx.qname}" == "count.":
             self.count += 1
-            count_rrset = rrset("count.", dns.rdatatype.TXT, f"{self.count}", ttl=0)
+            count_rrset = rrset(..., f"{self.count}", ...)
             qctx.response.answer.append(count_rrset)
             yield DnsResponseSend(qctx.response, authoritative=True)
         elif f"{qctx.qname}" == "reset.":
@@ -1188,12 +1206,7 @@ class InitialAxfrHandler(TransferHandler, AxfrHandler):
     Serve the initial zone (serial 1) and mark the transfer as done.
     """
 
-    initial_soa = soa(1)
-    zone_contents = [
-        ns(),
-        a(NS_NAME, "127.0.0.1"),
-    ]
-    final_soa = soa(1)
+    ...
 
     async def get_responses(
         self, qctx: QueryContext
@@ -1204,7 +1217,7 @@ class InitialAxfrHandler(TransferHandler, AxfrHandler):
 
 # xfer/ans11/ans.py:197-207 as of 1fe44dda10
 def main() -> None:
-    server = AsyncDnsServer(default_aa=True, default_rcode=dns.rcode.NOERROR)
+    server = AsyncDnsServer(...)
     progress = TransferState()
     server.install_response_handlers(
         InitialSoaHandler(progress),
@@ -1285,7 +1298,7 @@ A handler sending raw bytes, `tsig/ans2/ans.py` as of 4e803f2d69:
         self, qctx: QueryContext
     ) -> AsyncGenerator[BytesResponseSend, None]:
         ...
-        yield BytesResponseSend(tc_response.to_wire()[:-1])
+        yield BytesResponseSend(...)
 ```
 
 #### Negative examples
@@ -1316,6 +1329,19 @@ to replace the prepared answer on a server with zone files, or to start
 a second message after the first was yielded.  On a server without zone
 files the prepared message is already empty, and a call there as the
 handler's first statement discards nothing while reading as if it did.
+Use `qctx.response` directly when editing and sending the message.
+Avoid local aliases such as `response = qctx.response`.
+
+To replace the contents of one section, keep the prepared message and
+call `clear()` on that section.  After
+`qctx.prepare_new_response(with_zone_data=False)`, the answer, authority
+and additional sections are already empty, so skip `clear()`.
+
+In either case, change the sections in place.  When the handler builds
+a few RRsets, call `append()` for each one.  Use `extend()` only when
+the handler already has a collection of RRsets, such as a list returned
+by a helper.  Do not use `=` or `+=` on a section.
+
 Build a message by hand, with `dns.message.make_response()` or from
 wire, only when the test needs one the prepared response cannot become,
 such as an upstream answer relayed as it came back.  `DnsResponseSend`
@@ -1332,15 +1358,25 @@ Finish the message, the AA bit included, then sign.
 A message made by hand, 1fc206556b.  Before:
 
 ```python
-# qmin/ans2/ans.py:69 before 1fc206556b
+# qmin/ans2/ans.py:69-74 before 1fc206556b
     response = dns.message.make_response(qctx.query)
+    response.set_rcode(dns.rcode.NOERROR)
+    response.authority.append(ns_rrset)
+    response.additional.append(a_rrset)
+
+    return DnsResponseSend(response, authoritative=False)
 ```
 
 After:
 
 ```python
-# qmin/ans2/ans.py:69 at 1fc206556b
-    response = qctx.prepare_new_response(with_zone_data=False)
+# qmin/ans2/ans.py:54-59 as of 28eab15f57
+    qctx.prepare_new_response(with_zone_data=False)
+    qctx.response.set_rcode(dns.rcode.NOERROR)
+    qctx.response.authority.append(ns_rrset)
+    qctx.response.additional.append(a_rrset)
+
+    return DnsResponseSend(qctx.response, authoritative=False)
 ```
 
 A relayed upstream answer, which the prepared response cannot become,
@@ -1366,7 +1402,7 @@ class RenderedBeforeSendHandler(ResponseHandler):
     its size would; the changes must still reach the client.
     """
 
-    matcher = Qname(f"rendered.{ZONE}")
+    ...
 
     async def get_responses(
         self, qctx: QueryContext
@@ -1384,9 +1420,9 @@ class ServfailHandler(ResponseHandler):
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
-        response = qctx.prepare_new_response(with_zone_data=False)
-        response.set_rcode(dns.rcode.SERVFAIL)
-        yield DnsResponseSend(response)
+        qctx.prepare_new_response(with_zone_data=False)
+        qctx.response.set_rcode(dns.rcode.SERVFAIL)
+        yield DnsResponseSend(qctx.response)
 ```
 
 After:
@@ -1451,11 +1487,11 @@ class RaceIxfrHandler(ResponseHandler):
 ```
 
 The signature goes on last, in a wrapper, `xfer/ans5/ans.py` as of
-1ff1a40935:
+415aef865f:
 
 ```python
-# xfer/ans5/ans.py:72-80 as of 1ff1a40935
-    def _modify_response(
+# xfer/ans5/ans.py:72-80 as of 415aef865f
+    def modify_response(
         self, qctx: QueryContext, response_action: ResponseAction
     ) -> None:
         assert isinstance(
@@ -1464,6 +1500,43 @@ The signature goes on last, in a wrapper, `xfer/ans5/ans.py` as of
         response_action.response.use_tsig(self._key)
         if qctx.protocol == DnsProtocol.TCP:
             self._apply_tsig_context(response_action.response)
+```
+
+A section replaced by assignment, ee696fd2d3.  Before:
+
+```python
+# dnssec_nsec3/ans1/ans.py:54-57 before ee696fd2d3
+        qctx.response.authority = [
+            forged_nsec3_covering_rrset,
+            forged_nsec3_covering_rrsig,
+        ]
+```
+
+After, the records the zone put there are dropped and the forged ones
+appended:
+
+```python
+# dnssec_nsec3/ans1/ans.py:54-56 at ee696fd2d3
+        qctx.response.authority.clear()
+        qctx.response.authority.append(forged_nsec3_covering_rrset)
+        qctx.response.authority.append(forged_nsec3_covering_rrsig)
+```
+
+With both sections empty, `dnssec_py/ans5` appends the answer RRsets
+one at a time and extends the authority section with the list returned
+by `proof()`, as of 610831d591:
+
+```python
+# dnssec_py/ans5/ans.py:74-82 as of 610831d591
+        qctx.prepare_new_response(with_zone_data=False)
+
+        wildcard_a_rrset = ...
+        wildcard_a_rrsig = ...
+        qctx.response.answer.append(expand_wildcard(wildcard_a_rrset, qctx.qname))
+        qctx.response.answer.append(expand_wildcard(wildcard_a_rrsig, qctx.qname))
+        qctx.response.authority.extend(self.proof(qctx))
+
+        yield DnsResponseSend(qctx.response)
 ```
 
 ### EDNS options are added to the prepared response
@@ -1489,8 +1562,7 @@ A cookie attached with `use_edns()`, 8e9f7a3c7c.  Before:
 # cookie/cookie_ans.py:44-50 before 8e9f7a3c7c
 def add_cookie(qctx: QueryContext) -> None:
     for cookie in qctx.query.get_options(dns.edns.OptionType.COOKIE):
-        if len(cookie.server) == 0:
-            cookie.server = cookie.client
+        ...
 
         qctx.response.use_edns(options=[cookie])
         return
@@ -1502,8 +1574,7 @@ After:
 # cookie/cookie_ans.py:44-50 at 8e9f7a3c7c
 def add_cookie(qctx: QueryContext) -> None:
     for cookie in qctx.query.get_options(dns.edns.OptionType.COOKIE):
-        if len(cookie.server) == 0:
-            cookie.server = cookie.client
+        ...
 
         qctx.add_edns_options(cookie)
         return
@@ -1514,15 +1585,13 @@ The option of a fixed response, d8504bd2dd.  Before:
 ```python
 # resolver/ans2/ans.py:107-118 before d8504bd2dd
 class ZoneVersionHandler(ResponseHandler):
-    matcher = Qname("zoneversion.")
+    ...
 
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
         qctx.response.authority.append(soa("."))
-        zoneversion_opt = dns.edns.GenericOption(
-            dns.edns.OptionType.make(19), bytes.fromhex("000101022304")
-        )
+        zoneversion_opt = dns.edns.GenericOption(...)
         qctx.response.use_edns(edns=0, options=[zoneversion_opt])
         yield DnsResponseSend(qctx.response, authoritative=False)
 ```
@@ -1532,13 +1601,11 @@ After, the option is a part like the others:
 ```python
 # resolver/ans2/ans.py:107-115 at d8504bd2dd
 class ZoneVersionHandler(SingleResponseHandler):
-    matcher = Qname("zoneversion.")
+    ...
     authority = [soa(".")]
     authoritative = False
     edns_options = [
-        dns.edns.GenericOption(
-            dns.edns.OptionType.make(19), bytes.fromhex("000101022304")
-        )
+        dns.edns.GenericOption(...)
     ]
 ```
 
@@ -1550,8 +1617,7 @@ with `edns_version = None` or with `use_edns(None)` in a handler:
 ```python
 # forward/ans6/ans.py:70-73,82-88 at 2a215845b4
 class Ns1AHandler(SingleResponseHandler):
-    matcher = Qname(NS1) & Qtype(dns.rdatatype.A)
-    answer = [a(NS1)]
+    ...
     edns_version = None
 ...
 class NegativeSoaHandler(ResponseHandler):
@@ -1660,7 +1726,7 @@ class NegativeSoaHandler(ResponseHandler):
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
-        qctx.response.use_edns(None)
+        ...
         qctx.response.authority.append(soa(qctx.qname))
         yield DnsResponseSend(qctx.response)
 ```
@@ -1677,15 +1743,15 @@ class ExtraAnswersHandler(ResponseHandler):
     Answer from zone data, inserting extra RRsets into responses to A queries.
     """
 
-    matcher = Domain("attackSecureDomain.net3.") & Qtype(dns.rdatatype.A)
+    ...
 
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
-        parent = self.matcher.of(Domain).domain.parent()
-        ns_rrset = rrset(parent, dns.rdatatype.NS, f"local.{parent}")
+        ...
+        ns_rrset = ...
         qctx.response.answer.append(ns_rrset)
-        a_rrset = rrset(f"local.{parent}", dns.rdatatype.A, ANS11.ip)
+        a_rrset = ...
         qctx.response.additional.append(a_rrset)
         yield DnsResponseSend(qctx.response)
 ```
@@ -1717,8 +1783,7 @@ class SigAxfrHandler(AxfrHandler):
     matcher = Qname(ZONE) & Qtype(dns.rdatatype.AXFR)
     initial_soa = soa()
     zone_contents = [
-        rrset(ZONE, dns.rdatatype.NS, NS_NAME),
-        rrset(NS_NAME, dns.rdatatype.A, ANS11.ip),
+        ...,
         sig(),
     ]
     final_soa = soa()
@@ -1776,8 +1841,8 @@ class ErraticAxfrHandler(ResponseHandler):
             yield CloseConnection()
             return
 
-        soa_rr = rrset(qctx.qname, dns.rdatatype.SOA, ". . 0 0 0 0 300")
-        ns_rr = rrset(qctx.qname, dns.rdatatype.NS, ".")
+        soa_rr = ...
+        ns_rr = ...
 
         qctx.response.answer.append(soa_rr)
         qctx.response.answer.append(ns_rr)
@@ -1808,92 +1873,6 @@ back into an RRset.  Everything not under attack is then right by
 construction and readable.
 
 #### Examples
-
-An RRSIG signed by hand, 0bd39806aa.  Before:
-
-```python
-# nsec3/ans7/ans.py:138-182 before 0bd39806aa
-def sign_rrset(
-    private_key,
-    key_tag,
-    rrset,
-    type_covered,
-    labels,
-    original_ttl,
-    expiration,
-    inception,
-    signer_name,
-):
-    ...
-    sig_rdata = struct.pack("!HBBI", type_covered, algorithm, labels, original_ttl)
-    sig_rdata += struct.pack("!II", expiration, inception)
-    sig_rdata += struct.pack("!H", key_tag)
-    ...
-    rrsig_rdata = dns.rdata.from_wire(
-        dns.rdataclass.IN,
-        dns.rdatatype.RRSIG,
-        full_rrsig_wire,
-        0,
-        len(full_rrsig_wire),
-        None,
-    )
-    return rrsig_rdata
-```
-
-After, the library signing with the zone's key:
-
-```python
-# nsec3/ans7/ans.py:112-128 at 0bd39806aa
-    def sign(
-        self,
-        rrset: dns.rrset.RRset,
-        signer_name: dns.name.Name = dns.name.from_text("evil.test."),
-    ) -> dns.rdata.Rdata:
-        """
-        Sign an RRset with the zone's ZSK and return the RRSIG rdata.
-        """
-        return dns.dnssec.sign(
-            rrset,
-            self._zsk.private_key,
-            signer_name,
-            self._zsk.dnskey[0],
-            inception=self.RRSIG_INCEPTION,
-            expiration=self.RRSIG_EXPIRATION,
-            verify=True,
-        )
-```
-
-Base32 decoded by hand to get at the NSEC3 hashes, same commit.
-Before:
-
-```python
-# nsec3/ans7/ans.py:109-112 before 0bd39806aa
-def b32_to_bytes(b32hex_str):
-    """Decode base32hex (RFC 4648) to bytes."""
-    padded = b32hex_str.upper() + "=" * ((8 - len(b32hex_str) % 8) % 8)
-    return base64.b32hexdecode(padded)
-```
-
-After, the zone object holds them decoded:
-
-```python
-# nsec3/ans7/ans.py:84-98 at 0bd39806aa
-    def _discover_nsec3_targets(
-        self, zone_file: str = "../ns6/evil.test.db.signed"
-    ) -> None:
-        """
-        Set the (name, NSEC3) inject and modify targets from the signed zone.
-        """
-        zone = dns.zone.from_file(zone_file, origin=self.ZONE, relativize=False)
-        records = sorted(
-            (name, cast(NSEC3, rdata))
-            for name, _, rdata in zone.iterate_rdatas(dns.rdatatype.NSEC3)
-        )
-        assert len(records) >= 2, f"need >= 2 NSEC3 records, found {len(records)}"
-        inject, modify, *_ = records
-        self._inject_name, self._inject_nsec3 = inject
-        self._modify_name, _ = modify
-```
 
 NSEC3 hashes shifted by hand, with the hash parameters assumed rather
 than read from the zone, 969b568463.  Before:
@@ -1982,9 +1961,12 @@ module's fixture provisions the zones of the servers that module
 queries, and a server it leaves alone starts without zone files and
 stays idle.  For anything beyond the zone data, a handler signs a record
 with `qctx.sign()`, reads a stored signature with `qctx.get_rrsig()` and
-proves non-existence with `qctx.nsecx`.  A server does not read key
-files or call `dns.dnssec.sign()` by hand: its keys reach it through
-`qctx.keys`, and its signatures come from these calls.
+proves non-existence with `qctx.nsecx`.  A handler that needs a stored
+signature asserts that it got one.  A server does not read key files or
+call `dns.dnssec.sign()` by hand: its keys reach it through `qctx.keys`,
+and its signatures come from these calls.  A test module that queries a
+server calling `qctx.sign()` carries
+`isctest.mark.with_ecdsa_deterministic`.
 
 Where the response can come from the zone, take the zone's data and edit
 it rather than building it by hand: the prepared response, or the zone's
@@ -2051,7 +2033,7 @@ def append_forged_a_rrset_to_additional(qctx: QueryContext, owner_name: str) -> 
 
 # dnssec_wildcard/ans1/ans.py:67-74 as of 8594ab5b79
 class WildcardAdditionalHandler(ResponseHandler):
-    matcher = Qname("svc.f043.test.") & Qtype(dns.rdatatype.MX)
+    ...
 
     async def get_responses(
         self, qctx: QueryContext
@@ -2094,13 +2076,13 @@ as of 8594ab5b79:
 ```python
 # dnssec_parent_rrsig/ans1/ans.py:33-47 as of 8594ab5b79
 class AncestorAdditionalHandler(ResponseHandler):
-    matcher = Qname("q.f044.test.") & Qtype(dns.rdatatype.MX)
+    ...
 
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
         # Append a forged record from the child zone to the response.
-        forged_a_rrset = rrset("svc.child.f044.test.", dns.rdatatype.A, "6.6.6.6")
+        forged_a_rrset = ...
         qctx.response.additional.append(forged_a_rrset)
 
         # Sign the forged child zone record using the parent zone's key.
@@ -2217,12 +2199,11 @@ class AttackChildNsecHandler(AttackNsecHandler):
     name reaches past target.f023.test in the signed parent.
     """
 
-    matcher = Qname("0.evil.f023.test.") & Qtype(dns.rdatatype.NSEC)
-    nsec = "zzz.f023.test. A RRSIG NSEC"
+    ...
 
 
 def main() -> None:
-    server = AsyncDnsServer(default_rcode=dns.rcode.NOERROR)
+    server = AsyncDnsServer(...)
     server.install_response_handlers(AttackChildNsecHandler())
     server.run()
 ```
@@ -2241,18 +2222,9 @@ A self-check of the forged response, 490665aa69:
 # nsec_wildcard_wrong_zone/tests_nsec_wildcard_wrong_zone.py:52-65 at 490665aa69
 @pytest.mark.asyncserver_test
 def test_forged_response_contains_cross_zone_nsec(ans1):
-    response = isctest.query.tcp(isctest.query.create(ATTACK, "A"), ans1.ip)
+    response = isctest.query.tcp(..., ans1.ip)
     isctest.check.nxdomain(response)
-
-    signers = {
-        rrsig[0].signer
-        for rrsig in response.authority
-        if rrsig.rdtype == dns.rdatatype.RRSIG and rrsig.covers == dns.rdatatype.NSEC
-    }
-    assert signers == {
-        dns.name.from_text(VICTIM),
-        dns.name.from_text(ATTACKER),
-    }, response.to_text()
+    ...
 ```
 
 ### dnspython types, and names converted on construction
@@ -2361,9 +2333,7 @@ An AA bit set where the server already has it so, 2b97cc9397.  Before:
 ```python
 # fwdfirst/ans2/ans.py:22-27 before 2b97cc9397
 class PoisonReferralForwarder(SingleResponseHandler):
-    matcher = Domain("fwd.hack.")
-    authority = [ns(matcher.domain.parent(), f"ns.{matcher.domain}")]
-    additional = [a(f"ns.{matcher.domain}", ANS3.ip)]
+    ...
     rcode = dns.rcode.NOERROR
     authoritative = False
 
@@ -2379,9 +2349,7 @@ After:
 ```python
 # fwdfirst/ans2/ans.py:22-26 at 2b97cc9397
 class PoisonReferralForwarder(SingleResponseHandler):
-    matcher = Domain("fwd.hack.")
-    authority = [ns(matcher.domain.parent(), f"ns.{matcher.domain}")]
-    additional = [a(f"ns.{matcher.domain}", ANS3.ip)]
+    ...
     rcode = dns.rcode.NOERROR
 
 # statistics/ans4/ans.py:45-48 at 2b97cc9397
@@ -2603,17 +2571,81 @@ class SoaHandler(SerialCounted):
     ...
 ```
 
+### A server is explained in its handlers' docstrings
+
+What a server does and why the test needs it goes in the docstrings of
+the handlers that do it.  What several handlers share goes in the
+docstring of their base class.  Use a module docstring only to explain
+how the handlers work together.
+
+#### Examples
+
+A module docstring folded into the handlers, 324abbe0f3.  Before:
+
+```python
+# tcp_late_answer/ans1/ans.py:12-20 before 324abbe0f3
+"""
+A forwarder that answers over TCP only and is slow for two names.
+
+Every UDP query is answered with TC=1, so the resolver retries it over
+TCP and pipelines the retries of all its fetches on the one TCP
+connection it keeps to this server.  Queries on a TCP connection are
+read and answered one at a time, so a delayed answer also holds back
+the answers to the queries queued behind it on the same connection.
+"""
+
+# tcp_late_answer/ans1/ans.py:36-47 before 324abbe0f3
+class TruncateUdpHandler(ResponseHandler):
+    """
+    Answer every UDP query with TC=1 so the resolver retries over TCP.
+    """
+    ...
+
+# tcp_late_answer/ans1/ans.py:50-60 before 324abbe0f3
+class DelayedAnswerHandler(ResponseHandler):
+    """
+    Answer from zone data after the delay set by the subclass.
+    """
+    ...
+```
+
+After:
+
+```python
+# tcp_late_answer/ans1/ans.py:26-39 at 324abbe0f3
+class TruncateUdpHandler(ResponseHandler):
+    """
+    Answer every UDP query with TC=1, so that the resolver retries it over
+    TCP and pipelines the retries of all its fetches on the one TCP
+    connection it keeps to this server.
+    """
+    ...
+
+# tcp_late_answer/ans1/ans.py:42-55 at 324abbe0f3
+class DelayedAnswerHandler(ResponseHandler):
+    """
+    Answer from zone data after the delay set by the subclass.  Queries on
+    a TCP connection are read and answered one at a time, so a delayed
+    answer also holds back the answers to the queries queued behind it on
+    the same connection.
+    """
+    ...
+```
+
 ### Records come from builders
 
 A server builds its records through helper builders, never through
 an inline `dns.rrset.from_text()` that spells the TTL and the class
 out at every call.
 
-The least is one generic builder, `rrset(owner, rdtype, rdata,
+The usual base is one generic builder, `rrset(owner, rdtype, rdata,
 ttl=...)`, that fixes the class and defaults the TTL.  A record type
 the server builds again and again with the same fields gets a builder
 of its own on top of it, taking only what varies; a builder used once
-is fine too, where the generic call would be long.
+is fine too, where the generic call would be long.  In a server with
+few record types, their builders can call `dns.rrset.from_text()`
+themselves, without the generic one.  A handler that already has the
+RDATA as an object calls `dns.rrset.from_rdata()` in place.
 
 A builder is named after the type it returns: `soa()`, `ns()`,
 `a()`, not `soa_rrset()`, since the suffix says nothing the return
@@ -2634,68 +2666,41 @@ Inline records replaced by builders, 98b812beaf.  Before, every
 record spelled the TTL and the class out:
 
 ```python
-# bailiwick/ans1/ans.py:27-55 before 98b812beaf
-class SiblingNsSpoofer(ResponseSpoofer, mode="sibling-ns"):
-
-    qname = "trigger."
-
-    async def get_responses(
-        self, qctx: QueryContext
-    ) -> AsyncGenerator[DnsResponseSend, None]:
-        response = qctx.prepare_new_response(with_zone_data=False)
-
-        txt_rrset = dns.rrset.from_text(
-            qctx.qname,
-            TTL,
-            qctx.qclass,
-            dns.rdatatype.TXT,
-            '"spoofed answer with extra NS"',
+# fwdfirst/ans2/ans.py:23-34 before 98b812beaf
+class PoisonReferralForwarder(SingleResponseHandler):
+    ...
+    authority = [
+        dns.rrset.from_text(
+            "hack.", 300, dns.rdataclass.IN, dns.rdatatype.NS, "ns.fwd.hack."
         )
-        response.answer.append(txt_rrset)
-
-        ns_rrset = dns.rrset.from_text(
-            "victim.", TTL, qctx.qclass, dns.rdatatype.NS, "ns.attacker."
+    ]
+    additional = [
+        dns.rrset.from_text(
+            "ns.fwd.hack.", 300, dns.rdataclass.IN, dns.rdatatype.A, ANS3.ip
         )
-        response.authority.append(ns_rrset)
-
-        a_rrset = dns.rrset.from_text(
-            "ns.attacker.", TTL, qctx.qclass, dns.rdatatype.A, ATTACKER_IP
-        )
-        response.additional.append(a_rrset)
-
-        yield DnsResponseSend(response, authoritative=True)
+    ]
 ```
 
 After, a builder for each record type the server builds, over the
 generic one:
 
 ```python
-# bailiwick/ans1/ans.py:49-62 at 98b812beaf
-class SiblingNsSpoofer(ResponseSpoofer, mode="sibling-ns"):
+# fwdfirst/ans2/ans.py:41-44 at 98b812beaf
+class PoisonReferralForwarder(SingleResponseHandler):
+    ...
+    authority = [ns("hack.", "ns.fwd.hack.")]
+    additional = [a("ns.fwd.hack.", ANS3.ip)]
 
-    qname = "trigger."
-
-    async def get_responses(
-        self, qctx: QueryContext
-    ) -> AsyncGenerator[DnsResponseSend, None]:
-        response = qctx.prepare_new_response(with_zone_data=False)
-
-        response.answer.append(txt(qctx.qname, "spoofed answer with extra NS"))
-        response.authority.append(ns("victim.", "ns.attacker."))
-        response.additional.append(a("ns.attacker.", ATTACKER_IP))
-
-        yield DnsResponseSend(response, authoritative=True)
-
-# bailiwick/ans1/ans.py:28-34 at 98b812beaf
+# fwdfirst/ans2/ans.py:24-30 at 98b812beaf
 def rrset(
     owner: str | dns.name.Name,
     rdtype: dns.rdatatype.RdataType,
     rdata: str,
-    ttl: int = 3600,
+    ttl: int = 300,
 ) -> dns.rrset.RRset:
     return dns.rrset.from_text(owner, ttl, dns.rdataclass.IN, rdtype, rdata)
 
-# bailiwick/ans1/ans.py:41-42 at 98b812beaf
+# fwdfirst/ans2/ans.py:37-38 at 98b812beaf
 def ns(owner: str | dns.name.Name, target: str) -> dns.rrset.RRset:
     return rrset(owner, dns.rdatatype.NS, target)
 ```
@@ -2766,11 +2771,10 @@ A handler whose answer carries the name or the type it matches takes
 it from its matcher instead of spelling it a second time, so that the
 two cannot drift apart.  A single-value matcher gives it back as
 `qname`, `qtype` or `domain` for the class body; what a query matched
-is `matched_domain` and `matched_label`, for `get_responses()`.  A
+is in the matcher's `matched_...` property, for `get_responses()`.  A
 name derived from the matched one, the name server under it or the
-zone above it, is derived from it too, with an f-string or
-`parent()`.  The root is spelled `"."`: the literal is the clearer of
-the two.
+zone above it, is derived from it too, with an f-string or `parent()`.
+The root is spelled `"."`: the literal is the clearer of the two.
 
 #### Examples
 
@@ -2848,7 +2852,7 @@ class CountHandler(ReclimitHandler):
     async def _get_counted_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
-        count_rrset = rrset("count.", dns.rdatatype.TXT, f"{self._state.count}", ttl=0)
+        count_rrset = rrset("count.", ...)
 ```
 
 After:
@@ -2863,9 +2867,7 @@ class CountHandler(ReclimitHandler):
     ) -> AsyncGenerator[DnsResponseSend, None]:
         count_rrset = rrset(
             self.matcher.of(Qname).qname,
-            dns.rdatatype.TXT,
-            f"{self._state.count}",
-            ttl=0,
+            ...
         )
 ```
 
@@ -3069,33 +3071,34 @@ changing a field or holding them back, goes in a
 `ResponseHandlerWrapper` around that handler when it helps readability
 and code reuse, rather than in a subclass that takes over its
 `get_responses()`.  The wrapper answers what the wrapped handler
-matches.  `_on_query_received()` is awaited before the wrapped handler
-answers a query, and `_modify_response()` changes each response it
+matches.  `on_query_received()` is awaited before the wrapped handler
+answers a query, and `modify_response()` changes each response it
 yields; a wrapper defines the ones it needs.  Wrappers are put around
 a handler where it is installed.
 
 #### Examples
 
-A wrapper that holds the answer until a control command releases it,
-`ncache/ans1/ans.py` as of fa22da84bd:
+A wrapper that changes every response to a query but the first,
+`xfer/ans5/ans.py` as of 415aef865f:
 
 ```python
-# ncache/ans1/ans.py:64-75 as of fa22da84bd
-class UntilReleased(ResponseHandlerWrapper):
-    """
-    Hold the responses of the wrapped handler until the "release._control."
-    command has been received.
-    """
-
-    def __init__(self, inner: ResponseHandler, release: asyncio.Event) -> None:
+# xfer/ans5/ans.py:212-229 as of 415aef865f
+class Add50ToMessageIdFromSecondResponse(ResponseHandlerWrapper):
+    def __init__(self, inner: ResponseHandler) -> None:
         super().__init__(inner)
-        self._release = release
+        self._first_yielded = False
 
-    async def _on_query_received(self, qctx: QueryContext) -> None:
-        await self._release.wait()
+    async def on_query_received(self, qctx: QueryContext) -> None:
+        self._first_yielded = False
 
-# ncache/ans1/ans.py:100 as of fa22da84bd
-    server.install_response_handlers(UntilReleased(HeldAddressHandler(), release))
+    def modify_response(
+        self, qctx: QueryContext, response_action: ResponseAction
+    ) -> None:
+        if self._first_yielded:
+            ...
+            response_action.response.id = (response_action.response.id + 50) % 65536
+        else:
+            self._first_yielded = True
 ```
 
 Wrappers that change each response, nested where the handler is
@@ -3124,64 +3127,6 @@ whose name says what the literal cannot, as `KEY_WITH_BAD_DATA` does.
 
 #### Examples
 
-A proxy that opened with a block of module constants, 0bd39806aa.  Before:
-the listening address the framework provides, a zone file path, and
-the NSEC3 parameters copied by hand from the signed zone:
-
-```python
-# nsec3/ans7/ans.py:56-73 before 0bd39806aa
-IP = sys.argv[1]
-PORT = int(sys.argv[2])
-TARGET_NEXT_LENGTH = 200
-ZONE_FILE = "../ns6/evil.test.db.signed"
-
-# NSEC3 params: alg=1(SHA1), flags=1(opt-out), iterations=10, salt=DEADBEEF
-NSEC3_ALG = 1
-NSEC3_FLAGS = 1
-NSEC3_ITERATIONS = 10
-NSEC3_SALT = bytes.fromhex("DEADBEEF")
-NSEC3_TTL = 86400
-
-# RRSIG timing: computed dynamically for portability
-NOW = int(time.time())
-RRSIG_LABELS = 3
-RRSIG_ORIG_TTL = 86400
-RRSIG_INCEPTION = NOW - 3600  # 1 hour ago
-RRSIG_EXPIRATION = NOW + 30 * 86400  # 30 days from now
-```
-
-After, the values the attack needs are constants of the class that
-performs it, and the NSEC3 parameters come from the record being
-tampered with:
-
-```python
-# nsec3/ans7/ans.py:67-78 at 0bd39806aa
-    ZONE = "evil.test."
-    NSEC3_TTL = 86400
-
-    # Crafted NSEC3 next-hash length; exceeds the validator's 155-byte buffer.
-    CRAFTED_NEXT_LENGTH = 200
-    # Crafted NSEC3 type bitmap.
-    CRAFTED_WINDOWS = Bitmap.from_text(dns.tokenizer.Tokenizer("A RRSIG")).windows
-
-    # RRSIG validity window, computed at startup for portability.
-    _NOW = int(time.time())
-    RRSIG_INCEPTION = _NOW - 3600
-    RRSIG_EXPIRATION = _NOW + 30 * 86400
-
-# nsec3/ans7/ans.py:141-150 at 0bd39806aa
-        return NSEC3(
-            nsec3.rdclass,
-            nsec3.rdtype,
-            nsec3.algorithm,
-            nsec3.flags,
-            nsec3.iterations,
-            nsec3.salt,
-            padded_next,
-            tuple(nsec3.windows if windows is None else windows),
-        )
-```
-
 Names spelled next to the zone they belong to, d1b8282fdf.  Before:
 
 ```python
@@ -3194,9 +3139,7 @@ HOST = "host.sigaxfr.nil."
 def sig() -> dns.rrset.RRset:
     return dns.rrset.from_rdata(
         HOST,
-        600,
-        sig_rdata(dns.rdatatype.A),
-        sig_rdata(dns.rdatatype.MX),
+        ...,
     )
 ```
 
@@ -3213,9 +3156,7 @@ NS_NAME = f"ns.{ZONE}"
 def sig(owner: str = f"host.{ZONE}") -> dns.rrset.RRset:
     return dns.rrset.from_rdata(
         owner,
-        600,
-        sig_rdata(dns.rdatatype.A),
-        sig_rdata(dns.rdatatype.MX),
+        ...,
     )
 ```
 
@@ -3279,6 +3220,13 @@ literal.  Before:
         a("ns.bar.test.", "10.53.0.3"),
         a("ns.test2.", "10.10.10.10"),
     ]
+
+# nsupdate/ans11/ans.py:74-78 before de201c80d8
+    zone_contents = [
+        ...,
+        rrset(NS_NAME, dns.rdatatype.A, "10.53.0.11"),
+        ...,
+    ]
 ```
 
 After:
@@ -3297,8 +3245,8 @@ After:
 
 # nsupdate/ans11/ans.py:75-79 at de201c80d8
     zone_contents = [
-        rrset(ZONE, dns.rdatatype.NS, NS_NAME),
+        ...,
         rrset(NS_NAME, dns.rdatatype.A, ANS11.ip),
-        sig(),
+        ...,
     ]
 ```

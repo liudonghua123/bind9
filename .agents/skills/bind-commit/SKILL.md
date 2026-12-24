@@ -22,8 +22,8 @@ clang-format over it — it is not your code to reformat.
 A commit that touches an `ansN/ans.py`, a `<test>_ans.py` or
 `bin/tests/system/isctest/asyncserver/` follows the ans-py skill: the
 server keeps its house rules and passes the checks the skill lists,
-and a rewrite of an existing server is verified with `ans_diff.py`
-before it is committed.
+and a change to an existing server is verified with `ans_diff.py`
+before it is submitted.
 
 ## Message shape
 

@@ -407,17 +407,15 @@ easier to follow for static DNS data.  Splitting up static DNS data and custom
 behavior also makes it easier to follow the idea behind each test.
 
 A handler declares the queries it handles in its `matcher`, built from the
-matchers in `isctest/asyncserver/matchers.py` (`Qname`, `Qtype`, `Domain`,
-`Flags`, ...) combined with `&`, `|` and `~`; the first installed handler
-whose matcher matches a query handles it.  `Flags` takes header and EDNS
-flags alike: `Flags(dns.flags.DO)` matches the queries that ask for DNSSEC
-records.  Please see
-`isctest/asyncserver/handlers.py` for up-to-date information on available handler classes
-and existing `ans.py` files for how they can be used in practice.  Consult the
-log files (`ans.run`) in case a query is not matched by its intended handler.
-An exception raised by a handler stops the whole server, not just that
-response: later queries go unanswered, the traceback ends up in `ans.run`, and
-the stale `ans.pid` causes a test failure at teardown.
+matchers in `isctest/asyncserver/matchers.py` combined with `&`, `|` and `~`;
+their docstrings say what each one matches and what it keeps for the handler to
+read.  The first installed handler whose matcher matches a query handles it.
+Please see `isctest/asyncserver/handlers.py` for up-to-date information on
+available handler classes and existing `ans.py` files for how they can be used
+in practice.  Consult the log files (`ans.run`) in case a query is not matched
+by its intended handler.  An exception raised by a handler stops the whole
+server, not just that response: later queries go unanswered, the traceback ends
+up in `ans.run`, and the stale `ans.pid` causes a test failure at teardown.
 
 **NOTE:** For readability (of both code and logs), defining separate handler
 classes for distinct queries is strongly preferred over using a single handler
@@ -430,28 +428,26 @@ the query context and decides how the server should react:
 ```python
 from collections.abc import AsyncGenerator
 
-import dns.flags
-
 from isctest.asyncserver import AsyncDnsServer, QueryContext, ResponseHandler
 from isctest.asyncserver.actions import DnsResponseSend
 from isctest.asyncserver.matchers import Domain
 
 
-class TruncateHandler(ResponseHandler):
-    """Answer everything under broken.example. with TC=1."""
+class WrongIdHandler(ResponseHandler):
+    """Answer everything under broken.example. with the wrong message ID."""
 
     matcher = Domain("broken.example.")
 
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
-        qctx.response.flags |= dns.flags.TC
+        qctx.response.id ^= 1
         yield DnsResponseSend(qctx.response)
 
 
 def main() -> None:
     server = AsyncDnsServer()
-    server.install_response_handlers(TruncateHandler())
+    server.install_response_handlers(WrongIdHandler())
     server.run()
 
 
@@ -497,6 +493,9 @@ the zone's parameters with `isctest.zone.Nsec3Params.from_zone(qctx.zone)`; its
 strongly recommended instead of implementing the `get_responses()` generator
 manually; see `fwdfirst/ans3/ans.py` for a practical example.
 
+**NOTE:** To make a resolver retry its queries over TCP, install
+`TruncateUdpHandler`, which answers UDP queries with TC=1.
+
 **NOTE:** Calling `yield` does **NOT** make `get_responses()` return!  This is
 by design: `get_responses()` can yield multiple DNS messages in response to a
 single query, so that it can also handle AXFR/IXFR queries, among others.  Be
@@ -508,14 +507,17 @@ branch a handler of its own, with its criterion in the matcher.
 A server whose behavior has to change while the test runs is a
 `ControllableAsyncDnsServer`.  It answers TXT queries for names under
 `_control.` by running the `ControlCommand` installed for the subdomain, with
-the labels in front of it as the arguments.  Two commands come with the
+the labels in front of it as the arguments.  Three commands come with the
 framework, in `isctest/asyncserver/commands.py`:
 `disable.send-responses._control.` makes the `ToggleResponsesCommand` ignore
-every query until `enable.send-responses._control.`, and
+every query until `enable.send-responses._control.`,
 `<key>.switch._control.` makes the `SwitchControlCommand` replace the whole
-handler set with the one registered under `<key>`.  A server may define its
-own: a command may install, uninstall or replace response handlers and returns
-the text of the TXT answer; see `chain/ans4/ans.py` for a practical example.
+handler set with the one registered under `<key>`, and `<event>._control.`
+makes the `SetEventCommand` set the `Event` of that name, for which the
+responses of a handler wrapped in `HoldUntil` wait; see `ncache/ans1/ans.py`
+for a practical example.  A server may define its own: a command may install,
+uninstall or replace response handlers and returns the text of the TXT answer;
+see `chain/ans4/ans.py` for a practical example.
 
 To act on a TCP connection before any query is read from it, install a
 connection handler with `install_connection_handler()`.  A server can have

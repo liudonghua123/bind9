@@ -19,7 +19,7 @@ import dns.message
 import dns.query
 import pytest
 
-from isctest.template import ANS1, ANS2, ANS3, Nameserver
+from isctest.template import ANS1, ANS2, ANS3, ANS4, Nameserver
 
 import isctest
 
@@ -118,3 +118,10 @@ def test_preframed_bytes_are_sent_without_a_length_prefix():
     msg = query()
     responses, _ = tcp_exchange(ANS3, msg)
     assert [res.id for res in responses] == [msg.id, msg.id]
+
+
+def test_udp_queries_are_truncated_and_tcp_queries_answered():
+    res = isctest.query.udp(query(), ANS4.ip, timeout=TIMEOUT, attempts=1)
+    isctest.check.tcflag(res)
+    res = isctest.query.tcp(query(), ANS4.ip, timeout=TIMEOUT, attempts=1)
+    isctest.check.notcflag(res)

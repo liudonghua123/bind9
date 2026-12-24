@@ -19,6 +19,7 @@ import logging
 
 import dns.edns
 import dns.exception
+import dns.flags
 import dns.message
 import dns.rcode
 import dns.rdatatype
@@ -26,13 +27,14 @@ import dns.rrset
 
 from . import (
     ConnectionHandler,
+    Event,
     ResponseAction,
     ResponseHandler,
     _ConnectionTeardownRequested,
 )
 from .actions import BytesResponseSend, DnsResponseSend, ResponseDrop
-from .context import Peer, QueryContext
-from .matchers import Matcher, Qtype
+from .context import DnsProtocol, Peer, QueryContext
+from .matchers import Matcher, Protocol, Qtype
 
 
 def block_reading(peer: Peer, writer_not_the_reader: asyncio.StreamWriter) -> None:
@@ -144,18 +146,18 @@ class ResponseHandlerWrapper(ResponseHandler, abc.ABC):
     """
     Base class for handlers that wrap another handler.  The matcher and the
     response stream are those of the wrapped `inner` handler; subclasses may
-    override `_on_query_received()`, awaited before the wrapped handler runs,
-    and `_modify_response()` to mutate each yielded action in place.
+    override `on_query_received()`, awaited before the wrapped handler runs,
+    and `modify_response()` to mutate each yielded action in place.
     """
 
     def __init__(self, inner: ResponseHandler) -> None:
         self._inner = inner
         self.matcher = inner.matcher
 
-    async def _on_query_received(self, qctx: QueryContext) -> None:
+    async def on_query_received(self, qctx: QueryContext) -> None:
         pass
 
-    def _modify_response(
+    def modify_response(
         self, qctx: QueryContext, response_action: ResponseAction
     ) -> None:
         pass
@@ -164,13 +166,55 @@ class ResponseHandlerWrapper(ResponseHandler, abc.ABC):
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[ResponseAction, None]:
-        await self._on_query_received(qctx)
+        await self.on_query_received(qctx)
         async for response_action in self._inner.get_responses(qctx):
-            self._modify_response(qctx, response_action)
+            self.modify_response(qctx, response_action)
             yield response_action
 
     def __str__(self) -> str:
         return f"{self.__class__.__name__}({self._inner})"
+
+
+class HoldUntil(ResponseHandlerWrapper):
+    """
+    Hold the responses of the wrapped handler until the event is set.
+    Queries that arrive after that are answered at once.
+
+    The wrapped handler runs after the hold.  Other queries may have been
+    matched by then, so what its matcher keeps from the last match, such as
+    `matched_label`, may belong to one of them.
+    """
+
+    def __init__(self, inner: ResponseHandler, event: Event) -> None:
+        super().__init__(inner)
+        self._event = event
+
+    async def on_query_received(self, qctx: QueryContext) -> None:
+        if not self._event.is_set():
+            logging.info(
+                "Holding response to query (ID=%d) until %s", qctx.query.id, self._event
+            )
+        await self._event.wait()
+
+    def __str__(self) -> str:
+        return f"{self.__class__.__name__}({self._inner}, {self._event})"
+
+
+class SetEventOnQuery(ResponseHandlerWrapper):
+    """
+    Set the event when a query for the wrapped handler arrives, before that
+    handler answers.  Around a HoldUntil, it lets another response go first.
+    """
+
+    def __init__(self, inner: ResponseHandler, event: Event) -> None:
+        super().__init__(inner)
+        self._event = event
+
+    async def on_query_received(self, qctx: QueryContext) -> None:
+        self._event.set()
+
+    def __str__(self) -> str:
+        return f"{self.__class__.__name__}({self._inner}, {self._event})"
 
 
 class IgnoreAllQueries(ResponseHandler):
@@ -182,6 +226,24 @@ class IgnoreAllQueries(ResponseHandler):
         self, qctx: QueryContext
     ) -> AsyncGenerator[ResponseDrop, None]:
         yield ResponseDrop()
+
+
+class TruncateUdpHandler(ResponseHandler):
+    """
+    Answer UDP queries with TC=1, so that the client retries them over TCP.
+
+    A subclass that takes only some of the queries keeps
+    `Protocol(DnsProtocol.UDP)` in its matcher; otherwise the retries are
+    answered with TC=1 as well.
+    """
+
+    matcher: Matcher = Protocol(DnsProtocol.UDP)
+
+    async def get_responses(
+        self, qctx: QueryContext
+    ) -> AsyncGenerator[DnsResponseSend, None]:
+        qctx.response.flags |= dns.flags.TC
+        yield DnsResponseSend(qctx.response)
 
 
 class _UnsetEdnsType:

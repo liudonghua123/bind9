@@ -9,34 +9,16 @@
 # See the COPYRIGHT file distributed with this work for additional
 # information regarding copyright ownership.
 
-from collections.abc import AsyncGenerator
-
-import dns.flags
 import dns.rcode
 
-from isctest.asyncserver import (
-    AsyncDnsServer,
-    DnsProtocol,
-    QueryContext,
-    ResponseHandler,
-)
-from isctest.asyncserver.actions import DnsResponseSend
-from isctest.asyncserver.handlers import ConnectionReset
-
-
-class TruncateOnUdpHandler(ResponseHandler):
-    async def get_responses(
-        self, qctx: QueryContext
-    ) -> AsyncGenerator[DnsResponseSend, None]:
-        assert qctx.protocol == DnsProtocol.UDP, "This server only supports UDP"
-        qctx.response.flags |= dns.flags.TC
-        yield DnsResponseSend(qctx.response)
+from isctest.asyncserver import AsyncDnsServer
+from isctest.asyncserver.handlers import ConnectionReset, TruncateUdpHandler
 
 
 def main() -> None:
     server = AsyncDnsServer(default_rcode=dns.rcode.NOERROR)
     server.install_connection_handler(ConnectionReset(delay=1.0))
-    server.install_response_handlers(TruncateOnUdpHandler())
+    server.install_response_handlers(TruncateUdpHandler())
     server.run()
 
 

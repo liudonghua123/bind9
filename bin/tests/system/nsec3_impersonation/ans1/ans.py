@@ -43,9 +43,10 @@ class Nsec3ParentImpersonationHandler(ResponseHandler):
         qctx.response.set_rcode(dns.rcode.NXDOMAIN)
 
         assert qctx.soa
+        soa_rrsig = qctx.get_rrsig(qctx.soa)
+        assert soa_rrsig
         qctx.response.authority.append(qctx.soa)
-        if soa_rrsig := qctx.get_rrsig(qctx.soa):
-            qctx.response.authority.append(soa_rrsig)
+        qctx.response.authority.append(soa_rrsig)
 
         assert qctx.zone
         assert qctx.zone.origin

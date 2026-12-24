@@ -9,19 +9,13 @@
 # See the COPYRIGHT file distributed with this work for additional
 # information regarding copyright ownership.
 
-import asyncio
-
 import dns.flags
 import dns.rcode
 import dns.rdatatype
 
-from isctest.asyncserver import (
-    ControlCommand,
-    ControllableAsyncDnsServer,
-    QueryContext,
-    ResponseHandler,
-)
-from isctest.asyncserver.handlers import ResponseHandlerWrapper, SingleResponseHandler
+from isctest.asyncserver import ControllableAsyncDnsServer, Event
+from isctest.asyncserver.commands import SetEventCommand
+from isctest.asyncserver.handlers import HoldUntil, SingleResponseHandler
 from isctest.asyncserver.matchers import Flags, Qname, Qtype
 
 from ..ncache_ans import rrset
@@ -30,7 +24,7 @@ from ..ncache_ans import rrset
 class HeldAddressHandler(SingleResponseHandler):
     """
     Answer a CD=1 A query for nodata.example with unsigned addresses, but
-    only once the "release._control." command has been received.  CD=0
+    only once the "nodata-cached._control." command has been received.  CD=0
     queries are not matched and get the zone's signed NODATA response.
 
     The RRset has as many records as the negative cache entry built from
@@ -51,44 +45,13 @@ class HeldAddressHandler(SingleResponseHandler):
     ]
 
 
-class UntilReleased(ResponseHandlerWrapper):
-    """
-    Hold the responses of the wrapped handler until the "release._control."
-    command has been received.
-    """
-
-    def __init__(self, inner: ResponseHandler, release: asyncio.Event) -> None:
-        super().__init__(inner)
-        self._release = release
-
-    async def _on_query_received(self, qctx: QueryContext) -> None:
-        await self._release.wait()
-
-
-class ReleaseCommand(ControlCommand):
-    """
-    Release the answers held by HeldAddressHandler.
-    """
-
-    control_subdomain = "release"
-
-    def __init__(self, release: asyncio.Event) -> None:
-        self._release = release
-
-    def handle(
-        self, args: list[str], server: ControllableAsyncDnsServer, qctx: QueryContext
-    ) -> str | None:
-        self._release.set()
-        return "released"
-
-
 def main() -> None:
     server = ControllableAsyncDnsServer(
         default_aa=True, default_rcode=dns.rcode.NOERROR
     )
-    release = asyncio.Event()
-    server.install_response_handlers(UntilReleased(HeldAddressHandler(), release))
-    server.install_control_command(ReleaseCommand(release))
+    nodata_cached = Event("nodata-cached")
+    server.install_response_handlers(HoldUntil(HeldAddressHandler(), nodata_cached))
+    server.install_control_command(SetEventCommand(nodata_cached))
     server.run()
 
 

@@ -14,7 +14,6 @@ from dataclasses import dataclass
 
 import abc
 
-import dns.flags
 import dns.rcode
 import dns.rdatatype
 import dns.rrset
@@ -26,7 +25,11 @@ from isctest.asyncserver import (
     ResponseHandler,
 )
 from isctest.asyncserver.actions import DnsResponseSend
-from isctest.asyncserver.handlers import AxfrHandler, SingleResponseHandler
+from isctest.asyncserver.handlers import (
+    AxfrHandler,
+    SingleResponseHandler,
+    TruncateUdpHandler,
+)
 from isctest.asyncserver.matchers import Matcher, Protocol, Qtype
 
 from ..xfer_ans import rrset
@@ -155,18 +158,12 @@ class RefreshSoaHandler(TransferHandler, SingleResponseHandler):
         self.matcher = Qtype(dns.rdatatype.SOA) & InitialAxfrServed(progress)
 
 
-class TruncatedIxfrHandler(ResponseHandler):
+class TruncatedIxfrHandler(TruncateUdpHandler):
     """
     Set TC on an IXFR received over UDP to force the secondary to retry over TCP.
     """
 
     matcher = Qtype(dns.rdatatype.IXFR) & Protocol(DnsProtocol.UDP)
-
-    async def get_responses(
-        self, qctx: QueryContext
-    ) -> AsyncGenerator[DnsResponseSend, None]:
-        qctx.response.flags |= dns.flags.TC
-        yield DnsResponseSend(qctx.response)
 
 
 class RaceIxfrHandler(ResponseHandler):

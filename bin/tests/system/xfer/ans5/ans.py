@@ -59,7 +59,7 @@ class SignResponses(ResponseHandlerWrapper):
         self._key = key
         self._tsig_ctx: dns.tsig.GSSTSig | dns.tsig.HMACTSig | None = None
 
-    async def _on_query_received(self, qctx: QueryContext) -> None:
+    async def on_query_received(self, qctx: QueryContext) -> None:
         self._tsig_ctx = None
 
     def _apply_tsig_context(self, response: dns.message.Message) -> None:
@@ -69,7 +69,7 @@ class SignResponses(ResponseHandlerWrapper):
         # Cache TSIG context for the next message.
         self._tsig_ctx = response.tsig_ctx
 
-    def _modify_response(
+    def modify_response(
         self, qctx: QueryContext, response_action: ResponseAction
     ) -> None:
         assert isinstance(
@@ -94,11 +94,11 @@ class SignFirstAndLastResponses(ResponseHandlerWrapper):
         self._response_number = 0
         self._tsig_ctx: dns.tsig.GSSTSig | dns.tsig.HMACTSig | None = None
 
-    async def _on_query_received(self, qctx: QueryContext) -> None:
+    async def on_query_received(self, qctx: QueryContext) -> None:
         self._response_number = 0
         self._tsig_ctx = None
 
-    def _modify_response(
+    def modify_response(
         self, qctx: QueryContext, response_action: ResponseAction
     ) -> None:
         assert isinstance(
@@ -122,7 +122,7 @@ class SignFirstAndLastResponses(ResponseHandlerWrapper):
 
 
 class ClearTsig(ResponseHandlerWrapper):
-    def _modify_response(
+    def modify_response(
         self, qctx: QueryContext, response_action: ResponseAction
     ) -> None:
         assert isinstance(
@@ -214,10 +214,10 @@ class Add50ToMessageIdFromSecondResponse(ResponseHandlerWrapper):
         super().__init__(inner)
         self._first_yielded = False
 
-    async def _on_query_received(self, qctx: QueryContext) -> None:
+    async def on_query_received(self, qctx: QueryContext) -> None:
         self._first_yielded = False
 
-    def _modify_response(
+    def modify_response(
         self, qctx: QueryContext, response_action: ResponseAction
     ) -> None:
         if self._first_yielded:
@@ -259,7 +259,7 @@ class WrongQnameInFinalSoa(ResponseHandlerWrapper):
         super().__init__(inner)
         self._messages_until_final_soa = 2
 
-    def _modify_response(
+    def modify_response(
         self, qctx: QueryContext, response_action: ResponseAction
     ) -> None:
         if self._messages_until_final_soa == 0:

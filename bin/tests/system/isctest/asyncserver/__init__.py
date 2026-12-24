@@ -54,6 +54,7 @@ __all__ = [
     "ControlCommand",
     "ControllableAsyncDnsServer",
     "DnsProtocol",
+    "Event",
     "QueryContext",
     "ResponseAction",
     "ResponseHandler",
@@ -269,6 +270,24 @@ class ConnectionHandler(abc.ABC):
         Handle the connection with the provided reader and writer.
         """
         raise NotImplementedError
+
+
+class Event(asyncio.Event):
+    """
+    An event named after what has happened once it is set.  The name shows
+    in the log and in the QNAME of the control query of a SetEventCommand.
+    """
+
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self._name = name
+
+    def set(self) -> None:
+        logging.info("Setting event %s", self)
+        super().set()
+
+    def __str__(self) -> str:
+        return self._name
 
 
 class ResponseHandler(abc.ABC):

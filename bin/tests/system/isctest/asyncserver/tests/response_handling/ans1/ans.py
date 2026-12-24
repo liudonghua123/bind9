@@ -78,7 +78,8 @@ class FreshResponseHandler(ResponseHandler):
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
-        yield DnsResponseSend(qctx.prepare_new_response(with_zone_data=False))
+        qctx.prepare_new_response(with_zone_data=False)
+        yield DnsResponseSend(qctx.response)
 
 
 class LookupHandler(ResponseHandler):
@@ -92,14 +93,16 @@ class LookupHandler(ResponseHandler):
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
-        response = qctx.response
-        response.answer.append(txt(qctx.qname, "appended by the handler"))
+        qctx.response.answer.append(txt(qctx.qname, "appended by the handler"))
         found = [
-            response.get_rrset(response.answer, qctx.qname, dns.rdataclass.IN, rdtype)
+            qctx.response.get_rrset(
+                qctx.response.answer, qctx.qname, dns.rdataclass.IN, rdtype
+            )
             for rdtype in (dns.rdatatype.A, dns.rdatatype.TXT)
         ]
-        response.answer = [rrset for rrset in found if rrset is not None]
-        yield DnsResponseSend(response)
+        qctx.response.answer.clear()
+        qctx.response.answer.extend(rrset for rrset in found if rrset is not None)
+        yield DnsResponseSend(qctx.response)
 
 
 class NoEdnsHandler(SingleResponseHandler):
@@ -141,7 +144,8 @@ class RollbackHandler(ResponseHandler):
         qctx.response.set_rcode(dns.rcode.SERVFAIL)
         qctx.response.flags &= ~dns.flags.AA
         qctx.response.answer.append(txt(qctx.qname, "spoiled"))
-        yield DnsResponseSend(qctx.prepare_new_response())
+        qctx.prepare_new_response()
+        yield DnsResponseSend(qctx.response)
 
 
 def main() -> None:

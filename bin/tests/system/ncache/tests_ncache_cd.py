@@ -66,7 +66,7 @@ def test_late_cd_answer_meets_cached_nodata(ans1, ns2):
         isctest.check.adflag(res)
         isctest.check.empty_answer(res)
 
-        msg = isctest.query.create("release._control.", "TXT")
+        msg = isctest.query.create("nodata-cached._control.", "TXT")
         res = isctest.query.udp(msg, ans1.ip)
         isctest.check.noerror(res)
 
