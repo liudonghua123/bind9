@@ -430,28 +430,26 @@ the query context and decides how the server should react:
 ```python
 from collections.abc import AsyncGenerator
 
-import dns.flags
-
 from isctest.asyncserver import AsyncDnsServer, QueryContext, ResponseHandler
 from isctest.asyncserver.actions import DnsResponseSend
 from isctest.asyncserver.matchers import Domain
 
 
-class TruncateHandler(ResponseHandler):
-    """Answer everything under broken.example. with TC=1."""
+class WrongIdHandler(ResponseHandler):
+    """Answer everything under broken.example. with the wrong message ID."""
 
     matcher = Domain("broken.example.")
 
     async def get_responses(
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
-        qctx.response.flags |= dns.flags.TC
+        qctx.response.id ^= 1
         yield DnsResponseSend(qctx.response)
 
 
 def main() -> None:
     server = AsyncDnsServer()
-    server.install_response_handlers(TruncateHandler())
+    server.install_response_handlers(WrongIdHandler())
     server.run()
 
 
@@ -496,6 +494,9 @@ the zone's parameters with `isctest.zone.Nsec3Params.from_zone(qctx.zone)`; its
 **NOTE:** For returning static responses, subclassing `SingleResponseHandler` is
 strongly recommended instead of implementing the `get_responses()` generator
 manually; see `fwdfirst/ans3/ans.py` for a practical example.
+
+**NOTE:** To make a resolver retry its queries over TCP, install
+`TruncateUdpHandler`, which answers UDP queries with TC=1.
 
 **NOTE:** Calling `yield` does **NOT** make `get_responses()` return!  This is
 by design: `get_responses()` can yield multiple DNS messages in response to a
