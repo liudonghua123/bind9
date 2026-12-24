@@ -1278,7 +1278,7 @@ A handler sending raw bytes, `tsig/ans2/ans.py` as of 4e803f2d69:
         self, qctx: QueryContext
     ) -> AsyncGenerator[BytesResponseSend, None]:
         ...
-        yield BytesResponseSend(tc_response.to_wire()[:-1])
+        yield BytesResponseSend(...)
 ```
 
 #### Negative examples
@@ -1542,8 +1542,7 @@ A cookie attached with `use_edns()`, 8e9f7a3c7c.  Before:
 # cookie/cookie_ans.py:44-50 before 8e9f7a3c7c
 def add_cookie(qctx: QueryContext) -> None:
     for cookie in qctx.query.get_options(dns.edns.OptionType.COOKIE):
-        if len(cookie.server) == 0:
-            cookie.server = cookie.client
+        ...
 
         qctx.response.use_edns(options=[cookie])
         return
@@ -1555,8 +1554,7 @@ After:
 # cookie/cookie_ans.py:44-50 at 8e9f7a3c7c
 def add_cookie(qctx: QueryContext) -> None:
     for cookie in qctx.query.get_options(dns.edns.OptionType.COOKIE):
-        if len(cookie.server) == 0:
-            cookie.server = cookie.client
+        ...
 
         qctx.add_edns_options(cookie)
         return
@@ -1573,9 +1571,7 @@ class ZoneVersionHandler(ResponseHandler):
         self, qctx: QueryContext
     ) -> AsyncGenerator[DnsResponseSend, None]:
         qctx.response.authority.append(soa("."))
-        zoneversion_opt = dns.edns.GenericOption(
-            dns.edns.OptionType.make(19), bytes.fromhex("000101022304")
-        )
+        zoneversion_opt = dns.edns.GenericOption(...)
         qctx.response.use_edns(edns=0, options=[zoneversion_opt])
         yield DnsResponseSend(qctx.response, authoritative=False)
 ```
@@ -1589,9 +1585,7 @@ class ZoneVersionHandler(SingleResponseHandler):
     authority = [soa(".")]
     authoritative = False
     edns_options = [
-        dns.edns.GenericOption(
-            dns.edns.OptionType.make(19), bytes.fromhex("000101022304")
-        )
+        dns.edns.GenericOption(...)
     ]
 ```
 
@@ -3214,9 +3208,7 @@ HOST = "host.sigaxfr.nil."
 def sig() -> dns.rrset.RRset:
     return dns.rrset.from_rdata(
         HOST,
-        600,
-        sig_rdata(dns.rdatatype.A),
-        sig_rdata(dns.rdatatype.MX),
+        ...,
     )
 ```
 
@@ -3233,9 +3225,7 @@ NS_NAME = f"ns.{ZONE}"
 def sig(owner: str = f"host.{ZONE}") -> dns.rrset.RRset:
     return dns.rrset.from_rdata(
         owner,
-        600,
-        sig_rdata(dns.rdatatype.A),
-        sig_rdata(dns.rdatatype.MX),
+        ...,
     )
 ```
 
