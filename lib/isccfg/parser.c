@@ -2592,6 +2592,8 @@ cfg_parse_mapbody(cfg_parser_t *pctx, const cfg_type_t *type, cfg_obj_t **ret) {
 			CHECK(parse_semicolon(pctx));
 
 			if (includename->value.string[0] == 0) {
+				cfg_parser_error(pctx, CFG_LOG_BEFORE,
+						 "include path cannot be empty");
 				CLEANUP(ISC_R_FILENOTFOUND);
 			}
 
@@ -2606,13 +2608,19 @@ cfg_parse_mapbody(cfg_parser_t *pctx, const cfg_type_t *type, cfg_obj_t **ret) {
 			case 0:
 				break;
 			case GLOB_NOMATCH:
+				cfg_parser_error(pctx, CFG_LOG_BEFORE,
+						 "include has not found any \"%s\"",
+						 cfg_obj_asstring(includename));
+				globfree(&g);
 				CLEANUP(ISC_R_FILENOTFOUND);
 				break;
 			case GLOB_NOSPACE:
+				globfree(&g);
 				CLEANUP(ISC_R_NOMEMORY);
 				break;
 			default:
 				if (errno == 0) {
+					globfree(&g);
 					CLEANUP(ISC_R_IOERROR);
 				}
 				CHECK(isc_errno_toresult(errno));
@@ -2738,6 +2746,9 @@ cfg_parse_mapbody(cfg_parser_t *pctx, const cfg_type_t *type, cfg_obj_t **ret) {
 				cfg_parser_error(
 					pctx, CFG_LOG_NEAR, "'%s' redefined",
 					cfg_clause_as_string[clause->name]);
+				CHECK(result);
+			} else if (result == ISC_R_FILENOTFOUND) {
+				/* logs error in include processing. */
 				CHECK(result);
 			} else if (result != ISC_R_SUCCESS) {
 				cfg_parser_error(pctx, CFG_LOG_NEAR,
