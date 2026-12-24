@@ -466,8 +466,12 @@ trynsec3:
 		}
 
 		unsigned int labels = dns_name_countlabels(&nsec3name);
-		if (labels < 2 || (labels - 1) > nlabels) {
-			/* An NSEC3 owner is a hash label below its zone. */
+		if (labels < 2 || (labels - 1) >= nlabels) {
+			/*
+			 * An NSEC3 owner is a hash label below its zone, and
+			 * only a zone above the DS name can deny the DS: the
+			 * zone at the DS name itself is the child.
+			 */
 			continue;
 		}
 

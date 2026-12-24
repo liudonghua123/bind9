@@ -1771,6 +1771,7 @@ dns__nsec3_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 
 	zone = dns_fixedname_initname(&fzone);
 	zlabels = dns_name_countlabels(nsec3name);
+	atparent = dns_rdatatype_atparent(type);
 
 	/*
 	 * NSEC3 records must have two or more labels to be valid.
@@ -1789,6 +1790,23 @@ dns__nsec3_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 	 * If not below the zone name we can ignore this record.
 	 */
 	if (!dns_name_issubdomain(name, zone)) {
+		return ISC_R_IGNORE;
+	}
+
+	/*
+	 * A type that lives at the parent side of a zone cut (e.g, DS) can
+	 * only be denied by the parent zone.
+	 *
+	 * If the name is the apex of the zone (dns_name_equal(name, zone)),
+	 * then this NSEC3 record is from the child and can not be
+	 * legitimately used here.  This is a fail early check, and can't wait
+	 * until the hashes are compared below, as that is not done when the
+	 * NSEC3 record has too many iterations.
+	 *
+	 * Exempt the root zone, as it has no parent (zlabels > 1).
+	 */
+	if (atparent && zlabels > 1 && dns_name_equal(name, zone)) {
+		(*logit)(arg, ISC_LOG_DEBUG(3), "ignoring child NSEC3");
 		return ISC_R_IGNORE;
 	}
 
@@ -1874,7 +1892,6 @@ dns__nsec3_noexistnodata(dns_rdatatype_t type, const dns_name_t *name,
 			/*
 			 * The hashes are the same.
 			 */
-			atparent = dns_rdatatype_atparent(type);
 			ns = dns_nsec3_typepresent(&rdata, dns_rdatatype_ns);
 			soa = dns_nsec3_typepresent(&rdata, dns_rdatatype_soa);
 			if (ns && !soa) {
