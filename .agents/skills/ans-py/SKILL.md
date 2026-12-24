@@ -2669,11 +2669,14 @@ A server builds its records through helper builders, never through
 an inline `dns.rrset.from_text()` that spells the TTL and the class
 out at every call.
 
-The least is one generic builder, `rrset(owner, rdtype, rdata,
+The usual base is one generic builder, `rrset(owner, rdtype, rdata,
 ttl=...)`, that fixes the class and defaults the TTL.  A record type
 the server builds again and again with the same fields gets a builder
 of its own on top of it, taking only what varies; a builder used once
-is fine too, where the generic call would be long.
+is fine too, where the generic call would be long.  In a server with
+few record types, their builders can call `dns.rrset.from_text()`
+themselves, without the generic one.  A handler that already has the
+RDATA as an object calls `dns.rrset.from_rdata()` in place.
 
 A builder is named after the type it returns: `soa()`, `ns()`,
 `a()`, not `soa_rrset()`, since the suffix says nothing the return
