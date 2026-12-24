@@ -33,9 +33,9 @@ if sys.version_info < (3, 11):
 # pylint: disable=wrong-import-position
 import dns.version
 
-if (dns.version.MAJOR, dns.version.MINOR, dns.version.MICRO) < (2, 9, 0):
+if (dns.version.MAJOR, dns.version.MINOR, dns.version.MICRO) < (2, 9, 2):
     raise RuntimeError(
-        "dnspython 2.9.0 or newer is required to run system tests "
+        "dnspython 2.9.2 or newer is required to run system tests "
         f"(found {dns.version.version})."
     )
 

@@ -65,7 +65,7 @@ def bootstrap():
         )
         return ksk_private_key, ksk_dnskey
 
-    def gen_and_sign(name, nsec3=False):
+    def gen_and_sign(name, nsec3=False, nsec=True):
         zone = Zone(name, signed=True)
         ksk_private_key, ksk_dnskey = generate_keys()
         keys = [(ksk_private_key, ksk_dnskey)]
@@ -115,6 +115,13 @@ def bootstrap():
                 )
                 txn.add(nsec3_rrset)
                 txn.add(nsec3_owner, 300, nsec3_sigdata)
+            # Since dnspython 2.9.1, sign_zone() also adds an NSEC chain to
+            # a zone whose only name is the apex; drop it where the test
+            # needs a zone without a usable NSEC chain.
+            if not nsec:
+                for owner in list(txn.iterate_names()):
+                    txn.delete(owner, dns.rdatatype.NSEC)
+                    txn.delete(owner, dns.rdatatype.RRSIG, dns.rdatatype.NSEC)
 
         zoneobj.to_file(zone.path_signed)
 
@@ -123,12 +130,12 @@ def bootstrap():
     return {
         "zones": zones(
             [
-                gen_and_sign("bad-nsec3param-hash"),
+                gen_and_sign("bad-nsec3param-hash", nsec=False),
                 gen_and_sign("nsec-bad-nsec3param-hash"),
-                gen_and_sign("good-bad-nsec3param-hash", True),
+                gen_and_sign("good-bad-nsec3param-hash", nsec3=True, nsec=False),
                 gen_and_sign("nsec+non-zero-nsec3param-flags"),
-                gen_and_sign("no-nsec+non-zero-nsec3param-flags"),
-                gen_and_sign("nseconly-nsec3param", True),
+                gen_and_sign("no-nsec+non-zero-nsec3param-flags", nsec=False),
+                gen_and_sign("nseconly-nsec3param", nsec3=True, nsec=False),
             ]
         ),
     }
