@@ -3423,8 +3423,10 @@ check_notifycfg(const cfg_obj_t *config, const cfg_obj_t *zoptions,
 			donotify = cfg_obj_asboolean(obj2);
 		} else {
 			const char *str = cfg_obj_asstring(obj2);
-			if ((strncmp(str, "primary-only", strlen(str)) == 0) ||
-			    (strncmp(str, "master-only", strlen(str)) == 0))
+			if ((strncmp(str, "primary-only",
+				     strlen("primary-only")) == 0) ||
+			    (strncmp(str, "master-only",
+				     strlen("master-only")) == 0))
 			{
 				primaryonly = true;
 				donotify = false;
@@ -3441,10 +3443,16 @@ check_notifycfg(const cfg_obj_t *config, const cfg_obj_t *zoptions,
 		case dns_rdatatype_cds:
 			if (primaryonly) {
 				if (result == ISC_R_SUCCESS) {
+					/*
+					 * We log 'primary-only' here, even if
+					 * the configuration had 'master-only'.
+					 * The latter is the older keyword,
+					 * its usage is discouraged.
+					 */
 					cfg_obj_log(obj2, ISC_LOG_ERROR,
-						    "%s is not a valid value "
-						    "for notify-cfg CDS",
-						    name);
+						    "primary-only is not a "
+						    "valid value "
+						    "for notify-cfg CDS");
 				}
 				return ISC_R_FAILURE;
 			}
