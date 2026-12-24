@@ -17259,9 +17259,7 @@ checkds_done(void *arg) {
 		}
 
 		ISC_LIST_FOREACH(name->list, rdataset, link) {
-			if (rdataset->type != dns_rdatatype_ds &&
-			    rdataset->type != dns_rdatatype_deleg)
-			{
+			if (rdataset->type != dns_rdatatype_ds) {
 				goto next;
 			}
 
