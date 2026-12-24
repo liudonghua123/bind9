@@ -11051,7 +11051,7 @@ zone_also_notify(dns_zone_t *zone, dns_rdatatype_t type, unsigned int flags,
 		nctx = &zone->notifycds;
 		break;
 	default:
-		INSIST(0);
+		UNREACHABLE();
 	}
 
 	if (also) {
