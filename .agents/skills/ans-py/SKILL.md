@@ -372,7 +372,7 @@ which have nothing in common but the server:
 ```python
 # dnssec_nsec3/ans1/ans.py:16-21 before a417bade7f
 def main() -> None:
-    keys = common.load_keys()
+    keys = ...
     server = AsyncDnsServer(...)
     server.install_response_handler(f025.F025Handler(keys))
     server.install_response_handler(f055.F055Handler(keys))
