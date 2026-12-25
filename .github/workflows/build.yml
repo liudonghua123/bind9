@@ -129,7 +129,7 @@ jobs:
       - name: Build userspace-rcu (Cygwin lacks a package)
         shell: bash
         run: |
-          set -x
+          set -o igncr -x
           curl -sL -o /tmp/urcu.tar.gz https://github.com/urcu/userspace-rcu/archive/refs/tags/v0.14.1.tar.gz
           tar -xzf /tmp/urcu.tar.gz -C /tmp
           cd /tmp/userspace-rcu-0.14.1
@@ -154,11 +154,13 @@ jobs:
           Libs: -L${libdir} -llmdb
           Cflags: -I${includedir}
           EOF
+          tr -d '' < /usr/lib/pkgconfig/lmdb.pc > /usr/lib/pkgconfig/lmdb.pc.tmp && mv /usr/lib/pkgconfig/lmdb.pc.tmp /usr/lib/pkgconfig/lmdb.pc
           pkg-config --modversion lmdb
 
       - name: Configure
         shell: bash
         run: |
+          set -o igncr
           unset MSYSTEM
           meson setup build . \
             --buildtype=release \
@@ -177,18 +179,21 @@ jobs:
       - name: Build
         shell: bash
         run: |
+          set -o igncr
           unset MSYSTEM
           ninja -C build -j"$(nproc)"
 
       - name: Smoke test
         shell: bash
         run: |
+          set -o igncr
           unset MSYSTEM
           ./build/dig -v
 
       - name: Stage artifacts
         shell: bash
         run: |
+          set -o igncr
           unset MSYSTEM
           mkdir -p staging
           find build -maxdepth 1 -name '*.exe' -exec cp {} staging/ \;
