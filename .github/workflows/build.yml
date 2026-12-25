@@ -171,6 +171,11 @@ jobs:
           # "dubious ownership" (exit 128). safe.directory is only honored from
           # system/global config, hence `git config --global`.
           git config --global --add safe.directory '*'
+          # Runner's Strawberry Perl leaks a ccache on PATH; meson picks
+          # "ccache cc" and ccache then fails to resolve Cygwin's cc (only
+          # gcc exists). Pin the toolchain to plain gcc/g++.
+          export CC=gcc
+          export CXX=g++
           export PYTHONPATH="/usr/local/lib/python3.12/site-packages:$PYTHONPATH"
           python3 -m mesonbuild.mesonmain setup build . \
             --buildtype=release \
