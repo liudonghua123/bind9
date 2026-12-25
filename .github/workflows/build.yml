@@ -133,12 +133,13 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "PATH=C:\cygwin64\bin;C:\cygwin64\usr\bin;$env:PATH"
 
       - name: Build userspace-rcu (Cygwin lacks a package)
-        shell: bash
+        shell: C:\cygwin64\bin\bash.exe --noprofile --norc -eo pipefail {0}
         run: |
           set -x
           curl -sL -o /tmp/urcu.tar.gz https://github.com/urcu/userspace-rcu/archive/refs/tags/v0.14.1.tar.gz
           tar -xzf /tmp/urcu.tar.gz -C /tmp
           cd /tmp/userspace-rcu-0.14.1
+          ./bootstrap
           ./configure --prefix=/usr
           make -j"$(nproc)" -C src
           make -C src install
@@ -146,7 +147,7 @@ jobs:
           pkg-config --modversion liburcu
 
       - name: Create lmdb pkg-config file (Cygwin ships the lib without .pc)
-        shell: bash
+        shell: C:\cygwin64\bin\bash.exe --noprofile --norc -eo pipefail {0}
         run: |
           cat > /usr/lib/pkgconfig/lmdb.pc <<'EOF'
           prefix=/usr
@@ -162,7 +163,7 @@ jobs:
           pkg-config --modversion lmdb
 
       - name: Configure
-        shell: bash
+        shell: C:\cygwin64\bin\bash.exe --noprofile --norc -eo pipefail {0}
         run: |
           unset MSYSTEM
           meson setup build . \
@@ -180,19 +181,19 @@ jobs:
             -Didn=disabled
 
       - name: Build
-        shell: bash
+        shell: C:\cygwin64\bin\bash.exe --noprofile --norc -eo pipefail {0}
         run: |
           unset MSYSTEM
           ninja -C build -j"$(nproc)"
 
       - name: Smoke test
-        shell: bash
+        shell: C:\cygwin64\bin\bash.exe --noprofile --norc -eo pipefail {0}
         run: |
           unset MSYSTEM
           ./build/dig -v
 
       - name: Stage artifacts
-        shell: bash
+        shell: C:\cygwin64\bin\bash.exe --noprofile --norc -eo pipefail {0}
         run: |
           unset MSYSTEM
           mkdir -p staging
