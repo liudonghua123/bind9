@@ -154,7 +154,7 @@ jobs:
           Libs: -L${libdir} -llmdb
           Cflags: -I${includedir}
           EOF
-          tr -d '' < /usr/lib/pkgconfig/lmdb.pc > /usr/lib/pkgconfig/lmdb.pc.tmp && mv /usr/lib/pkgconfig/lmdb.pc.tmp /usr/lib/pkgconfig/lmdb.pc
+          sed -i $'s/\r$//' /usr/lib/pkgconfig/lmdb.pc
           pkg-config --modversion lmdb
 
       - name: Configure
