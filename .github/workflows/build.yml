@@ -116,6 +116,11 @@ jobs:
     name: Windows build (Cygwin)
     runs-on: windows-latest
     steps:
+      # Runner's Git-for-Windows defaults to core.autocrlf=true, which
+      # converts the whole tree to CRLF and corrupts build inputs
+      # (dtrace shim, probes-*.d, bind.keys → bind.keys.h). Force LF.
+      - name: Disable CRLF conversion for checkout
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
 
       # userspace-rcu is a hard dependency of bind9 but Cygwin doesn't ship it;
@@ -196,19 +201,14 @@ jobs:
         shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
           unset MSYSTEM
-          # Runner checkout yields CRLF files and drops the exec bit;
-          # bash chokes on the dtrace shim's CRs and Cygwin refuses to
-          # exec it ("Permission denied"). Rewrite in place + chmod.
+          # Belt-and-suspenders: ensure the dtrace shim keeps LF
+          # endings and its exec bit (Cygwin refuses to exec it
+          # otherwise; checkout normally honors .gitattributes for
+          # these, but core.autocrlf has bitten us before).
           tr -d '\r' < util/dtrace.sh > util/dtrace.sh.tmp
           cat util/dtrace.sh.tmp > util/dtrace.sh
           rm -f util/dtrace.sh.tmp
           chmod +x util/dtrace.sh
-          # The probes .d files are read by the shim with sed; their
-          # CRLF endings would leak \r into the generated probe
-          # macros and corrupt probes-*.h. Normalize to LF.
-          for d in lib/isc/probes-isc.d lib/dns/probes-dns.d lib/ns/probes-ns.d; do
-            tr -d '\r' < "$d" > "$d.tmp" && cat "$d.tmp" > "$d" && rm -f "$d.tmp"
-          done
           ninja -C build -j"$(nproc)"
 
       - name: Smoke test
