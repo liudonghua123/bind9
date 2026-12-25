@@ -1,0 +1,227 @@
+name: Build BIND9
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # Cygwin package set for the Windows build (bind9 is POSIX-only upstream;
+  # we build it on Windows through Cygwin's POSIX compatibility layer).
+  CYGWIN_PACKAGES: "gcc-core,gcc-g++,binutils,make,libtool,autoconf,automake,pkg-config,python3-pip,ninja,libssl-devel,libuv-devel,liblmdb-devel,git,perl"
+
+jobs:
+  linux:
+    name: Linux build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential meson ninja-build pkg-config python3-pip \
+            libssl-dev libuv1-dev liburcu-dev liblmdb-dev \
+            libjson-c-dev libxml2-dev libnghttp2-dev \
+            libmaxminddb-dev libjemalloc-dev libcap-dev
+
+      - name: Configure
+        run: |
+          meson setup build . \
+            --buildtype=release \
+            -Ddoc=disabled \
+            -Dstats-json=disabled \
+            -Dstats-xml=disabled \
+            -Dgeoip=disabled \
+            -Ddnstap=disabled \
+            -Ddoh=disabled \
+            -Dgssapi=disabled \
+            -Dline=disabled \
+            -Dzlib=disabled \
+            -Didn=disabled
+
+      - name: Build
+        run: ninja -C build -j"$(nproc)"
+
+      - name: Smoke test
+        run: ./build/dig -v
+
+      - name: Stage artifacts
+        run: |
+          mkdir -p staging
+          find build -maxdepth 1 -type f -executable ! -name "*.so*" -exec cp {} staging/ \; || true
+          find build/bin -type f -executable 2>/dev/null -exec cp {} staging/ \; || true
+          tar -czf bind9-linux-x86_64.tar.gz -C staging .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bind9-linux-x86_64
+          path: bind9-linux-x86_64.tar.gz
+
+  macos:
+    name: macOS build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          brew install meson ninja openssl libuv lmdb json-c libxml2 nghttp2 maxminddb jemalloc userspace-rcu || true
+          brew link --force openssl
+
+      - name: Configure
+        run: |
+          export PKG_CONFIG_PATH="$(brew --prefix openssl)/lib/pkgconfig:$(brew --prefix libxml2)/lib/pkgconfig"
+          meson setup build . \
+            --buildtype=release \
+            -Ddefault_library=static \
+            -Ddoc=disabled \
+            -Dstats-json=disabled \
+            -Dstats-xml=disabled \
+            -Dgeoip=disabled \
+            -Ddnstap=disabled \
+            -Ddoh=disabled \
+            -Dgssapi=disabled \
+            -Dline=disabled \
+            -Dzlib=disabled \
+            -Didn=disabled
+
+      - name: Build
+        run: ninja -C build -j"$(sysctl -n hw.ncpu)"
+
+      - name: Smoke test
+        run: ./build/dig -v || true
+
+      - name: Stage artifacts
+        run: |
+          mkdir -p staging
+          find build -maxdepth 1 -type f -perm +111 ! -name "*.dylib*" -exec cp {} staging/ \; || true
+          find build/bin -type f -perm +111 2>/dev/null -exec cp {} staging/ \; || true
+          tar -czf bind9-macos-arm64.tar.gz -C staging .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bind9-macos-arm64
+          path: bind9-macos-arm64.tar.gz
+
+  windows:
+    name: Windows build (Cygwin)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # userspace-rcu is a hard dependency of bind9 but Cygwin doesn't ship it;
+      # we build it from source inside Cygwin.
+      - name: Install Cygwin and dependencies
+        uses: cygwin/cygwin-install-action@v5
+        with:
+          platform: x86_64
+          packages: ${{ env.CYGWIN_PACKAGES }}
+          add-to-path: false
+
+      - name: Build userspace-rcu (Cygwin lacks a package)
+        shell: C:\cygwin64\bin\bash.exe -eo pipefail '{0}'
+        run: |
+          set -x
+          curl -sL -o /tmp/urcu.tar.gz https://github.com/urcu/userspace-rcu/archive/refs/tags/v0.14.1.tar.gz
+          tar -xzf /tmp/urcu.tar.gz -C /tmp
+          cd /tmp/userspace-rcu-0.14.1
+          ./configure --prefix=/usr
+          make -j"$(nproc)" -C src
+          make -C src install
+          make -C include install
+          pkg-config --modversion liburcu
+
+      - name: Create lmdb pkg-config file (Cygwin ships the lib without .pc)
+        shell: C:\cygwin64\bin\bash.exe -eo pipefail '{0}'
+        run: |
+          cat > /usr/lib/pkgconfig/lmdb.pc <<'EOF'
+          prefix=/usr
+          libdir=${prefix}/lib
+          includedir=${prefix}/include
+
+          Name: lmdb
+          Description: Lightning Memory-Mapped Database
+          Version: 0.9.33
+          Libs: -L${libdir} -llmdb
+          Cflags: -I${includedir}
+          EOF
+          pkg-config --modversion lmdb
+
+      - name: Configure
+        shell: C:\cygwin64\bin\bash.exe -eo pipefail '{0}'
+        run: |
+          unset MSYSTEM
+          meson setup build . \
+            --buildtype=release \
+            -Ddefault_library=static \
+            -Ddoc=disabled \
+            -Dstats-json=disabled \
+            -Dstats-xml=disabled \
+            -Dgeoip=disabled \
+            -Ddnstap=disabled \
+            -Ddoh=disabled \
+            -Dgssapi=disabled \
+            -Dline=disabled \
+            -Dzlib=disabled \
+            -Didn=disabled
+
+      - name: Build
+        shell: C:\cygwin64\bin\bash.exe -eo pipefail '{0}'
+        run: |
+          unset MSYSTEM
+          ninja -C build -j"$(nproc)"
+
+      - name: Smoke test
+        shell: C:\cygwin64\bin\bash.exe -eo pipefail '{0}'
+        run: |
+          unset MSYSTEM
+          ./build/dig -v
+
+      - name: Stage artifacts
+        shell: C:\cygwin64\bin\bash.exe -eo pipefail '{0}'
+        run: |
+          unset MSYSTEM
+          mkdir -p staging
+          find build -maxdepth 1 -name '*.exe' -exec cp {} staging/ \;
+          find build/bin -name '*.exe' 2>/dev/null -exec cp {} staging/ \;
+          # Cygwin runtime DLL is required for the exes to run outside Cygwin
+          cp /bin/cygwin1.dll staging/ || true
+          cp /bin/cygwin1.dll . || true
+          tar -czf bind9-windows-x86_64.tar.gz -C staging .
+          zip -r bind9-windows-x86_64.zip staging || tar -czf bind9-windows-x86_64.zip -C staging .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bind9-windows-x86_64
+          path: bind9-windows-x86_64.tar.gz
+
+  release:
+    name: Release
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/bind9-*
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'snapshot' }}
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

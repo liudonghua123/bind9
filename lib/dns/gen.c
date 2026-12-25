@@ -26,6 +26,16 @@
 #include <time.h>
 #include <unistd.h>
 
+/* Windows (mingw-w64) lacks POSIX gmtime_r; gmtime_s has swapped args. */
+#if defined(_WIN32) && !defined(__unix__) && !defined(__APPLE__)
+static inline struct tm *gmtime_r(const time_t *timep, struct tm *result) {
+	if (gmtime_s(result, timep) != 0) {
+		return NULL;
+	}
+	return result;
+}
+#endif
+
 #ifndef PATH_MAX
 #define PATH_MAX 1024
 #endif /* ifndef PATH_MAX */
