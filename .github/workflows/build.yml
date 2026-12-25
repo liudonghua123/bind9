@@ -203,6 +203,12 @@ jobs:
           cat util/dtrace.sh.tmp > util/dtrace.sh
           rm -f util/dtrace.sh.tmp
           chmod +x util/dtrace.sh
+          # The probes .d files are read by the shim with sed; their
+          # CRLF endings would leak \r into the generated probe
+          # macros and corrupt probes-*.h. Normalize to LF.
+          for d in lib/isc/probes-isc.d lib/dns/probes-dns.d lib/ns/probes-ns.d; do
+            tr -d '\r' < "$d" > "$d.tmp" && cat "$d.tmp" > "$d" && rm -f "$d.tmp"
+          done
           ninja -C build -j"$(nproc)"
 
       - name: Smoke test
