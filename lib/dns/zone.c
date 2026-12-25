@@ -16034,11 +16034,14 @@ next:
 		dns_transport_detach(&forward->transport);
 	}
 
-	if (dns_remote_tlsname(&zone->primaries) != NULL &&
-	    zone->primaries.tlsnames[forward->which] != NULL)
-	{
+	/*
+	 * Use the TLS configuration of the primary the update is being
+	 * forwarded to, not of the one the zone refresh is currently at.
+	 */
+	dns_name_t **tlsnames = dns_remote_tlsnames(&zone->primaries);
+	if (tlsnames != NULL && tlsnames[forward->which] != NULL) {
 		dns_view_t *view = dns_zone_getview(zone);
-		dns_name_t *tlsname = zone->primaries.tlsnames[forward->which];
+		dns_name_t *tlsname = tlsnames[forward->which];
 
 		result = dns_view_gettransport(view, DNS_TRANSPORT_TLS, tlsname,
 					       &forward->transport);
