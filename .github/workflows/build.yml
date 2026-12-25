@@ -166,7 +166,7 @@ jobs:
         run: |
           unset MSYSTEM
           export PYTHONPATH="/usr/local/lib/python3.12/site-packages:$PYTHONPATH"
-          python3 -m meson setup build . \
+          python3 -m mesonbuild.mesonmain setup build . \
             --buildtype=release \
             -Ddefault_library=static \
             -Ddoc=disabled \
