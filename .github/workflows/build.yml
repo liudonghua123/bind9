@@ -165,7 +165,7 @@ jobs:
         shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
           unset MSYSTEM
-          meson setup build . \
+          python3 -m meson setup build . \
             --buildtype=release \
             -Ddefault_library=static \
             -Ddoc=disabled \
