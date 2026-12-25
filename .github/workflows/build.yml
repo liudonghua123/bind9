@@ -165,6 +165,7 @@ jobs:
         shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
           unset MSYSTEM
+          export PYTHONPATH="/usr/local/lib/python3.12/site-packages:$PYTHONPATH"
           python3 -m meson setup build . \
             --buildtype=release \
             -Ddefault_library=static \
