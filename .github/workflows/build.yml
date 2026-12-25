@@ -185,6 +185,7 @@ jobs:
             -Dstats-xml=disabled \
             -Dgeoip=disabled \
             -Ddnstap=disabled \
+            -Dtracing=disabled \
             -Ddoh=disabled \
             -Dgssapi=disabled \
             -Dline=disabled \
