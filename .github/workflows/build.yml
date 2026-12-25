@@ -73,12 +73,12 @@ jobs:
 
       - name: Install dependencies
         run: |
-          brew install meson ninja openssl libuv lmdb json-c libxml2 nghttp2 maxminddb jemalloc userspace-rcu || true
-          brew link --force openssl
+          brew update
+          brew install meson ninja openssl@3 libuv lmdb json-c libxml2 nghttp2 maxminddb jemalloc userspace-rcu
 
       - name: Configure
         run: |
-          export PKG_CONFIG_PATH="$(brew --prefix openssl)/lib/pkgconfig:$(brew --prefix libxml2)/lib/pkgconfig"
+          export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libxml2)/lib/pkgconfig:$(brew --prefix libuv)/lib/pkgconfig"
           meson setup build . \
             --buildtype=release \
             -Ddefault_library=static \
@@ -121,7 +121,7 @@ jobs:
       # userspace-rcu is a hard dependency of bind9 but Cygwin doesn't ship it;
       # we build it from source inside Cygwin.
       - name: Install Cygwin and dependencies
-        uses: cygwin/cygwin-install-action@v5
+        uses: cygwin/cygwin-install-action@v7
         with:
           platform: x86_64
           packages: ${{ env.CYGWIN_PACKAGES }}
