@@ -127,9 +127,9 @@ jobs:
           packages: ${{ env.CYGWIN_PACKAGES }}
 
       - name: Build userspace-rcu (Cygwin lacks a package)
-        shell: bash
+        shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
-          set -o igncr -x
+          set -x
           curl -sL -o /tmp/urcu.tar.gz https://github.com/urcu/userspace-rcu/archive/refs/tags/v0.14.1.tar.gz
           tar -xzf /tmp/urcu.tar.gz -C /tmp
           cd /tmp/userspace-rcu-0.14.1
@@ -141,7 +141,7 @@ jobs:
           pkg-config --modversion liburcu
 
       - name: Create lmdb pkg-config file (Cygwin ships the lib without .pc)
-        shell: bash
+        shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
           cat > /usr/lib/pkgconfig/lmdb.pc <<'EOF'
           prefix=/usr
@@ -158,9 +158,8 @@ jobs:
           pkg-config --modversion lmdb
 
       - name: Configure
-        shell: bash
+        shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
-          set -o igncr
           unset MSYSTEM
           meson setup build . \
             --buildtype=release \
@@ -177,23 +176,20 @@ jobs:
             -Didn=disabled
 
       - name: Build
-        shell: bash
+        shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
-          set -o igncr
           unset MSYSTEM
           ninja -C build -j"$(nproc)"
 
       - name: Smoke test
-        shell: bash
+        shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
-          set -o igncr
           unset MSYSTEM
           ./build/dig -v
 
       - name: Stage artifacts
-        shell: bash
+        shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
-          set -o igncr
           unset MSYSTEM
           mkdir -p staging
           find build -maxdepth 1 -name '*.exe' -exec cp {} staging/ \;
