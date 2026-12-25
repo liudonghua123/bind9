@@ -140,6 +140,10 @@ jobs:
           make -C include install
           pkg-config --modversion liburcu
 
+      - name: Install meson + ninja (pip)
+        shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
+        run: python3 -m pip install --break-system-packages meson ninja
+
       - name: Create lmdb pkg-config file (Cygwin ships the lib without .pc)
         shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
