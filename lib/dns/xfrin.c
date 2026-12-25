@@ -20,6 +20,7 @@
 #include <isc/atomic.h>
 #include <isc/log.h>
 #include <isc/mem.h>
+#include <isc/netmgr.h>
 #include <isc/queue.h>
 #include <isc/random.h>
 #include <isc/result.h>
@@ -31,7 +32,6 @@
 #include <dns/catz.h>
 #include <dns/db.h>
 #include <dns/diff.h>
-#include <dns/dispatch.h>
 #include <dns/journal.h>
 #include <dns/message.h>
 #include <dns/peer.h>
@@ -117,8 +117,7 @@ struct dns_xfrin {
 	isc_sockaddr_t primaryaddr;
 	isc_sockaddr_t sourceaddr;
 
-	dns_dispatch_t *disp;
-	dns_dispentry_t *dispentry;
+	isc_nmhandle_t *handle;
 
 	/*% Buffer for IXFR/AXFR request message */
 	isc_buffer_t qbuffer;
@@ -238,13 +237,14 @@ static isc_result_t
 xfrin_start(dns_xfrin_t *xfr);
 
 static void
-xfrin_connect_done(isc_result_t eresult, isc_region_t *region, void *arg);
+xfrin_connect_done(isc_nmhandle_t *handle, isc_result_t eresult, void *arg);
 static isc_result_t
 xfrin_send_request(dns_xfrin_t *xfr);
 static void
-xfrin_send_done(isc_result_t eresult, isc_region_t *region, void *arg);
+xfrin_send_done(isc_nmhandle_t *handle, isc_result_t result, void *arg);
 static void
-xfrin_recv_done(isc_result_t result, isc_region_t *region, void *arg);
+xfrin_recv_done(isc_nmhandle_t *handle, isc_result_t result,
+		isc_region_t *region, void *arg);
 
 static void
 xfrin_end(dns_xfrin_t *xfr, isc_result_t result);
@@ -1158,11 +1158,9 @@ ISC_REFCOUNT_IMPL(dns_xfrin, xfrin_destroy);
 
 static void
 xfrin_cancelio(dns_xfrin_t *xfr) {
-	if (xfr->dispentry != NULL) {
-		dns_dispatch_done(&xfr->dispentry);
-	}
-	if (xfr->disp != NULL) {
-		dns_dispatch_detach(&xfr->disp);
+	if (xfr->handle != NULL) {
+		isc_nm_cancelread_sync(xfr->handle);
+		isc_nmhandle_detach(&xfr->handle);
 	}
 }
 
@@ -1306,28 +1304,63 @@ xfrin_create(isc_mem_t *mctx, dns_zone_t *zone, dns_db_t *db, isc_loop_t *loop,
 	*xfrp = xfr;
 }
 
+static void
+xfrin_read(dns_xfrin_t *xfr) {
+	REQUIRE(VALID_XFRIN(xfr));
+	REQUIRE(xfr->handle != NULL);
+
+	dns_xfrin_ref(xfr);
+	isc_nm_read(xfr->handle, xfrin_recv_done, xfr);
+}
+
+static const char *
+xfrin_tls_sni_hostname(dns_xfrin_t *xfr) {
+	char *hostname = NULL;
+
+	if (xfr->transport != NULL) {
+		hostname = dns_transport_get_remote_hostname(xfr->transport);
+	}
+
+	if (hostname != NULL && isc_tls_valid_sni_hostname(hostname)) {
+		return hostname;
+	}
+
+	return NULL;
+}
+
+static isc_result_t
+xfrin_get_tlsctx(dns_xfrin_t *xfr, isc_tlsctx_t **tlsctxp,
+		 isc_tlsctx_client_session_cache_t **sess_cachep) {
+	dns_transport_type_t transport_type = DNS_TRANSPORT_TCP;
+
+	REQUIRE(tlsctxp != NULL && *tlsctxp == NULL);
+	REQUIRE(sess_cachep != NULL && *sess_cachep == NULL);
+
+	if (xfr->transport != NULL) {
+		transport_type = dns_transport_get_type(xfr->transport);
+	}
+
+	if (transport_type != DNS_TRANSPORT_TLS) {
+		return ISC_R_SUCCESS;
+	}
+
+	return dns_transport_get_tlsctx(xfr->transport, &xfr->primaryaddr,
+					xfr->tlsctx_cache, xfr->mctx, tlsctxp,
+					sess_cachep);
+}
+
 static isc_result_t
 xfrin_start(dns_xfrin_t *xfr) {
 	isc_result_t result = ISC_R_FAILURE;
 	isc_interval_t interval;
 	uint32_t primaries_timeout;
+	isc_tlsctx_t *tlsctx = NULL;
+	isc_tlsctx_client_session_cache_t *sess_cache = NULL;
 
 	dns_xfrin_ref(xfr);
 
-	/* If this is a retry, we need to cancel the previous dispentry */
+	/* If this is a retry, we need to cancel the previous connection. */
 	xfrin_cancelio(xfr);
-
-	dns_dispatchmgr_t *dispmgr = dns_view_getdispatchmgr(xfr->view);
-	if (dispmgr == NULL) {
-		CLEANUP(ISC_R_SHUTTINGDOWN);
-	}
-
-	primaries_timeout = isc_nm_getprimariestimeout();
-	result = dns_dispatch_createtcp(dispmgr, &xfr->sourceaddr,
-					&xfr->primaryaddr, xfr->transport,
-					DNS_DISPATCHTYPE_XFRIN, 0, &xfr->disp);
-	dns_dispatchmgr_detach(&dispmgr);
-	CHECK(result);
 
 	LIBDNS_XFRIN_START(xfr, xfr->info);
 
@@ -1349,17 +1382,7 @@ xfrin_start(dns_xfrin_t *xfr) {
 				     dns_xfrin_gettransporttype(xfr));
 	}
 
-	/*
-	 * The read timeout timer is disabled on the dispatch level because
-	 * the xfr module has its own timeouts.
-	 */
-	const unsigned int read_timeout = 0;
-
-	CHECK(dns_dispatch_add(xfr->disp, xfr->loop, 0, primaries_timeout,
-			       read_timeout, &xfr->primaryaddr, xfr->transport,
-			       xfr->tlsctx_cache, xfrin_connect_done,
-			       xfrin_send_done, xfrin_recv_done, xfr, &xfr->id,
-			       &xfr->dispentry));
+	xfr->id = (dns_messageid_t)isc_random16();
 
 	/* Set the maximum timer */
 	if (xfr->max_time_timer == NULL) {
@@ -1386,11 +1409,17 @@ xfrin_start(dns_xfrin_t *xfr) {
 			 0);
 	isc_timer_start(xfr->min_rate_timer, isc_timertype_ticker, &interval);
 
+	CHECK(xfrin_get_tlsctx(xfr, &tlsctx, &sess_cache));
+
 	/*
 	 * The connect has to be the last thing that is called before returning,
 	 * as it can end synchronously and destroy the xfr object.
 	 */
-	CHECK(dns_dispatch_connect(xfr->dispentry));
+	primaries_timeout = isc_nm_getprimariestimeout();
+	isc_nm_streamdnsconnect(&xfr->sourceaddr, &xfr->primaryaddr,
+				xfrin_connect_done, xfr, primaries_timeout,
+				tlsctx, xfrin_tls_sni_hostname(xfr), sess_cache,
+				ISC_NM_PROXY_NONE, NULL);
 
 	return ISC_R_SUCCESS;
 
@@ -1425,8 +1454,7 @@ cleanup:
  * A connection has been established.
  */
 static void
-xfrin_connect_done(isc_result_t eresult, isc_region_t *region ISC_ATTR_UNUSED,
-		   void *arg) {
+xfrin_connect_done(isc_nmhandle_t *handle, isc_result_t eresult, void *arg) {
 	dns_xfrin_t *xfr = (dns_xfrin_t *)arg;
 	char addrtext[ISC_SOCKADDR_FORMATSIZE];
 	char signerbuf[DNS_NAME_FORMATSIZE];
@@ -1444,10 +1472,14 @@ xfrin_connect_done(isc_result_t eresult, isc_region_t *region ISC_ATTR_UNUSED,
 		goto cleanup;
 	}
 
-	result = dns_dispatch_checkperm(xfr->disp);
+	REQUIRE(handle != NULL);
+	isc_nmhandle_attach(handle, &xfr->handle);
+	isc_nmhandle_cleartimeout(xfr->handle);
+
+	result = isc_nm_xfr_checkperm(xfr->handle);
 	if (result != ISC_R_SUCCESS) {
 		xfrin_fail(xfr, result, "connected but unable to transfer");
-		goto cleanup;
+		goto detach;
 	}
 
 	if (dns_zone_getloop(xfr->zone) != NULL) {
@@ -1467,13 +1499,15 @@ xfrin_connect_done(isc_result_t eresult, isc_region_t *region ISC_ATTR_UNUSED,
 	xfrin_log(xfr, ISC_LOG_INFO, "connected using %s%s%s", addrtext, sep,
 		  signer);
 
+	xfrin_read(xfr);
+
 	result = xfrin_send_request(xfr);
 	if (result != ISC_R_SUCCESS) {
 		xfrin_fail(xfr, result, "connected but unable to send");
 		goto detach;
 	}
 
-	return;
+	goto detach;
 
 cleanup:
 	switch (result) {
@@ -1502,12 +1536,10 @@ cleanup:
 
 detach:
 	/*
-	 * If the connection was successful, then the reference now belongs to
-	 * the receive callback. Otherwise, detach it.
+	 * The connection callback reference is released here. Successful reads
+	 * and sends hold their own references.
 	 */
-	if (eresult != ISC_R_SUCCESS) {
-		dns_xfrin_detach(&xfr);
-	}
+	dns_xfrin_detach(&xfr);
 }
 
 /*
@@ -1674,8 +1706,9 @@ xfrin_send_request(dns_xfrin_t *xfr) {
 	isc_buffer_usedregion(&xfr->qbuffer, &region);
 	INSIST(region.length <= 65535);
 
+	REQUIRE(xfr->handle != NULL);
 	dns_xfrin_ref(xfr);
-	dns_dispatch_send(xfr->dispentry, &region);
+	isc_nm_send(xfr->handle, &region, xfrin_send_done, xfr);
 	xfrin_log(xfr, ISC_LOG_DEBUG(3), "sending %s request, QID %d",
 		  request_type(xfr), xfr->id);
 
@@ -1692,10 +1725,10 @@ cleanup:
 }
 
 static void
-xfrin_send_done(isc_result_t result, isc_region_t *region, void *arg) {
+xfrin_send_done(isc_nmhandle_t *handle, isc_result_t result, void *arg) {
 	dns_xfrin_t *xfr = (dns_xfrin_t *)arg;
 
-	UNUSED(region);
+	UNUSED(handle);
 
 	REQUIRE(VALID_XFRIN(xfr));
 
@@ -1781,10 +1814,13 @@ xfrin_end(dns_xfrin_t *xfr, isc_result_t result) {
 }
 
 static void
-xfrin_recv_done(isc_result_t result, isc_region_t *region, void *arg) {
+xfrin_recv_done(isc_nmhandle_t *handle, isc_result_t result,
+		isc_region_t *region, void *arg) {
 	dns_xfrin_t *xfr = (dns_xfrin_t *)arg;
 	dns_message_t *msg = NULL;
 	isc_buffer_t buffer;
+
+	UNUSED(handle);
 
 	REQUIRE(VALID_XFRIN(xfr));
 
@@ -1793,7 +1829,9 @@ xfrin_recv_done(isc_result_t result, isc_region_t *region, void *arg) {
 	}
 
 	/* Stop the idle timer */
-	isc_timer_stop(xfr->max_idle_timer);
+	if (xfr->max_idle_timer != NULL) {
+		isc_timer_stop(xfr->max_idle_timer);
+	}
 
 	LIBDNS_XFRIN_RECV_START(xfr, xfr->info, result);
 
@@ -1842,6 +1880,21 @@ xfrin_recv_done(isc_result_t result, isc_region_t *region, void *arg) {
 		{
 			CLEANUP(DNS_R_EXPECTEDTSIG);
 		}
+	}
+
+	if (result == ISC_R_SUCCESS && (msg->flags & DNS_MESSAGEFLAG_QR) == 0) {
+		CLEANUP(ISC_R_UNEXPECTED);
+	}
+
+	if (result == ISC_R_SUCCESS && msg->id != xfr->id) {
+		xfrin_log(xfr, ISC_LOG_DEBUG(3),
+			  "response ID mismatch: expected %u, got %u", xfr->id,
+			  msg->id);
+		/*
+		 * Preserve the dispatch-era externally visible status for an
+		 * unmatched TCP response ID.
+		 */
+		CLEANUP(ISC_R_UNEXPECTED);
 	}
 
 	if (result != ISC_R_SUCCESS || msg->rcode != dns_rcode_noerror ||
@@ -2041,14 +2094,17 @@ xfrin_recv_done(isc_result_t result, isc_region_t *region, void *arg) {
 		 * Read the next message.
 		 */
 		dns_message_detach(&msg);
-		CHECK(dns_dispatch_getnext(xfr->dispentry));
+		xfrin_read(xfr);
 
 		isc_interval_t interval;
 		isc_interval_set(&interval, dns_zone_getidlein(xfr->zone), 0);
-		isc_timer_start(xfr->max_idle_timer, isc_timertype_once,
-				&interval);
+		if (xfr->max_idle_timer != NULL) {
+			isc_timer_start(xfr->max_idle_timer, isc_timertype_once,
+					&interval);
+		}
 
 		LIBDNS_XFRIN_READ(xfr, xfr->info, result);
+		dns_xfrin_detach(&xfr);
 		return;
 	}
 

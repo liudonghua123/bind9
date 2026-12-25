@@ -286,6 +286,37 @@ ISC_LOOP_TEST_IMPL(udp_shutdown_read) { udp_shutdown_read(arg); }
 
 ISC_LOOP_TEST_IMPL(udp_cancel_read) { udp_cancel_read(arg); }
 
+static bool cancel_sync_returned;
+
+static void
+cancel_sync_read_cb(isc_nmhandle_t *handle, isc_result_t result,
+		    isc_region_t *region ISC_ATTR_UNUSED,
+		    void *arg ISC_ATTR_UNUSED) {
+	assert_true(cancel_sync_returned);
+	assert_int_equal(result, ISC_R_CANCELED);
+	assert_true(handle->sock->closing);
+	isc_loopmgr_shutdown();
+}
+
+static void
+cancel_sync_connect_cb(isc_nmhandle_t *handle, isc_result_t result,
+		       void *arg ISC_ATTR_UNUSED) {
+	assert_int_equal(result, ISC_R_SUCCESS);
+	atomic_fetch_add(&cconnects, 1);
+	cancel_sync_returned = false;
+	isc_nm_read(handle, cancel_sync_read_cb, NULL);
+	isc_nm_cancelread_sync(handle);
+	assert_false(handle->sock->active);
+	assert_true(handle->sock->closing);
+	assert_true(uv_is_closing(&handle->sock->uv_handle.handle));
+	cancel_sync_returned = true;
+}
+
+ISC_LOOP_TEST_IMPL(udp_cancel_read_sync) {
+	isc_nm_udpconnect(&udp_connect_addr, &udp_listen_addr,
+			  cancel_sync_connect_cb, NULL, 1000);
+}
+
 ISC_LOOP_TEST_IMPL(udp_recv_one) { udp_recv_one(arg); }
 
 ISC_LOOP_TEST_IMPL(udp_recv_two) { udp_recv_two(arg); }
@@ -324,6 +355,7 @@ ISC_TEST_ENTRY_CUSTOM(udp_shutdown_read, udp_shutdown_read_setup,
 		      udp_shutdown_read_teardown)
 ISC_TEST_ENTRY_CUSTOM(udp_cancel_read, udp_cancel_read_setup,
 		      udp_cancel_read_teardown)
+ISC_TEST_ENTRY_CUSTOM(udp_cancel_read_sync, udp_noop_setup, udp_noop_teardown)
 ISC_TEST_ENTRY_CUSTOM(udp_shutdown_connect, udp_shutdown_connect_setup,
 		      udp_shutdown_connect_teardown)
 ISC_TEST_ENTRY_CUSTOM(udp_double_read, udp_double_read_setup,

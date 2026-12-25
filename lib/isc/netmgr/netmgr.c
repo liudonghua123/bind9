@@ -1772,6 +1772,24 @@ isc_nm_cancelread(isc_nmhandle_t *handle) {
 }
 
 void
+isc_nm_cancelread_sync(isc_nmhandle_t *handle) {
+	REQUIRE(VALID_NMHANDLE(handle));
+	REQUIRE(VALID_NMSOCK(handle->sock));
+	REQUIRE(handle->sock->tid == isc_tid());
+
+	switch (handle->sock->type) {
+	case isc_nm_udpsocket:
+	case isc_nm_proxyudpsocket:
+	case isc_nm_streamdnssocket:
+	case isc_nm_httpsocket:
+		isc__nm_failed_read_cb(handle->sock, ISC_R_CANCELED, true);
+		break;
+	default:
+		UNREACHABLE();
+	}
+}
+
+void
 isc_nm_read_stop(isc_nmhandle_t *handle) {
 	REQUIRE(VALID_NMHANDLE(handle));
 
