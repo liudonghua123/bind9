@@ -196,9 +196,13 @@ jobs:
         shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
           unset MSYSTEM
-          # Runner checkout yields CRLF files; bash chokes on the dtrace
-          # shim's CRs ($'\r': command not found).
-          sed -i $'s/\r$//' util/dtrace.sh
+          # Runner checkout yields CRLF files and drops the exec bit;
+          # bash chokes on the dtrace shim's CRs and Cygwin refuses to
+          # exec it ("Permission denied"). Rewrite in place + chmod.
+          tr -d '\r' < util/dtrace.sh > util/dtrace.sh.tmp
+          cat util/dtrace.sh.tmp > util/dtrace.sh
+          rm -f util/dtrace.sh.tmp
+          chmod +x util/dtrace.sh
           ninja -C build -j"$(nproc)"
 
       - name: Smoke test
