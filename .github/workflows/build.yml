@@ -196,6 +196,9 @@ jobs:
         shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
           unset MSYSTEM
+          # Runner checkout yields CRLF files; bash chokes on the dtrace
+          # shim's CRs ($'\r': command not found).
+          sed -i $'s/\r$//' util/dtrace.sh
           ninja -C build -j"$(nproc)"
 
       - name: Smoke test
