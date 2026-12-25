@@ -127,8 +127,13 @@ jobs:
           packages: ${{ env.CYGWIN_PACKAGES }}
           add-to-path: false
 
+      - name: Put Cygwin first in PATH
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_ENV -Value "PATH=C:\cygwin64\bin;C:\cygwin64\usr\bin;$env:PATH"
+
       - name: Build userspace-rcu (Cygwin lacks a package)
-        shell: C:\cygwin64\bin\bash.exe -eo pipefail '{0}'
+        shell: bash
         run: |
           set -x
           curl -sL -o /tmp/urcu.tar.gz https://github.com/urcu/userspace-rcu/archive/refs/tags/v0.14.1.tar.gz
@@ -141,7 +146,7 @@ jobs:
           pkg-config --modversion liburcu
 
       - name: Create lmdb pkg-config file (Cygwin ships the lib without .pc)
-        shell: C:\cygwin64\bin\bash.exe -eo pipefail '{0}'
+        shell: bash
         run: |
           cat > /usr/lib/pkgconfig/lmdb.pc <<'EOF'
           prefix=/usr
@@ -157,7 +162,7 @@ jobs:
           pkg-config --modversion lmdb
 
       - name: Configure
-        shell: C:\cygwin64\bin\bash.exe -eo pipefail '{0}'
+        shell: bash
         run: |
           unset MSYSTEM
           meson setup build . \
@@ -175,19 +180,19 @@ jobs:
             -Didn=disabled
 
       - name: Build
-        shell: C:\cygwin64\bin\bash.exe -eo pipefail '{0}'
+        shell: bash
         run: |
           unset MSYSTEM
           ninja -C build -j"$(nproc)"
 
       - name: Smoke test
-        shell: C:\cygwin64\bin\bash.exe -eo pipefail '{0}'
+        shell: bash
         run: |
           unset MSYSTEM
           ./build/dig -v
 
       - name: Stage artifacts
-        shell: C:\cygwin64\bin\bash.exe -eo pipefail '{0}'
+        shell: bash
         run: |
           unset MSYSTEM
           mkdir -p staging
