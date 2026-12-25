@@ -142,7 +142,11 @@ jobs:
 
       - name: Install meson + ninja (pip)
         shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
-        run: python3 -m pip install --break-system-packages meson
+        run: |
+          python3 -m pip install --break-system-packages meson
+          python3 -c "import mesonbuild; print('meson importable')" || python3 -m pip install --break-system-packages --force-reinstall meson
+          find / -name "mesonbuild" -maxdepth 6 -type d 2>/dev/null | head -3
+          python3 -c "import site; print(site.getsitepackages()); print(site.getusersitepackages())"
 
       - name: Create lmdb pkg-config file (Cygwin ships the lib without .pc)
         shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
