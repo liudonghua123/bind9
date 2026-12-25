@@ -165,6 +165,12 @@ jobs:
         shell: D:\cygwin\bin\bash.exe -o igncr -e -o pipefail {0}
         run: |
           unset MSYSTEM
+          # actions/checkout marks the repo safe for Windows git only; Cygwin git
+          # has its own HOME and sees /cygdrive/d/a/bind9/bind9, so meson's
+          # `git rev-parse --short HEAD` (srcid derivation) would die with
+          # "dubious ownership" (exit 128). safe.directory is only honored from
+          # system/global config, hence `git config --global`.
+          git config --global --add safe.directory '*'
           export PYTHONPATH="/usr/local/lib/python3.12/site-packages:$PYTHONPATH"
           python3 -m mesonbuild.mesonmain setup build . \
             --buildtype=release \
