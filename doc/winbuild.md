@@ -9,8 +9,11 @@ GitHub Actions workflow that produces Windows binaries.
 Rather than rewriting BIND's POSIX layer (sys/socket.h, netdb.h, syslog.h,
 glob.h, pwd.h, ...) for Win32, the Windows build uses **Cygwin**, which
 provides a full POSIX compatibility layer. The resulting `named.exe`,
-`dig.exe`, etc. are real Windows PE executables that depend on
-`cygwin1.dll` (bundled in the release archive).
+`dig.exe`, etc. are real Windows PE executables that depend on the Cygwin
+runtime (`cygwin1.dll`, OpenSSL, LMDB, libuv, userspace-rcu, zlib, libgcc).
+Cygwin cannot statically link `cygwin1.dll`, so the release archive bundles
+the complete transitive `cyg*.dll` closure discovered with `cygcheck`; no
+Cygwin installation is needed on the target machine.
 
 This is the same trade-off made by many long-lived POSIX projects; a
 native Winsock port would be a multi-week upstream effort.
@@ -36,10 +39,22 @@ unset MSYSTEM   # avoid the msys-vs-mingw python confusion
 meson setup build . \
   --buildtype=release -Ddefault_library=static \
   -Ddoc=disabled -Dstats-json=disabled -Dstats-xml=disabled \
-  -Dgeoip=disabled -Ddnstap=disabled -Ddoh=disabled \
-  -Dgssapi=disabled -Dline=disabled -Dzlib=disabled -Didn=disabled
+  -Dgeoip=disabled -Ddnstap=disabled -Dtracing=disabled \
+  -Ddoh=disabled -Dgssapi=disabled -Dline=disabled \
+  -Dzlib=disabled -Didn=disabled
 ninja -C build
 ./build/dig -v
+```
+
+To package a standalone Windows tree (no Cygwin installed on the target):
+
+```sh
+mkdir -p staging
+find build -maxdepth 1 -name '*.exe' ! -name 'fuzz_*.exe' -exec cp {} staging/ \;
+for exe in staging/*.exe; do
+  cygcheck "$(cygpath -a -w "$exe")" 2>/dev/null | grep -oE 'cyg[A-Za-z0-9_.-]+\.dll'
+done | sort -u | while read -r dll; do cp "/usr/bin/$dll" staging/; done
+PATH="/c/Windows/System32:/c/Windows/SysWOW64" ./staging/dig.exe -v
 ```
 
 ## Notes
