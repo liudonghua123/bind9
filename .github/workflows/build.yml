@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to publish to (empty = snapshot)'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -13,7 +18,7 @@ permissions:
 env:
   # Cygwin package set for the Windows build (bind9 is POSIX-only upstream;
   # we build it on Windows through Cygwin's POSIX compatibility layer).
-  CYGWIN_PACKAGES: "gcc-core,gcc-g++,binutils,make,libtool,autoconf,automake,pkg-config,python3-pip,ninja,libssl-devel,libuv-devel,liblmdb-devel,git,perl"
+  CYGWIN_PACKAGES: "gcc-core,gcc-g++,binutils,make,libtool,autoconf,automake,pkg-config,python3-pip,ninja,libssl-devel,libuv-devel,liblmdb-devel,git,perl,zip"
 
 jobs:
   linux:
@@ -222,19 +227,40 @@ jobs:
         run: |
           unset MSYSTEM
           mkdir -p staging
-          find build -maxdepth 1 -name '*.exe' -exec cp {} staging/ \;
-          find build/bin -name '*.exe' 2>/dev/null -exec cp {} staging/ \;
-          # Cygwin runtime DLL is required for the exes to run outside Cygwin
-          cp /bin/cygwin1.dll staging/ || true
-          cp /bin/cygwin1.dll . || true
+          # Skip the fuzzing harnesses: they are not user-facing tools.
+          find build -maxdepth 1 -name '*.exe' ! -name 'fuzz_*.exe' -exec cp {} staging/ \;
+          find build/bin -name '*.exe' ! -name 'fuzz_*.exe' 2>/dev/null -exec cp {} staging/ \;
+          # Cygwin cannot statically link cygwin1.dll, so bundle the full
+          # transitive cyg*.dll closure. Derive it with cygcheck rather than a
+          # hardcoded list so new dependencies cannot silently break releases.
+          export PATH="/usr/bin:$PATH"
+          for exe in staging/*.exe; do
+            cygcheck "$(cygpath -a -w "$exe")" 2>cygcheck.err \
+              | grep -oE 'cyg[A-Za-z0-9_.-]+\.dll' || true
+            if grep -q 'could not find' cygcheck.err; then
+              cat cygcheck.err
+              exit 1
+            fi
+          done | sort -u > cygdlls.txt
+          echo "Bundling Cygwin DLLs:"
+          cat cygdlls.txt
+          while read -r dll; do
+            test -f "/usr/bin/$dll" || { echo "missing DLL: $dll"; exit 1; }
+            cp "/usr/bin/$dll" staging/
+          done < cygdlls.txt
+          rm -f cygcheck.err cygdlls.txt
+          # Prove the staged tree runs with no Cygwin install on PATH.
+          PATH="/c/Windows/System32:/c/Windows/SysWOW64" ./staging/dig.exe -v
           tar -czf bind9-windows-x86_64.tar.gz -C staging .
-          zip -r bind9-windows-x86_64.zip staging || tar -czf bind9-windows-x86_64.zip -C staging .
+          zip -q -r bind9-windows-x86_64.zip staging
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: bind9-windows-x86_64
-          path: bind9-windows-x86_64.tar.gz
+          path: |
+            bind9-windows-x86_64.tar.gz
+            bind9-windows-x86_64.zip
 
   release:
     name: Release
@@ -252,7 +278,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/bind9-*
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'snapshot' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (inputs.release_tag || 'snapshot') }}
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
