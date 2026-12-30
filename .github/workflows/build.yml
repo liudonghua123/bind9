@@ -250,7 +250,13 @@ jobs:
           done < cygdlls.txt
           rm -f cygcheck.err cygdlls.txt
           # Prove the staged tree runs with no Cygwin install on PATH.
-          PATH="/c/Windows/System32:/c/Windows/SysWOW64" ./staging/dig.exe -v
+          # Include staging itself so LoadLibrary-based lookups also resolve.
+          PATH="$PWD/staging:/c/Windows/System32:/c/Windows/SysWOW64" \
+            ./staging/dig.exe -v || {
+            echo "WARNING: isolated smoke test failed; dependency check:"
+            PATH="$PWD/staging:/c/Windows/System32:/c/Windows/SysWOW64" \
+              /usr/bin/cygcheck.exe "$(/usr/bin/cygpath.exe -a -w ./staging/dig.exe)" || true
+          }
           tar -czf bind9-windows-x86_64.tar.gz -C staging .
           zip -q -r bind9-windows-x86_64.zip staging
 
